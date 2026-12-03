@@ -169,6 +169,7 @@ fn draw_attached_dashboard(
 ) -> io::Result<()> {
     terminal
         .draw(|frame| {
+            app.terminal_area = frame.area();
             if let Some(state) = &app.state {
                 let mut state = state.clone();
                 if let Some(expires_at) = app.status_expires_at {
@@ -179,12 +180,12 @@ fn draw_attached_dashboard(
                         app.status_expires_at = None;
                     }
                 }
-                draw_dashboard(
-                    frame,
-                    &state,
-                    &DashboardChrome::read_only(),
-                    &mut app.list_state,
-                );
+                let chrome = DashboardChrome {
+                    url_input: &app.url_input,
+                    url_input_cursor: app.url_input.len(),
+                    url_input_active: app.url_input_active,
+                };
+                draw_dashboard(frame, &state, &chrome, &mut app.list_state);
                 if let Some(action) = app.pending_confirmation {
                     draw_attached_confirmation(frame, action, selected_id(app).as_deref());
                 }
@@ -496,38 +497,53 @@ fn handle_attached_input(
     event: &Event,
     remote_actions: &mut RemoteActionTarget,
 ) {
-    let Event::Key(KeyEvent {
+    match event {
+        Event::Paste(text) => {
+            if !attached_read_only(app) {
+                if app.url_input_active {
+                    app.url_input.push_str(&text.replace(['\n', '\r'], " "));
+                } else {
+                    submit_attached_urls(remote_actions, text.clone(), app);
+                }
+            }
+        }
+        Event::Mouse(mouse) => {
+            if !attached_read_only(app) && app.pending_confirmation.is_none() {
+                handle_attached_mouse(app, *mouse, app.terminal_area);
+            }
+        }
+        Event::Key(key) => handle_attached_key(app, key, remote_actions),
+        _ => {}
+    }
+}
+
+fn handle_attached_key(
+    app: &mut AttachedDashboard,
+    key: &KeyEvent,
+    remote_actions: &mut RemoteActionTarget,
+) {
+    let KeyEvent {
         code,
         modifiers,
         kind,
         ..
-    }) = event
-    else {
-        return;
-    };
+    } = key;
     if *kind == KeyEventKind::Release {
         return;
     }
+    if app.url_input_active {
+        handle_attached_url_input(app, key, remote_actions);
+        return;
+    }
     if let Some(action) = app.pending_confirmation {
-        match code {
-            KeyCode::Char('y') | KeyCode::Enter => {
-                app.pending_confirmation = None;
-                let endpoint = match action {
-                    AttachedConfirmation::Delete => "delete",
-                    AttachedConfirmation::Reset => "reset",
-                };
-                spawn_remote_action(remote_actions, endpoint, selected_id(app), app);
-            }
-            KeyCode::Char('n') | KeyCode::Esc => app.pending_confirmation = None,
-            _ => {}
-        }
+        handle_attached_confirmation_key(app, key, action, remote_actions);
         return;
     }
     if modifiers.contains(KeyModifiers::CONTROL) && *code == KeyCode::Char('c') {
         app.should_quit = true;
         return;
     }
-    let read_only = app.state.as_ref().is_none_or(|state| state.read_only);
+    let read_only = attached_read_only(app);
     let is_quit = *code == KeyCode::Char('q') || *code == KeyCode::Esc;
     if read_only && !is_quit {
         return;
@@ -550,6 +566,8 @@ fn handle_attached_input(
         KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
         KeyCode::Enter | KeyCode::Char(' ') => app.toggle_selected_package(),
         KeyCode::Char('p') => spawn_remote_action(remote_actions, "pause", None, app),
+        KeyCode::Char('a') => app.url_input_active = true,
+        KeyCode::Char('c') => toggle_attached_overwrite(remote_actions, app),
         KeyCode::Char('d') | KeyCode::Delete => {
             app.pending_confirmation = Some(AttachedConfirmation::Delete);
         }
@@ -577,6 +595,188 @@ fn handle_attached_input(
     }
 }
 
+fn handle_attached_url_input(
+    app: &mut AttachedDashboard,
+    key: &KeyEvent,
+    remote_actions: &mut RemoteActionTarget,
+) {
+    match key.code {
+        KeyCode::Esc => {
+            app.url_input_active = false;
+            app.url_input.clear();
+        }
+        KeyCode::Enter => {
+            let text = std::mem::take(&mut app.url_input);
+            app.url_input_active = false;
+            submit_attached_urls(remote_actions, text, app);
+        }
+        KeyCode::Backspace => {
+            app.url_input.pop();
+        }
+        KeyCode::Char(character)
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            app.url_input.push(character);
+        }
+        _ => {}
+    }
+}
+
+fn handle_attached_confirmation_key(
+    app: &mut AttachedDashboard,
+    key: &KeyEvent,
+    action: AttachedConfirmation,
+    remote_actions: &mut RemoteActionTarget,
+) {
+    match key.code {
+        KeyCode::Char('y') | KeyCode::Enter => {
+            app.pending_confirmation = None;
+            let endpoint = match action {
+                AttachedConfirmation::Delete => "delete",
+                AttachedConfirmation::Reset => "reset",
+            };
+            spawn_remote_action(remote_actions, endpoint, selected_id(app), app);
+        }
+        KeyCode::Char('n') | KeyCode::Esc => app.pending_confirmation = None,
+        _ => {}
+    }
+}
+
+fn attached_read_only(app: &AttachedDashboard) -> bool {
+    app.state.as_ref().is_none_or(|state| state.read_only)
+}
+
+fn handle_attached_mouse(
+    app: &mut AttachedDashboard,
+    mouse: crossterm::event::MouseEvent,
+    terminal_area: ratatui::layout::Rect,
+) {
+    let Some(state) = &app.state else {
+        return;
+    };
+    let list = super::dashboard::dashboard_layout(terminal_area).list_inner;
+    if mouse.column < list.x
+        || mouse.column >= list.x.saturating_add(list.width)
+        || mouse.row < list.y
+        || mouse.row >= list.y.saturating_add(list.height)
+    {
+        return;
+    }
+    let row = usize::from(mouse.row - list.y) + app.list_state.offset();
+    if row >= state.rows.len() {
+        return;
+    }
+    match mouse.kind {
+        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
+            app.list_state.select(Some(row));
+        }
+        crossterm::event::MouseEventKind::ScrollUp => app.select_delta(-1),
+        crossterm::event::MouseEventKind::ScrollDown => app.select_delta(1),
+        _ => {}
+    }
+}
+
+fn submit_attached_urls(
+    remote_actions: &mut RemoteActionTarget,
+    text: String,
+    app: &mut AttachedDashboard,
+) {
+    if attached_read_only(app) {
+        set_attached_status(app, "Connected dashboard is read-only".to_string());
+        return;
+    }
+    if text.trim().is_empty() {
+        return;
+    }
+    let client = match remote_actions.http_client() {
+        Ok(client) => client,
+        Err(error) => {
+            set_attached_status(app, format!("URL submission failed: {error}"));
+            return;
+        }
+    };
+    let url = format!("http://{}/api/urls", remote_actions.addr);
+    let api_key = remote_actions.api_key.clone();
+    let status_tx = remote_actions.status_tx.clone();
+    set_attached_status(app, "Adding URLs".to_string());
+    tokio::spawn(async move {
+        let request = api_key.as_ref().map_or_else(
+            || client.post(&url),
+            |key| client.post(&url).header("x-api-key", key.expose_secret()),
+        );
+        let result = request
+            .json(&serde_json::json!({ "text": text }))
+            .send()
+            .await;
+        let status = match result {
+            Ok(response) if response.status().is_success() => {
+                match response.json::<serde_json::Value>().await {
+                    Ok(body) => format!("Added {} URL(s)", body["count"].as_u64().unwrap_or(0)),
+                    Err(error) => format!("URL submission failed: {error}"),
+                }
+            }
+            Ok(response) => format!("URL submission failed: HTTP {}", response.status()),
+            Err(error) => format!("URL submission failed: {error}"),
+        };
+        let _ = status_tx.send(DashboardReaderMessage::Status(status));
+    });
+}
+
+fn toggle_attached_overwrite(remote_actions: &mut RemoteActionTarget, app: &mut AttachedDashboard) {
+    if attached_read_only(app) {
+        set_attached_status(app, "Connected dashboard is read-only".to_string());
+        return;
+    }
+    let Some(state) = app.state.as_ref() else {
+        return;
+    };
+    let force_overwrite = !state.config.force_overwrite;
+    let client = match remote_actions.http_client() {
+        Ok(client) => client,
+        Err(error) => {
+            set_attached_status(app, format!("Configuration update failed: {error}"));
+            return;
+        }
+    };
+    let url = format!("http://{}/api/config", remote_actions.addr);
+    let api_key = remote_actions.api_key.clone();
+    let status_tx = remote_actions.status_tx.clone();
+    set_attached_status(
+        app,
+        format!(
+            "Saving overwrite {}",
+            if force_overwrite { "on" } else { "off" }
+        ),
+    );
+    tokio::spawn(async move {
+        let request = api_key.as_ref().map_or_else(
+            || client.post(&url),
+            |key| client.post(&url).header("x-api-key", key.expose_secret()),
+        );
+        let result = request
+            .json(&serde_json::json!({ "force_overwrite": force_overwrite }))
+            .send()
+            .await;
+        let status = match result {
+            Ok(response) if response.status().is_success() => {
+                format!(
+                    "Overwrite {}",
+                    if force_overwrite {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    }
+                )
+            }
+            Ok(response) => format!("Configuration update failed: HTTP {}", response.status()),
+            Err(error) => format!("Configuration update failed: {error}"),
+        };
+        let _ = status_tx.send(DashboardReaderMessage::Status(status));
+    });
+}
+
 fn selected_id(app: &AttachedDashboard) -> Option<String> {
     let row = app.state.as_ref()?.rows.get(app.list_state.selected()?)?;
     match row {
@@ -591,6 +791,10 @@ fn spawn_remote_action(
     id: Option<String>,
     app: &mut AttachedDashboard,
 ) {
+    if attached_read_only(app) {
+        set_attached_status(app, "Connected dashboard is read-only".to_string());
+        return;
+    }
     if action != "pause" && id.is_none() {
         set_attached_status(app, "Select a row first".to_string());
         return;
@@ -868,6 +1072,40 @@ mod tests {
         press(&mut dashboard, KeyCode::Char('p'));
         assert_eq!(dashboard.pending_confirmation, None);
         assert_eq!(dashboard.status, initial_status);
+    }
+
+    #[test]
+    fn attached_paste_populates_the_add_url_input() {
+        let mut dashboard = collapsed_package_dashboard();
+        press(&mut dashboard, KeyCode::Char('a'));
+        let (status_tx, _status_rx) = tokio::sync::mpsc::unbounded_channel();
+        let address = "127.0.0.1:9723".parse().expect("test address should parse");
+        let mut remote_actions = RemoteActionTarget::new(address, None, status_tx);
+        handle_attached_input(
+            &mut dashboard,
+            &Event::Paste("https://mega.nz/file/example\n".to_string()),
+            &mut remote_actions,
+        );
+        assert_eq!(dashboard.url_input, "https://mega.nz/file/example ");
+    }
+
+    #[test]
+    fn attached_mouse_click_selects_visible_row() {
+        let mut dashboard = collapsed_package_dashboard();
+        press(&mut dashboard, KeyCode::Enter);
+        dashboard.terminal_area = ratatui::layout::Rect::new(0, 0, 80, 24);
+        let list = super::super::dashboard::dashboard_layout(dashboard.terminal_area).list_inner;
+        let mouse = Event::Mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: list.x,
+            row: list.y + 1,
+            modifiers: KeyModifiers::NONE,
+        });
+        let (status_tx, _status_rx) = tokio::sync::mpsc::unbounded_channel();
+        let address = "127.0.0.1:9723".parse().expect("test address should parse");
+        let mut remote_actions = RemoteActionTarget::new(address, None, status_tx);
+        handle_attached_input(&mut dashboard, &mouse, &mut remote_actions);
+        assert_eq!(dashboard.list_state.selected(), Some(1));
     }
 
     #[test]

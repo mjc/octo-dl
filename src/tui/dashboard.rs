@@ -406,6 +406,9 @@ pub struct AttachedDashboard {
     pub status: String,
     pub(crate) status_expires_at: Option<std::time::Instant>,
     pub(crate) pending_confirmation: Option<AttachedConfirmation>,
+    pub(crate) url_input: String,
+    pub(crate) url_input_active: bool,
+    pub(crate) terminal_area: ratatui::layout::Rect,
     /// Packages the attached user opened. The service snapshot stays collapsed
     /// until this client inserts their files.
     pub(crate) expanded_packages: HashSet<String>,
