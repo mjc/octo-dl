@@ -13,6 +13,7 @@ pub enum Popup {
     Config,
     Confirm,
     Sort,
+    Help,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +37,7 @@ pub struct LoginState {
     email: String,
     password: String,
     mfa: String,
+    cursors: [usize; 3],
     pub active_field: usize,
     pub error: Option<String>,
     pub logging_in: bool,
@@ -47,6 +49,7 @@ impl LoginState {
             email: String::new(),
             password: String::new(),
             mfa: String::new(),
+            cursors: [0; 3],
             active_field: 0,
             error: None,
             logging_in: false,
@@ -99,11 +102,15 @@ impl LoginState {
         }
     }
 
-    pub const fn active_value_mut(&mut self) -> &mut String {
+    pub fn active_cursor(&self) -> usize {
+        self.cursors[self.active_field.min(2)]
+    }
+
+    pub const fn active_value_and_cursor_mut(&mut self) -> (&mut String, &mut usize) {
         match self.active_field {
-            0 => &mut self.email,
-            1 => &mut self.password,
-            _ => &mut self.mfa,
+            0 => (&mut self.email, &mut self.cursors[0]),
+            1 => (&mut self.password, &mut self.cursors[1]),
+            _ => (&mut self.mfa, &mut self.cursors[2]),
         }
     }
 

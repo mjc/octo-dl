@@ -102,6 +102,7 @@ pub(super) trait DashboardView {
     fn read_only(&self) -> bool;
     fn ui_mode(&self) -> DashboardUiMode;
     fn popup(&self) -> Popup;
+    fn sort_label(&self) -> Option<&str>;
     fn status(&self) -> &str;
     fn metrics(&self) -> DashboardMetrics;
     fn totals(&self) -> DashboardTotalsView;
@@ -139,6 +140,10 @@ impl DashboardView for App {
 
     fn popup(&self) -> Popup {
         self.popup
+    }
+
+    fn sort_label(&self) -> Option<&str> {
+        Some(self.sort.key.label())
     }
 
     fn status(&self) -> &str {
@@ -315,6 +320,10 @@ impl DashboardView for DownloadDashboardState {
 
     fn popup(&self) -> Popup {
         self.popup
+    }
+
+    fn sort_label(&self) -> Option<&str> {
+        None
     }
 
     fn status(&self) -> &str {
@@ -678,9 +687,11 @@ fn draw_dashboard_list_view<V: DashboardView + ?Sized>(
 ) {
     let block = Block::default()
         .title(format!(
-            " {}/{} ",
+            " {}/{}{} ",
             viewport.selected.map_or(0, |selected| selected + 1),
-            view.row_count()
+            view.row_count(),
+            view.sort_label()
+                .map_or_else(String::new, |key| format!(" | {key}"))
         ))
         .borders(Borders::ALL);
     let inner = block.inner(area);
@@ -1789,22 +1800,22 @@ fn controls_label_view<V: DashboardView + ?Sized>(
         "esc:close"
     } else if view.ui_mode() == DashboardUiMode::Attached {
         if width >= 80 {
-            "a:add  c:overwrite  up/down:select  enter:open  p:pause  d:del  r:retry  alt-r:verify  R:reset  q:quit"
+            "a:add  c:overwrite  up/down:select  enter:open  p:pause  d:del  r:retry  alt-r:verify  R:reset  ?:help  q:quit"
         } else if width >= 52 {
-            "a:add  c:overwrite  enter:open  p:pause  d:del  r:retry  R:reset  q:quit"
+            "a:add  c:overwrite  enter:open  p:pause  d:del  r:retry  ?:help  q:quit"
         } else if width >= 32 {
-            "a:add  c:overwrite  enter:open  p:pause  d:del  q:quit"
+            "a:add  c:overwrite  p:pause  d:del  ?:help  q:quit"
         } else {
-            "a:add  p:pause  d:del  q:quit"
+            "p:pause  ?:help  q:quit"
         }
     } else if width >= 100 {
-        "a:add  up/down:select  enter:open  s:sort  d:del  r:retry  alt-r:verify  R:reset  c:cfg  q:quit"
+        "a:add  up/down:select  enter:open  s:sort  d:del  r:retry  alt-r:verify  R:reset  c:cfg  ?:help  q:quit"
     } else if width >= 86 {
-        "a:add  up/down:select  enter:open  d:del  r:retry  alt-r:verify  R:reset  q:quit"
+        "a:add  up/down:select  enter:open  p:pause  d:del  r:retry  alt-r:verify  R:reset  ?:help  q:quit"
     } else if width >= 58 {
-        "a:add  enter:open  s:sort  d:del  r:retry  q:quit"
+        "a:add  enter:open  s:sort  p:pause  d:del  r:retry  ?:help  q:quit"
     } else if width >= 40 {
-        "a:add  enter:open  d:del  q:quit"
+        "a:add  enter:open  p:pause  d:del  ?:help  q:quit"
     } else if width >= 18 {
         "a:add  q:quit"
     } else {

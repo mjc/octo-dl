@@ -562,6 +562,9 @@ fn handle_attached_key(
         }
         return;
     }
+    if modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+        return;
+    }
     match code {
         KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
         KeyCode::Enter | KeyCode::Char(' ') => app.toggle_selected_package(),
@@ -1072,6 +1075,24 @@ mod tests {
         press(&mut dashboard, KeyCode::Char('p'));
         assert_eq!(dashboard.pending_confirmation, None);
         assert_eq!(dashboard.status, initial_status);
+    }
+
+    #[test]
+    fn attached_control_modified_commands_are_ignored() {
+        let mut dashboard = collapsed_package_dashboard();
+        let (status_tx, _status_rx) = tokio::sync::mpsc::unbounded_channel();
+        let address = "127.0.0.1:9723".parse().expect("test address should parse");
+        let mut remote_actions = RemoteActionTarget::new(address, None, status_tx);
+        let event = Event::Key(KeyEvent {
+            code: KeyCode::Char('d'),
+            modifiers: KeyModifiers::CONTROL,
+            kind: crossterm::event::KeyEventKind::Press,
+            state: crossterm::event::KeyEventState::NONE,
+        });
+
+        handle_attached_input(&mut dashboard, &event, &mut remote_actions);
+
+        assert_eq!(dashboard.pending_confirmation, None);
     }
 
     #[test]

@@ -1,8 +1,20 @@
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use tui_input::Input;
+use tui_input::backend::crossterm::to_input_request;
 
 use crate::tui::app::{App, ConfigField, ConfirmAction, LoginState, Popup, SortKey, UiAction};
 
 pub(super) fn handle_popup_input(app: &mut App, key: KeyEvent) -> bool {
+    if app.popup == Popup::None {
+        return false;
+    }
+    if app.popup != Popup::Login
+        && key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        return true;
+    }
     match app.popup {
         Popup::Login => {
             handle_login_input(app, key);
@@ -20,6 +32,12 @@ pub(super) fn handle_popup_input(app: &mut App, key: KeyEvent) -> bool {
             handle_sort_input(app, key);
             true
         }
+        Popup::Help => {
+            if key.code == KeyCode::Esc || key.code == KeyCode::Char('?') {
+                app.popup = Popup::None;
+            }
+            true
+        }
         Popup::None => false,
     }
 }
@@ -27,21 +45,30 @@ pub(super) fn handle_popup_input(app: &mut App, key: KeyEvent) -> bool {
 fn handle_login_input(app: &mut App, key: KeyEvent) {
     if app.login.logging_in {
         if key.code == KeyCode::Esc {
-            super::request_quit(app);
+            app.popup = Popup::None;
         }
         return;
     }
 
+    if key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        return;
+    }
+
     match key.code {
-        KeyCode::Tab => {
+        KeyCode::Tab | KeyCode::Down => {
             app.login.active_field = (app.login.active_field + 1) % LoginState::field_count();
+            app.login.error = None;
         }
-        KeyCode::BackTab => {
+        KeyCode::BackTab | KeyCode::Up => {
             app.login.active_field = if app.login.active_field == 0 {
                 LoginState::field_count() - 1
             } else {
                 app.login.active_field - 1
             };
+            app.login.error = None;
         }
         KeyCode::Enter => {
             if app.login.has_credentials() {
@@ -54,14 +81,27 @@ fn handle_login_input(app: &mut App, key: KeyEvent) {
                 app.login.error = Some("Email and password are required".to_string());
             }
         }
-        KeyCode::Char(c) => {
-            app.login.active_value_mut().push(c);
-        }
-        KeyCode::Backspace => {
-            app.login.active_value_mut().pop();
+        KeyCode::Left
+        | KeyCode::Right
+        | KeyCode::Home
+        | KeyCode::End
+        | KeyCode::Backspace
+        | KeyCode::Delete
+        | KeyCode::Char(_) => {
+            let mut input = {
+                let (value, cursor) = app.login.active_value_and_cursor_mut();
+                Input::new(value.clone()).with_cursor(*cursor)
+            };
+            if let Some(request) = to_input_request(&Event::Key(key)) {
+                input.handle(request);
+                let (value, cursor) = app.login.active_value_and_cursor_mut();
+                input.value().clone_into(value);
+                *cursor = input.cursor();
+                app.login.error = None;
+            }
         }
         KeyCode::Esc => {
-            super::request_quit(app);
+            app.popup = Popup::None;
         }
         _ => {}
     }
@@ -71,14 +111,14 @@ fn handle_config_input(app: &mut App, key: KeyEvent) {
     let field_count = ConfigField::ALL.len();
 
     match key.code {
-        KeyCode::Up | KeyCode::BackTab => {
+        KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
             app.config.active_field = if app.config.active_field == 0 {
                 field_count - 1
             } else {
                 app.config.active_field - 1
             };
         }
-        KeyCode::Down | KeyCode::Tab => {
+        KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
             app.config.active_field = (app.config.active_field + 1) % field_count;
         }
         KeyCode::Char('+' | '=') | KeyCode::Right => {
@@ -191,14 +231,14 @@ fn handle_sort_input(app: &mut App, key: KeyEvent) {
     let selected_row_identity = app.selected_row();
 
     match key.code {
-        KeyCode::Up | KeyCode::BackTab => {
+        KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
             app.sort.active_field = if app.sort.active_field == 0 {
                 SortKey::ALL.len()
             } else {
                 app.sort.active_field - 1
             };
         }
-        KeyCode::Down | KeyCode::Tab => {
+        KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
             app.sort.active_field = (app.sort.active_field + 1) % (SortKey::ALL.len() + 1);
         }
         KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
@@ -208,6 +248,11 @@ fn handle_sort_input(app: &mut App, key: KeyEvent) {
                 app.sort.key = SortKey::ALL[app.sort.active_field];
             }
             sort_changed = true;
+        }
+        KeyCode::Enter if app.sort.active_field == SortKey::ALL.len() => {
+            app.sort.direction = app.sort.direction.toggled();
+            sort_changed = true;
+            app.popup = Popup::None;
         }
         KeyCode::Enter => {
             if app.sort.active_field < SortKey::ALL.len() {

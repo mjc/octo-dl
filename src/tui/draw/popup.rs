@@ -8,7 +8,7 @@ use crate::tui::app::{App, ConfigField, ConfirmAction, SortKey};
 use super::truncate_end;
 
 pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
-    let area = centered_rect(64, 14, frame.area());
+    let area = centered_rect(64, 15, frame.area());
     frame.render_widget(Clear, area);
 
     let block = Block::default()
@@ -24,6 +24,7 @@ pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
             Constraint::Length(3),
             Constraint::Length(3),
             Constraint::Length(3),
+            Constraint::Length(1),
             Constraint::Min(1),
         ])
         .split(inner);
@@ -48,6 +49,13 @@ pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
             (*value).to_string()
         };
 
+        let cursor = if is_active {
+            app.login.active_cursor()
+        } else {
+            0
+        };
+        let visible_width = usize::from(chunks[i].width.saturating_sub(2)).max(1);
+        let horizontal_offset = cursor.saturating_sub(visible_width.saturating_sub(1));
         let input = Paragraph::new(display_value)
             .block(
                 Block::default()
@@ -55,7 +63,8 @@ pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
                     .borders(Borders::ALL)
                     .border_style(style),
             )
-            .style(Style::default().fg(Color::White));
+            .style(Style::default().fg(Color::White))
+            .scroll((0, u16::try_from(horizontal_offset).unwrap_or(u16::MAX)));
         frame.render_widget(input, chunks[i]);
     }
 
@@ -67,11 +76,35 @@ pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
             .style(Style::default().fg(Color::Red))
             .wrap(Wrap { trim: true });
         frame.render_widget(error, chunks[3]);
-    } else {
-        let help = Paragraph::new(" Tab: next | Enter: login | Esc: quit")
-            .style(Style::default().fg(Color::DarkGray));
-        frame.render_widget(help, chunks[3]);
     }
+    let help = Paragraph::new(" Tab/↑↓: field  Enter: login  Esc: close")
+        .style(Style::default().fg(Color::DarkGray));
+    frame.render_widget(help, chunks[4]);
+}
+
+pub(super) fn draw_help_popup(frame: &mut ratatui::Frame) {
+    let area = centered_rect(70, 16, frame.area());
+    frame.render_widget(Clear, area);
+    let help = Paragraph::new(vec![
+        Line::from("a / i     Add URL(s)"),
+        Line::from("↑ / k     Select previous row"),
+        Line::from("↓ / j     Select next row"),
+        Line::from("Enter     Open or expand package"),
+        Line::from("p         Pause or resume downloads"),
+        Line::from("d / D     Delete / delete immediately"),
+        Line::from("r / R     Retry / reset"),
+        Line::from("Alt+r     Verify again"),
+        Line::from("s         Sort       c         Config"),
+        Line::from("? / Esc   Close help"),
+    ])
+    .block(
+        Block::default()
+            .title(" Keyboard help ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Cyan)),
+    )
+    .style(Style::default().fg(Color::White));
+    frame.render_widget(help, area);
 }
 
 fn mask_password(value: &str) -> String {
@@ -79,7 +112,7 @@ fn mask_password(value: &str) -> String {
 }
 
 pub(super) fn draw_config_popup(frame: &mut ratatui::Frame, app: &App) {
-    let area = centered_rect(40, 10, frame.area());
+    let area = centered_rect(60, 20, frame.area());
     frame.render_widget(Clear, area);
 
     let block = Block::default()
@@ -91,7 +124,7 @@ pub(super) fn draw_config_popup(frame: &mut ratatui::Frame, app: &App) {
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(4), Constraint::Length(1)])
+        .constraints([Constraint::Min(4), Constraint::Length(3)])
         .split(inner);
 
     let rows: Vec<Row> = ConfigField::ALL
@@ -144,7 +177,12 @@ pub(super) fn draw_config_popup(frame: &mut ratatui::Frame, app: &App) {
     );
     frame.render_widget(table, chunks[0]);
 
-    let help = Paragraph::new(" Enter/Esc to close").style(Style::default().fg(Color::DarkGray));
+    let help = Paragraph::new(vec![
+        Line::from("j/k: move  +/-: change  Space: toggle  Enter/Esc: close"),
+        Line::from("Numeric changes apply to the next download task"),
+    ])
+    .wrap(Wrap { trim: true })
+    .style(Style::default().fg(Color::DarkGray));
     frame.render_widget(help, chunks[1]);
 }
 
@@ -211,7 +249,7 @@ pub(super) fn draw_sort_popup(frame: &mut ratatui::Frame, app: &App) {
     );
     frame.render_widget(table, chunks[0]);
 
-    let help = Paragraph::new(" Enter to apply | Space/Left/Right to change")
+    let help = Paragraph::new(" j/k: move | Space/←/→: select | Enter: apply | Esc: close")
         .style(Style::default().fg(Color::DarkGray));
     frame.render_widget(help, chunks[1]);
 }

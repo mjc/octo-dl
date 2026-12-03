@@ -162,6 +162,13 @@ fn handle_main_input(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        return;
+    }
+
     match key.code {
         KeyCode::Char('a' | 'i') => {
             app.url_input_active = true;
@@ -187,7 +194,8 @@ fn handle_main_input(app: &mut App, key: KeyEvent) {
         KeyCode::PageDown => move_file_selection(app, 10),
         KeyCode::Home | KeyCode::Char('g') => select_first_file(app),
         KeyCode::End | KeyCode::Char('G') => select_last_file(app),
-        KeyCode::Char('q') | KeyCode::Esc => request_quit(app),
+        KeyCode::Char('q') => request_quit(app),
+        KeyCode::Char('?') => app.popup = Popup::Help,
         _ => {}
     }
 }
@@ -228,10 +236,14 @@ pub fn handle_paste(app: &mut App, text: &str) {
     match app.popup {
         Popup::Login => {
             if !app.login.logging_in {
-                app.login.active_value_mut().push_str(text.trim());
+                let text = text.trim().replace(['\n', '\r'], " ");
+                let (value, cursor) = app.login.active_value_and_cursor_mut();
+                value.insert_str(*cursor, &text);
+                *cursor += text.chars().count();
+                app.login.error = None;
             }
         }
-        Popup::Config | Popup::Confirm | Popup::Sort => {}
+        Popup::Config | Popup::Confirm | Popup::Sort | Popup::Help => {}
         Popup::None => {
             // Append pasted text to URL input, replacing newlines with spaces
             if !app.url_input_active {

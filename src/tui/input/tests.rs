@@ -144,10 +144,10 @@ fn handle_main_input_ctrl_c_matches_quit_policy() {
 }
 
 #[test]
-fn handle_main_input_esc_quit_when_empty() {
+fn handle_main_input_esc_does_not_quit_when_empty() {
     let mut app = test_app();
     handle_input(&mut app, key(KeyCode::Esc));
-    assert!(app.should_quit);
+    assert!(!app.should_quit);
 }
 
 #[test]
@@ -1457,6 +1457,38 @@ fn handle_paste_login_trims() {
     app.login.active_field = 0;
     handle_paste(&mut app, "  user@example.com  ");
     assert_eq!(app.login.email(), "user@example.com");
+}
+
+#[test]
+fn login_editor_uses_cursor_and_ignores_control_shortcuts() {
+    let mut app = test_app();
+    app.popup = Popup::Login;
+    handle_input(&mut app, key(KeyCode::Char('a')));
+    handle_input(&mut app, key(KeyCode::Char('c')));
+    handle_input(&mut app, key(KeyCode::Left));
+    handle_input(&mut app, key(KeyCode::Char('b')));
+    assert_eq!(app.login.email(), "abc");
+    handle_input(&mut app, ctrl_key(KeyCode::Char('u')));
+    assert_eq!(app.login.email(), "abc");
+}
+
+#[test]
+fn control_modified_main_bindings_are_ignored() {
+    let mut app = test_app();
+    handle_input(&mut app, ctrl_key(KeyCode::Char('d')));
+    handle_input(&mut app, ctrl_key(KeyCode::Char('p')));
+    assert_eq!(app.pending_confirmation, None);
+    assert!(!app.paused);
+}
+
+#[test]
+fn sort_direction_enter_toggles_and_closes_popup() {
+    let mut app = test_app();
+    app.popup = Popup::Sort;
+    app.sort.active_field = SortKey::ALL.len();
+    handle_input(&mut app, key(KeyCode::Enter));
+    assert_eq!(app.sort.direction, crate::tui::app::SortDirection::Desc);
+    assert_eq!(app.popup, Popup::None);
 }
 
 #[test]

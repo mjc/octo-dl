@@ -30,6 +30,7 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         Popup::Confirm => popup::draw_confirm_popup(frame, app),
         Popup::Config => popup::draw_config_popup(frame, app),
         Popup::Sort => popup::draw_sort_popup(frame, app),
+        Popup::Help => popup::draw_help_popup(frame),
     }
 }
 

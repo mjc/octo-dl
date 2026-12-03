@@ -223,19 +223,25 @@ fn app_initial_state() {
 }
 
 #[test]
-fn login_state_active_value_mut() {
+fn login_state_tracks_each_field_cursor() {
     let mut login = LoginState::new();
 
     login.active_field = 0;
-    login.active_value_mut().push_str("test@example.com");
+    let (value, cursor) = login.active_value_and_cursor_mut();
+    value.push_str("test@example.com");
+    *cursor = value.chars().count();
     assert_eq!(login.email(), "test@example.com");
 
     login.active_field = 1;
-    login.active_value_mut().push_str("password123");
+    let (value, cursor) = login.active_value_and_cursor_mut();
+    value.push_str("password123");
+    *cursor = value.chars().count();
     assert_eq!(login.password(), "password123");
 
     login.active_field = 2;
-    login.active_value_mut().push_str("123456");
+    let (value, cursor) = login.active_value_and_cursor_mut();
+    value.push_str("123456");
+    *cursor = value.chars().count();
     assert_eq!(login.mfa(), "123456");
 }
 
