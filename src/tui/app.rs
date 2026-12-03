@@ -30,7 +30,6 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::ptr::NonNull;
 use std::time::Instant;
 
 use bytes::Bytes;
@@ -90,121 +89,9 @@ struct DashboardCacheKey {
     read_only: bool,
 }
 
-struct VisibleSyncDeferralGuard {
-    app: NonNull<App>,
-}
-
 pub(super) enum PendingSessionPersistence {
     SaveCurrent { queued_at: Instant },
     Remove(PathBuf),
-}
-
-struct SessionPersistenceDeferralGuard {
-    app: NonNull<App>,
-}
-
-struct SchedulerPendingSyncDeferralGuard {
-    app: NonNull<App>,
-}
-
-impl VisibleSyncDeferralGuard {
-    fn new(app: &mut App) -> Self {
-        if app.visible_sync_defer_depth == 0 {
-            app.pending_visible_selection = Some(app.selected_row_from_last_sync());
-        }
-        app.visible_sync_defer_depth += 1;
-        Self {
-            app: NonNull::from(app),
-        }
-    }
-}
-
-impl SessionPersistenceDeferralGuard {
-    fn new(app: &mut App) -> Self {
-        app.session_persist_defer_depth += 1;
-        Self {
-            app: NonNull::from(app),
-        }
-    }
-}
-
-impl SchedulerPendingSyncDeferralGuard {
-    fn new(app: &mut App) -> Self {
-        app.scheduler_pending_sync_defer_depth += 1;
-        Self {
-            app: NonNull::from(app),
-        }
-    }
-}
-
-impl Drop for VisibleSyncDeferralGuard {
-    fn drop(&mut self) {
-        let app = unsafe { self.app.as_mut() };
-        debug_assert!(app.visible_sync_defer_depth > 0);
-        app.visible_sync_defer_depth = app.visible_sync_defer_depth.saturating_sub(1);
-
-        if app.visible_sync_defer_depth != 0 {
-            return;
-        }
-
-        let should_flush = app.visible_sync_pending;
-        app.visible_sync_pending = false;
-        if should_flush && !std::thread::panicking() {
-            let selected_row_identity = app.pending_visible_selection.take().flatten();
-            app.sync_visible_files_preserving_now(selected_row_identity);
-        } else {
-            app.pending_visible_selection = None;
-        }
-    }
-}
-
-impl Drop for SessionPersistenceDeferralGuard {
-    fn drop(&mut self) {
-        let app = unsafe { self.app.as_mut() };
-        debug_assert!(app.session_persist_defer_depth > 0);
-        app.session_persist_defer_depth = app.session_persist_defer_depth.saturating_sub(1);
-
-        if app.session_persist_defer_depth != 0 {
-            return;
-        }
-
-        if std::thread::panicking() {
-            app.pending_core_state_session_persistence = false;
-            app.pending_session_persistence = None;
-            return;
-        }
-
-        if app.pending_core_state_session_persistence {
-            app.pending_core_state_session_persistence = false;
-            let snapshot = crate::core::snapshot_from_state(&app.core_state);
-            let _ = app.persist_session_deferred(snapshot);
-        }
-
-        app.maybe_flush_pending_session_persistence(false);
-    }
-}
-
-impl Drop for SchedulerPendingSyncDeferralGuard {
-    fn drop(&mut self) {
-        let app = unsafe { self.app.as_mut() };
-        debug_assert!(app.scheduler_pending_sync_defer_depth > 0);
-        app.scheduler_pending_sync_defer_depth =
-            app.scheduler_pending_sync_defer_depth.saturating_sub(1);
-
-        if app.scheduler_pending_sync_defer_depth != 0 {
-            return;
-        }
-
-        if std::thread::panicking() {
-            app.pending_scheduler_pending_order_sync = false;
-            return;
-        }
-
-        if app.pending_scheduler_pending_order_sync {
-            app.pending_scheduler_pending_order_sync = false;
-            app.flush_scheduler_pending_order();
-        }
-    }
 }
 
 pub struct App {
@@ -482,31 +369,126 @@ impl App {
         self.sync_visible_files_preserving_now(selected_row_identity);
     }
 
+    fn with_deferral<R>(
+        &mut self,
+        enter: fn(&mut Self),
+        exit: fn(&mut Self, bool),
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        enter(self);
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))) {
+            Ok(result) => {
+                exit(self, false);
+                result
+            }
+            Err(payload) => {
+                exit(self, true);
+                std::panic::resume_unwind(payload);
+            }
+        }
+    }
+
+    fn enter_visible_sync_deferral(&mut self) {
+        if self.visible_sync_defer_depth == 0 {
+            self.pending_visible_selection = Some(self.selected_row_from_last_sync());
+        }
+        self.visible_sync_defer_depth += 1;
+    }
+
+    fn exit_visible_sync_deferral(&mut self, panicked: bool) {
+        debug_assert!(self.visible_sync_defer_depth > 0);
+        self.visible_sync_defer_depth = self.visible_sync_defer_depth.saturating_sub(1);
+        if self.visible_sync_defer_depth != 0 {
+            return;
+        }
+
+        let should_flush = self.visible_sync_pending;
+        self.visible_sync_pending = false;
+        if should_flush && !panicked {
+            let selected_row_identity = self.pending_visible_selection.take().flatten();
+            self.sync_visible_files_preserving_now(selected_row_identity);
+        } else {
+            self.pending_visible_selection = None;
+        }
+    }
+
+    const fn enter_session_persist_deferral(&mut self) {
+        self.session_persist_defer_depth += 1;
+    }
+
+    fn exit_session_persist_deferral(&mut self, panicked: bool) {
+        debug_assert!(self.session_persist_defer_depth > 0);
+        self.session_persist_defer_depth = self.session_persist_defer_depth.saturating_sub(1);
+        if self.session_persist_defer_depth != 0 {
+            return;
+        }
+
+        if panicked {
+            self.pending_core_state_session_persistence = false;
+            self.pending_session_persistence = None;
+            return;
+        }
+
+        if self.pending_core_state_session_persistence {
+            self.pending_core_state_session_persistence = false;
+            let snapshot = crate::core::snapshot_from_state(&self.core_state);
+            let _ = self.persist_session_deferred(snapshot);
+        }
+
+        self.maybe_flush_pending_session_persistence(false);
+    }
+
+    const fn enter_scheduler_pending_sync_deferral(&mut self) {
+        self.scheduler_pending_sync_defer_depth += 1;
+    }
+
+    fn exit_scheduler_pending_sync_deferral(&mut self, panicked: bool) {
+        debug_assert!(self.scheduler_pending_sync_defer_depth > 0);
+        self.scheduler_pending_sync_defer_depth =
+            self.scheduler_pending_sync_defer_depth.saturating_sub(1);
+        if self.scheduler_pending_sync_defer_depth != 0 {
+            return;
+        }
+
+        if panicked {
+            self.pending_scheduler_pending_order_sync = false;
+            return;
+        }
+
+        if self.pending_scheduler_pending_order_sync {
+            self.pending_scheduler_pending_order_sync = false;
+            self.flush_scheduler_pending_order();
+        }
+    }
+
     pub(crate) fn with_deferred_visible_sync<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let guard = VisibleSyncDeferralGuard::new(self);
-        let result = f(self);
-        drop(guard);
-        result
+        self.with_deferral(
+            Self::enter_visible_sync_deferral,
+            Self::exit_visible_sync_deferral,
+            f,
+        )
     }
 
     pub(crate) fn with_deferred_scheduler_pending_sync<R>(
         &mut self,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let guard = SchedulerPendingSyncDeferralGuard::new(self);
-        let result = f(self);
-        drop(guard);
-        result
+        self.with_deferral(
+            Self::enter_scheduler_pending_sync_deferral,
+            Self::exit_scheduler_pending_sync_deferral,
+            f,
+        )
     }
 
     pub(crate) fn with_deferred_session_persistence<R>(
         &mut self,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let guard = SessionPersistenceDeferralGuard::new(self);
-        let result = f(self);
-        drop(guard);
-        result
+        self.with_deferral(
+            Self::enter_session_persist_deferral,
+            Self::exit_session_persist_deferral,
+            f,
+        )
     }
 
     pub(crate) fn with_deferred_batch_updates<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {

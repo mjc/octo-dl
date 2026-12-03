@@ -2758,6 +2758,27 @@ fn pending_order_sync_skips_noop_batches() {
 }
 
 #[test]
+fn deferred_batch_updates_restore_counters_and_drop_pending_flushes_on_panic() {
+    let mut app = test_app();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        app.with_deferred_batch_updates(|app| {
+            app.visible_sync_pending = true;
+            app.pending_core_state_session_persistence = true;
+            app.pending_scheduler_pending_order_sync = true;
+            panic!("boom");
+        });
+    }));
+
+    assert!(result.is_err());
+    assert_eq!(app.visible_sync_defer_depth, 0);
+    assert_eq!(app.session_persist_defer_depth, 0);
+    assert_eq!(app.scheduler_pending_sync_defer_depth, 0);
+    assert!(!app.visible_sync_pending);
+    assert!(!app.pending_core_state_session_persistence);
+    assert!(!app.pending_scheduler_pending_order_sync);
+}
+
+#[test]
 fn download_status_message_reflects_actual_activity() {
     let mut app = test_app();
 
