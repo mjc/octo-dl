@@ -29,9 +29,8 @@ use codec::{
     temporary_save_path,
 };
 pub use credentials::{
-    SavedCredentials, SavedMegaSession, decode_credential_key, decrypt_credential,
-    decrypt_credential_with_key, encrypt_credential, encrypt_credential_with_key,
-    generate_credential_key,
+    SavedCredentials, SavedMegaSession, decode_credential_key, decrypt_credential_with_key,
+    encrypt_credential_with_key, generate_credential_key,
 };
 
 #[cfg(test)]

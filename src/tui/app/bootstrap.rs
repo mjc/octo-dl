@@ -50,10 +50,7 @@ fn decrypt_service_credentials(
     config: &ServiceConfig,
     key: &CredentialKey,
 ) -> Option<(String, String, String)> {
-    config
-        .credentials
-        .decrypt_if_needed_with_key(key)
-        .or_else(|| config.credentials.decrypt_if_needed())
+    config.credentials.decrypt_if_needed_with_key(key)
 }
 
 fn state_dir_service_config_path() -> PathBuf {

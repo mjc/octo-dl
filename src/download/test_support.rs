@@ -6,8 +6,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::DownloadConfig;
@@ -16,9 +14,7 @@ use crate::fake_mega::{FakeMegaFixture, FakeMegaServer, create_fake_mega_fixture
 use crate::fs::{FileFingerprint, FileSystem, TokioFileSystem};
 
 use super::resume_validation::{CURRENT_RESUME_SIDECAR_VERSION, SidecarValidationInput};
-use super::sidecar_store::{
-    LegacyJsonResumeSidecar, LegacyJsonVerifiedChunkRecord, ResumeSidecar, VerifiedChunkRecord,
-};
+use super::sidecar_store::{ResumeSidecar, VerifiedChunkRecord};
 use super::*;
 
 pub(super) static TEST_AES_KEY: [u8; 16] = [7u8; 16];
@@ -205,8 +201,6 @@ pub(super) struct TestDownloadPaths {
     pub(super) file_string: String,
     pub(super) part: PathBuf,
     pub(super) sidecar: PathBuf,
-    pub(super) legacy_binary: PathBuf,
-    pub(super) legacy_json: PathBuf,
 }
 
 impl TestDownloadPaths {
@@ -218,8 +212,6 @@ impl TestDownloadPaths {
             _temp: temp,
             part: part_path(&file_string),
             sidecar: sidecar_path(&file_string),
-            legacy_binary: legacy_binary_sidecar_path(&file_string),
-            legacy_json: legacy_json_sidecar_path(&file_string),
             file,
             file_string,
         }
@@ -410,32 +402,6 @@ pub(super) fn sidecar_for_chunk(
         verified_chunks: vec![VerifiedChunkRecord { index, mac }].into(),
         part_fingerprint: None,
     }
-}
-
-pub(super) fn legacy_json_sidecar_for_chunk(
-    file_size: u64,
-    expected_condensed_mac: [u8; 8],
-    index: u32,
-    mac: [u8; 16],
-) -> LegacyJsonResumeSidecar {
-    LegacyJsonResumeSidecar {
-        version: CURRENT_RESUME_SIDECAR_VERSION,
-        file_size,
-        expected_condensed_mac_b64: STANDARD.encode(expected_condensed_mac),
-        verified_chunks: vec![LegacyJsonVerifiedChunkRecord {
-            index,
-            mac_b64: STANDARD.encode(mac),
-        }],
-        part_fingerprint: None,
-    }
-}
-
-pub(super) async fn write_legacy_json_sidecar(
-    path: &Path,
-    sidecar: &LegacyJsonResumeSidecar,
-) -> io::Result<()> {
-    let data = serde_json::to_vec(sidecar)?;
-    tokio::fs::write(path, data).await
 }
 
 #[derive(Default)]

@@ -1056,7 +1056,7 @@ async fn revalidate_sidecar_rejects_stale_metadata() {
 async fn stale_sidecar_without_matching_metadata_trusts_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let part = dir.path().join("file.bin.part");
-    let sidecar = dir.path().join("file.bin.part.meta.json");
+    let sidecar = dir.path().join("file.bin.part.postcard");
     let file_size = 300_000_u64;
     let data = test_plaintext(200_000);
     tokio::fs::write(&part, &data).await.unwrap();
@@ -1104,7 +1104,7 @@ async fn stale_sidecar_without_matching_metadata_trusts_nothing() {
 async fn legacy_v1_sidecar_trusts_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let part = dir.path().join("file.bin.part");
-    let sidecar = dir.path().join("file.bin.part.meta.json");
+    let sidecar = dir.path().join("file.bin.part.postcard");
     let file_size = 300_000_u64;
     let data = test_plaintext(usize_from_u64(file_size));
     tokio::fs::write(&part, &data).await.unwrap();

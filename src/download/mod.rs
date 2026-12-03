@@ -66,14 +66,9 @@ pub(crate) use self::inspect::{ObservedLocalFile, classify_observed_local_file};
 #[cfg(feature = "cli")]
 pub(crate) use self::resume_validation::resume_validation_percent;
 pub use self::resume_validation::{ResumeReuse, ResumeReuseSource, ResumeReverify};
-pub(crate) fn legacy_part_path(path: &str) -> std::path::PathBuf {
-    self::sidecar::legacy_part_path(path)
-}
-pub(crate) use self::sidecar::{has_resume_sidecar, part_path, resume_sidecar_verified_bytes};
 #[cfg(any(feature = "tui", test))]
-pub(crate) use self::sidecar::{
-    legacy_binary_sidecar_path, legacy_json_sidecar_path, sidecar_path,
-};
+pub(crate) use self::sidecar::sidecar_path;
+pub(crate) use self::sidecar::{has_resume_sidecar, part_path, resume_sidecar_verified_bytes};
 pub use self::verify::CompletedFileVerify;
 
 #[cfg(test)]

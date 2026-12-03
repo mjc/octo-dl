@@ -11,8 +11,7 @@ use serde::{Deserialize, Serialize, de};
 use thiserror::Error;
 
 use crate::core::{
-    decode_credential_key, decrypt_credential, decrypt_credential_with_key,
-    encrypt_credential_with_key,
+    decode_credential_key, decrypt_credential_with_key, encrypt_credential_with_key,
 };
 
 const fn default_download_path() -> Option<String> {
@@ -407,26 +406,6 @@ impl ServiceCredentials {
         !self.email.is_empty() && !self.password.is_empty()
     }
 
-    /// Returns decrypted `(email, password, mfa)`.
-    ///
-    /// If `encrypted` is true, decrypts each field first.
-    /// Returns `None` if decryption fails.
-    #[must_use]
-    pub fn decrypt_if_needed(&self) -> Option<(String, String, String)> {
-        if self.encrypted {
-            let email = decrypt_credential(&self.email)?;
-            let password = decrypt_credential(&self.password)?;
-            let mfa = if self.mfa.is_empty() {
-                String::new()
-            } else {
-                decrypt_credential(&self.mfa)?
-            };
-            Some((email, password, mfa))
-        } else {
-            Some((self.email.clone(), self.password.clone(), self.mfa.clone()))
-        }
-    }
-
     /// Decrypts credentials using the random key persisted with the service config.
     #[must_use]
     pub fn decrypt_if_needed_with_key(
@@ -563,8 +542,7 @@ impl Default for ApiConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServiceConfig {
     pub credentials: ServiceCredentials,
-    /// Random per-config key used for service credentials. Older configs omit it
-    /// and are migrated after their legacy machine-bound credentials decrypt.
+    /// Random per-config key used for service credentials.
     #[serde(skip)]
     pub credential_key: Option<String>,
     #[serde(default)]
@@ -574,28 +552,6 @@ pub struct ServiceConfig {
 }
 
 impl ServiceConfig {
-    fn migrate_legacy_saved_session(&mut self) -> bool {
-        let Some(saved_session) = self.credentials.saved_session.as_ref() else {
-            return false;
-        };
-        if !saved_session.email.starts_with("v2:") || !saved_session.session.starts_with("v2:") {
-            return false;
-        }
-
-        let key = self
-            .credential_key
-            .as_deref()
-            .and_then(CredentialKey::decode)
-            .unwrap_or_else(CredentialKey::generate);
-        let Some(migrated) = saved_session.reencrypt_legacy_with_key(&key) else {
-            return false;
-        };
-
-        self.credentials.saved_session = Some(migrated);
-        self.credential_key = Some(key.encode());
-        true
-    }
-
     /// Loads a `ServiceConfig` from a TOML file at `path`.
     ///
     /// # Errors
@@ -617,9 +573,6 @@ impl ServiceConfig {
                 ));
             }
             config.credential_key = Some(key.trim().to_string());
-        }
-        if config.migrate_legacy_saved_session() {
-            config.save(path)?;
         }
         Ok(config)
     }
@@ -705,9 +658,7 @@ impl ServiceConfig {
     ///
     /// Returns an error if the file cannot be written.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let mut config = self.clone();
-        config.migrate_legacy_saved_session();
-        let toml_str = toml::to_string(&config)
+        let toml_str = toml::to_string(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
         let parent = config_parent(path);
@@ -730,7 +681,7 @@ impl ServiceConfig {
         }
         result?;
 
-        let Some(key) = config.credential_key.as_deref() else {
+        let Some(key) = self.credential_key.as_deref() else {
             return replace_config_file(&temporary_path, path, parent);
         };
 
@@ -1260,12 +1211,12 @@ path = "/tmp/downloads"
                 saved_session: None,
             };
 
+            let key = CredentialKey::generate();
             prop_assert_eq!(
-                creds.decrypt_if_needed(),
+                creds.decrypt_if_needed_with_key(&key),
                 Some((email.clone(), password.clone(), mfa.clone()))
             );
 
-            let key = CredentialKey::generate();
             creds.encrypt_in_place_with_key(&key);
 
             prop_assert!(creds.encrypted);

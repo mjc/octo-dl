@@ -59,12 +59,10 @@ pub fn schedule_output_artifact_delete(path: String) {
     }
 }
 
-fn resume_artifact_paths(path: &str) -> [std::path::PathBuf; 4] {
+fn resume_artifact_paths(path: &str) -> [std::path::PathBuf; 2] {
     [
         crate::download::part_path(path),
         crate::download::sidecar_path(path),
-        crate::download::legacy_binary_sidecar_path(path),
-        crate::download::legacy_json_sidecar_path(path),
     ]
 }
 

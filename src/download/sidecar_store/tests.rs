@@ -1,115 +1,19 @@
 use super::*;
-use crate::download::resume_validation::CURRENT_RESUME_SIDECAR_VERSION;
-use crate::download::test_support::{
-    TestDownloadPaths, legacy_json_sidecar_for_chunk, sidecar_for_chunk, write_legacy_json_sidecar,
-};
+use crate::download::test_support::{TestDownloadPaths, sidecar_for_chunk};
 
 #[tokio::test]
-async fn load_sidecar_falls_back_to_legacy_binary() {
+async fn load_sidecar_ignores_corrupt_or_legacy_files() {
     let paths = TestDownloadPaths::new("file.bin");
-    let legacy_binary = legacy_binary_path_for_sidecar(&paths.sidecar);
-    let legacy = sidecar_for_chunk(42, [7u8; 8], 3, [4u8; 16]);
-
-    tokio::fs::write(&legacy_binary, legacy_binary_bytes(&legacy))
-        .await
-        .unwrap();
-    let loaded = load_sidecar(&paths.sidecar).await.unwrap();
-
-    assert_eq!(loaded.expected_condensed_mac, [7u8; 8]);
-    assert_eq!(loaded.verified_chunks[0].index, 3);
-    assert_eq!(loaded.verified_chunks[0].mac, [4u8; 16]);
-    assert!(paths.sidecar.exists());
-    assert!(!legacy_binary.exists());
-}
-
-#[tokio::test]
-async fn load_sidecar_falls_back_to_legacy_json() {
-    let paths = TestDownloadPaths::new("file.bin");
-    let legacy_json = legacy_json_path_for_sidecar(&paths.sidecar);
-    let legacy = legacy_json_sidecar_for_chunk(42, [9u8; 8], 7, [1u8; 16]);
-
-    write_legacy_json_sidecar(&legacy_json, &legacy)
-        .await
-        .unwrap();
-    let loaded = load_sidecar(&paths.sidecar).await.unwrap();
-
-    assert_eq!(loaded.expected_condensed_mac, [9u8; 8]);
-    assert_eq!(loaded.verified_chunks[0].index, 7);
-    assert_eq!(loaded.verified_chunks[0].mac, [1u8; 16]);
-}
-
-#[tokio::test]
-async fn load_sidecar_prefers_binary_over_legacy_json() {
-    let paths = TestDownloadPaths::new("file.bin");
-    let legacy_json = legacy_json_path_for_sidecar(&paths.sidecar);
-    let legacy = legacy_json_sidecar_for_chunk(42, [1u8; 8], 0, [1u8; 16]);
-    let binary = sidecar_for_chunk(42, [2u8; 8], 1, [2u8; 16]);
-
-    write_legacy_json_sidecar(&legacy_json, &legacy)
-        .await
-        .unwrap();
-    save_sidecar_atomic(&paths.sidecar, &binary).await.unwrap();
-    let loaded = load_sidecar(&paths.sidecar).await.unwrap();
-
-    assert_eq!(loaded.expected_condensed_mac, [2u8; 8]);
-    assert_eq!(loaded.verified_chunks[0].index, 1);
-    assert_eq!(loaded.verified_chunks[0].mac, [2u8; 16]);
-}
-
-#[tokio::test]
-async fn load_sidecar_falls_back_to_legacy_json_when_binary_is_corrupt() {
-    let paths = TestDownloadPaths::new("file.bin");
-    let legacy_json = legacy_json_path_for_sidecar(&paths.sidecar);
-    let legacy = legacy_json_sidecar_for_chunk(42, [9u8; 8], 7, [1u8; 16]);
-
     tokio::fs::write(&paths.sidecar, b"not-postcard")
         .await
         .unwrap();
-    write_legacy_json_sidecar(&legacy_json, &legacy)
-        .await
-        .unwrap();
-
-    let loaded = load_sidecar(&paths.sidecar).await.unwrap();
-    assert_eq!(loaded.expected_condensed_mac, [9u8; 8]);
-    assert_eq!(loaded.verified_chunks[0].index, 7);
-    assert_eq!(loaded.verified_chunks[0].mac, [1u8; 16]);
-}
-
-#[tokio::test]
-async fn load_sidecar_falls_back_to_legacy_binary_when_postcard_is_corrupt() {
-    let paths = TestDownloadPaths::new("file.bin");
-    let legacy_binary = legacy_binary_path_for_sidecar(&paths.sidecar);
-    let legacy = sidecar_for_chunk(42, [5u8; 8], 6, [7u8; 16]);
-
-    tokio::fs::write(&paths.sidecar, b"not-postcard")
-        .await
-        .unwrap();
-    tokio::fs::write(&legacy_binary, legacy_binary_bytes(&legacy))
-        .await
-        .unwrap();
-
-    let loaded = load_sidecar(&paths.sidecar).await.unwrap();
-    assert_eq!(loaded.expected_condensed_mac, [5u8; 8]);
-    assert_eq!(loaded.verified_chunks[0].index, 6);
-    assert_eq!(loaded.verified_chunks[0].mac, [7u8; 16]);
-}
-
-#[tokio::test]
-async fn load_sidecar_rejects_bad_legacy_json_base64_without_allocating_vec_decode() {
-    let paths = TestDownloadPaths::new("file.bin");
-    let legacy_json = legacy_json_path_for_sidecar(&paths.sidecar);
-    let legacy = LegacyJsonResumeSidecar {
-        version: CURRENT_RESUME_SIDECAR_VERSION,
-        file_size: 42,
-        expected_condensed_mac_b64: STANDARD.encode([9u8; 8]),
-        verified_chunks: vec![LegacyJsonVerifiedChunkRecord {
-            index: 0,
-            mac_b64: "not-base64".to_string(),
-        }],
-        part_fingerprint: None,
-    };
-
-    write_legacy_json_sidecar(&legacy_json, &legacy)
+    tokio::fs::write(
+        format!("{}.part.meta.bin", paths.file_string),
+        b"legacy-bin",
+    )
+    .await
+    .unwrap();
+    tokio::fs::write(format!("{}.part.meta.json", paths.file_string), b"{}")
         .await
         .unwrap();
 
@@ -117,15 +21,18 @@ async fn load_sidecar_rejects_bad_legacy_json_base64_without_allocating_vec_deco
 }
 
 #[tokio::test]
-async fn sidecar_save_writes_postcard_not_legacy_formats() {
+async fn sidecar_save_round_trips_postcard_bytes() {
     let paths = TestDownloadPaths::new("file.bin");
     let sidecar = sidecar_for_chunk(42, [9u8; 8], 0, [1u8; 16]);
 
     save_sidecar_atomic(&paths.sidecar, &sidecar).await.unwrap();
+    let loaded = load_sidecar(&paths.sidecar).await.unwrap();
     let data = tokio::fs::read(&paths.sidecar).await.unwrap();
 
+    assert_eq!(loaded.expected_condensed_mac, [9u8; 8]);
+    assert_eq!(loaded.verified_chunks[0].index, 0);
+    assert_eq!(loaded.verified_chunks[0].mac, [1u8; 16]);
     assert!(postcard::from_bytes::<ResumeSidecar>(&data).is_ok());
-    assert!(serde_json::from_slice::<LegacyJsonResumeSidecar>(&data).is_err());
 }
 
 #[test]

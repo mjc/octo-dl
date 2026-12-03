@@ -1,4 +1,3 @@
-use std::sync::OnceLock;
 #[cfg(any(feature = "cli", feature = "tui", test))]
 use std::{
     io,
@@ -13,7 +12,6 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const CREDENTIAL_VERSION_PREFIX: &str = "v2:";
 const RANDOM_CREDENTIAL_VERSION_PREFIX: &str = "v3:";
 const SESSION_CREDENTIAL_VERSION_PREFIX: &str = "v4:";
 
@@ -104,73 +102,6 @@ pub struct SavedMegaSession {
     pub session: String,
 }
 
-fn derive_machine_key_from_parts(hostname: &str, username: &str) -> [u8; 16] {
-    let mut hasher = Sha256::new();
-    hasher.update(hostname.as_bytes());
-    hasher.update(b":");
-    hasher.update(username.as_bytes());
-    hasher.update(b":octo-dl-session-key");
-    let hash = hasher.finalize();
-
-    let mut key = [0u8; 16];
-    key.copy_from_slice(&hash[..16]);
-    key
-}
-
-fn derive_machine_key() -> [u8; 16] {
-    static MACHINE_KEY: OnceLock<[u8; 16]> = OnceLock::new();
-    if let Some(key) = MACHINE_KEY.get() {
-        return *key;
-    }
-
-    hostname::get().map_or_else(
-        |_| derive_machine_key_from_parts("unknown-host", &whoami::username()),
-        |hostname| {
-            let hostname = hostname.to_string_lossy().into_owned();
-            let username = whoami::username();
-            *MACHINE_KEY.get_or_init(|| derive_machine_key_from_parts(&hostname, &username))
-        },
-    )
-}
-
-/// Encrypts a credential using the machine-derived key.
-///
-/// # Panics
-///
-/// Panics only if the authenticated-encryption implementation rejects the
-/// generated nonce and plaintext combination.
-#[must_use]
-pub fn encrypt_credential(plaintext: &str) -> String {
-    let key = derive_machine_key();
-    let cipher = Aes128Gcm::new(&key.into());
-    let nonce_uuid = uuid::Uuid::new_v4();
-    let nonce_bytes = &nonce_uuid.as_bytes()[..12];
-    let nonce = Nonce::from_slice(nonce_bytes);
-    let ciphertext = cipher
-        .encrypt(nonce, plaintext.as_bytes())
-        .expect("AES-GCM encryption should succeed");
-
-    let mut encoded = Vec::with_capacity(nonce_bytes.len() + ciphertext.len());
-    encoded.extend_from_slice(nonce_bytes);
-    encoded.extend_from_slice(&ciphertext);
-    format!("{CREDENTIAL_VERSION_PREFIX}{}", BASE64.encode(encoded))
-}
-
-fn decrypt_credential_v2(encrypted: &str) -> Option<String> {
-    let encoded = encrypted.strip_prefix(CREDENTIAL_VERSION_PREFIX)?;
-    let data = BASE64.decode(encoded).ok()?;
-    if data.len() < 13 {
-        return None;
-    }
-    let (nonce_bytes, ciphertext) = data.split_at(12);
-    let key = derive_machine_key();
-    let cipher = Aes128Gcm::new(&key.into());
-    let plaintext = cipher
-        .decrypt(Nonce::from_slice(nonce_bytes), ciphertext)
-        .ok()?;
-    String::from_utf8(plaintext).ok()
-}
-
 /// Creates a fresh, non-deterministic 128-bit key for a service config.
 #[must_use]
 pub fn generate_credential_key() -> String {
@@ -222,11 +153,6 @@ pub fn decrypt_credential_with_key(encrypted: &str, key: &CredentialKey) -> Opti
     String::from_utf8(plaintext).ok()
 }
 
-#[must_use]
-pub fn decrypt_credential(encrypted: &str) -> Option<String> {
-    decrypt_credential_v2(encrypted)
-}
-
 impl SavedCredentials {
     #[must_use]
     pub fn encrypt_with_key(
@@ -274,7 +200,7 @@ impl SavedCredentials {
 
     /// Resolve identified snapshots without consulting the current config.
     /// Unassociated v3 snapshots can use an archived key or their original
-    /// config once; the next save adds an explicit identity. v2 remains readable.
+    /// config once; the next save adds an explicit identity.
     #[cfg(any(feature = "cli", feature = "tui", test))]
     pub(crate) fn resume_key(
         &self,
@@ -296,8 +222,6 @@ impl SavedCredentials {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => legacy_config_key()?,
                 Err(error) => return Err(error),
             }
-        } else if self.decrypt_legacy().is_some() {
-            CredentialKey::generate()
         } else {
             let archived = std::fs::read_dir(&directory).ok().and_then(|entries| {
                 entries.filter_map(Result::ok).find_map(|entry| {
@@ -315,11 +239,7 @@ impl SavedCredentials {
                 None => legacy_config_key()?,
             }
         };
-        if self
-            .decrypt_with_key(&key)
-            .or_else(|| self.decrypt_legacy())
-            .is_none()
-        {
+        if self.decrypt_with_key(&key).is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "failed to decrypt session credentials",
@@ -327,15 +247,6 @@ impl SavedCredentials {
         }
         key.persist_for_sessions()?;
         Ok(key)
-    }
-
-    /// Decrypts credentials from the legacy session snapshot format.
-    #[must_use]
-    pub fn decrypt_legacy(&self) -> Option<(String, String, Option<String>)> {
-        let email = decrypt_credential(&self.email)?;
-        let password = decrypt_credential(&self.password)?;
-        let mfa = self.mfa.as_deref().and_then(decrypt_credential);
-        Some((email, password, mfa))
     }
 }
 
@@ -354,22 +265,6 @@ impl SavedMegaSession {
             decrypt_credential_with_key(&self.email, key)?,
             decrypt_credential_with_key(&self.session, key)?,
         ))
-    }
-
-    /// Decrypts v2 data for the one-time config migration only.
-    #[must_use]
-    pub fn decrypt(&self) -> Option<(String, String)> {
-        Some((
-            decrypt_credential(&self.email)?,
-            decrypt_credential(&self.session)?,
-        ))
-    }
-
-    /// Re-encrypts a legacy v2 session with the service config's random key.
-    #[must_use]
-    pub fn reencrypt_legacy_with_key(&self, key: &CredentialKey) -> Option<Self> {
-        let (email, session) = self.decrypt()?;
-        Some(Self::encrypt(&email, &session, key))
     }
 }
 
@@ -403,34 +298,10 @@ mod tests {
     }
 
     #[test]
-    fn legacy_mega_session_migrates_to_the_explicit_key() {
-        let legacy = SavedMegaSession {
-            email: encrypt_credential("test@example.com"),
-            session: encrypt_credential("serialized-session"),
-        };
+    fn unversioned_and_legacy_v2_credential_decryption_are_rejected() {
         let key = CredentialKey::generate();
-
-        let migrated = legacy.reencrypt_legacy_with_key(&key).unwrap();
-
-        assert!(migrated.email.starts_with(RANDOM_CREDENTIAL_VERSION_PREFIX));
-        assert!(
-            migrated
-                .session
-                .starts_with(RANDOM_CREDENTIAL_VERSION_PREFIX)
-        );
-        assert_eq!(
-            migrated.decrypt_with_key(&key),
-            Some((
-                "test@example.com".to_string(),
-                "serialized-session".to_string()
-            ))
-        );
-        assert!(legacy.reencrypt_legacy_with_key(&key).is_some());
-    }
-
-    #[test]
-    fn unversioned_credential_decryption_is_rejected() {
-        assert!(decrypt_credential("old-secret").is_none());
+        assert!(decrypt_credential_with_key("old-secret", &key).is_none());
+        assert!(decrypt_credential_with_key("v2:legacy-ciphertext", &key).is_none());
     }
 
     #[test]
@@ -529,31 +400,6 @@ mod tests {
         assert_eq!(
             restored.decrypt_with_key(&key),
             Some((email, password, mfa))
-        );
-    }
-
-    #[test]
-    fn legacy_v2_resume_gets_a_durable_key_without_a_service_config() {
-        let directory = tempfile::tempdir().unwrap();
-        let _state = crate::test_support::StateDirectoryGuard::set(directory.path());
-        let saved = SavedCredentials {
-            email: encrypt_credential("legacy-user"),
-            password: encrypt_credential("legacy-password"),
-            mfa: Some(encrypt_credential("654321")),
-        };
-        let key = saved
-            .resume_key(|| panic!("v2 needs no config key"))
-            .unwrap();
-        let (email, password, mfa) = saved.decrypt_legacy().unwrap();
-        assert_eq!(mfa.as_deref(), Some("654321"));
-        let migrated = SavedCredentials::encrypt_with_key(&email, &password, None, &key);
-        assert_eq!(
-            migrated.resume_key(|| panic!("use archived key")).unwrap(),
-            key
-        );
-        assert_eq!(
-            migrated.decrypt_with_key(&key),
-            Some((email, password, None))
         );
     }
 

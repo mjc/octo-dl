@@ -80,18 +80,14 @@ pub fn package_id(raw: &str, source_url: &str) -> PackageId {
     PackageId::parse_or_key(raw, &PackageKey::new(source_url))
 }
 
-pub fn legacy_resume_sidecar_path(path: &str) -> PathBuf {
-    crate::download::legacy_json_sidecar_path(path)
-}
-
-pub fn write_dummy_legacy_resume_sidecar(path: &str) -> PathBuf {
-    let sidecar_path = legacy_resume_sidecar_path(path);
-    std::fs::write(&sidecar_path, b"metadata").expect("dummy legacy sidecar should write");
+pub fn write_dummy_resume_sidecar(path: &str) -> PathBuf {
+    let sidecar_path = crate::download::sidecar_path(path);
+    std::fs::write(&sidecar_path, b"metadata").expect("dummy resume sidecar should write");
     sidecar_path
 }
 
-pub fn write_dummy_legacy_resume_sidecar_for_path(path: &Path) -> PathBuf {
-    write_dummy_legacy_resume_sidecar(path.to_string_lossy().as_ref())
+pub fn write_dummy_resume_sidecar_for_path(path: &Path) -> PathBuf {
+    write_dummy_resume_sidecar(path.to_string_lossy().as_ref())
 }
 
 #[cfg(any(feature = "cli", feature = "tui"))]

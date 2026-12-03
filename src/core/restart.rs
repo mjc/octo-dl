@@ -111,9 +111,7 @@ where
 
         let rooted_path = path.to_string_lossy();
         let part_path = crate::download::part_path(&rooted_path);
-        let metadata = std::fs::metadata(&part_path)
-            .or_else(|_| std::fs::metadata(crate::download::legacy_part_path(&rooted_path)));
-        if let Ok(metadata) = metadata
+        if let Ok(metadata) = std::fs::metadata(&part_path)
             && metadata.is_file()
         {
             snapshot.partial_files.push(PartialFileSnapshot {
@@ -315,7 +313,7 @@ mod tests {
         FileSnapshot, PackageSnapshot, SessionSnapshot, SessionUrlSnapshot,
     };
     use crate::core::{PackageId, model::SessionRunStatus};
-    use crate::test_support::write_dummy_legacy_resume_sidecar_for_path;
+    use crate::test_support::write_dummy_resume_sidecar_for_path;
     use proptest::{collection::vec, prelude::*};
     use tempfile::tempdir;
 
@@ -393,12 +391,12 @@ mod tests {
     }
 
     #[test]
-    fn scan_filesystem_detects_legacy_resume_sidecars() {
+    fn scan_filesystem_detects_canonical_resume_sidecars() {
         let dir = tempdir().unwrap();
         let file_path = dir.path().join("episode.mkv");
         let file_id = file_path.to_string_lossy().into_owned();
         std::fs::write(crate::download::part_path(&file_id), b"partial").unwrap();
-        let legacy_sidecar = write_dummy_legacy_resume_sidecar_for_path(&file_path);
+        let sidecar = write_dummy_resume_sidecar_for_path(&file_path);
 
         let snapshot = scan_filesystem([file_id.as_str()]);
 
@@ -408,7 +406,7 @@ mod tests {
         assert_eq!(snapshot.partial_files[0].bytes, 7);
         assert!(snapshot.partial_files[0].has_sidecar);
         assert_eq!(snapshot.partial_files[0].verified_bytes, 0);
-        assert!(legacy_sidecar.exists());
+        assert!(sidecar.exists());
     }
 
     #[test]

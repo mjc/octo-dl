@@ -7,7 +7,7 @@ use crate::{
     },
     test_support::{
         CurrentDirGuard, FileFixtureStatus, StateDirectoryGuard, UrlFixtureStatus, package_id,
-        push_file, session_snapshot, write_dummy_legacy_resume_sidecar_for_path,
+        push_file, session_snapshot, write_dummy_resume_sidecar_for_path,
     },
     tui::{
         draw::draw,
@@ -673,7 +673,7 @@ fn resume_session_partial_without_sidecar_surfaces_existing_bytes_on_startup() {
     let dir = tempdir().unwrap();
     let _guard = StateDirectoryGuard::set(dir.path());
     let _cwd = CurrentDirGuard::set(dir.path());
-    std::fs::write("partial.bin.part", vec![0_u8; 80]).unwrap();
+    std::fs::write(crate::download::part_path("partial.bin"), vec![0_u8; 80]).unwrap();
 
     let mut session = session_snapshot(vec![(
         "https://mega.nz/file/partial",
@@ -862,7 +862,7 @@ fn ui_delete_core_backed_completed_file_leaves_filesystem_artifacts() {
     let part_path = dir.path().join("core-backed.bin.part");
     std::fs::write(&file_path, b"done").unwrap();
     std::fs::write(&part_path, b"partial").unwrap();
-    let sidecar_path = write_dummy_legacy_resume_sidecar_for_path(&file_path);
+    let sidecar_path = write_dummy_resume_sidecar_for_path(&file_path);
 
     let (event_tx, _event_rx) = DownloadEventSender::channel();
     let mut app = App::new(0, event_tx, true);
@@ -902,7 +902,7 @@ fn ui_delete_completed_package_leaves_filesystem_artifacts() {
     let part_path = dir.path().join("pkg-complete.bin.part");
     std::fs::write(&file_path, b"done").unwrap();
     std::fs::write(&part_path, b"partial").unwrap();
-    let sidecar_path = write_dummy_legacy_resume_sidecar_for_path(&file_path);
+    let sidecar_path = write_dummy_resume_sidecar_for_path(&file_path);
 
     let (event_tx, _event_rx) = DownloadEventSender::channel();
     let mut app = App::new(0, event_tx, true);
@@ -946,7 +946,7 @@ fn deleted_file_completion_event_is_ignored_and_leaves_artifacts() {
     let part_path = dir.path().join("late-complete.bin.part");
     std::fs::write(&file_path, b"done").unwrap();
     std::fs::write(&part_path, b"partial").unwrap();
-    let sidecar_path = write_dummy_legacy_resume_sidecar_for_path(&file_path);
+    let sidecar_path = write_dummy_resume_sidecar_for_path(&file_path);
 
     let (event_tx, _event_rx) = DownloadEventSender::channel();
     let mut app = App::new(0, event_tx, true);
@@ -977,7 +977,7 @@ fn deleted_file_completion_event_is_ignored_and_leaves_artifacts() {
 
     std::fs::write(&file_path, b"done").unwrap();
     std::fs::write(&part_path, b"partial").unwrap();
-    let _ = write_dummy_legacy_resume_sidecar_for_path(&file_path);
+    let _ = write_dummy_resume_sidecar_for_path(&file_path);
     app.handle_download_event(DownloadEvent::FileComplete {
         id: file_id.into(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
@@ -997,7 +997,7 @@ fn deleted_file_stays_deleted_after_cancel_then_completion_events() {
     let part_path = dir.path().join("late-cancel-complete.bin.part");
     std::fs::write(&file_path, b"done").unwrap();
     std::fs::write(&part_path, b"partial").unwrap();
-    let sidecar_path = write_dummy_legacy_resume_sidecar_for_path(&file_path);
+    let sidecar_path = write_dummy_resume_sidecar_for_path(&file_path);
 
     let (event_tx, _event_rx) = DownloadEventSender::channel();
     let mut app = App::new(0, event_tx, true);
@@ -1034,7 +1034,7 @@ fn deleted_file_stays_deleted_after_cancel_then_completion_events() {
 
     std::fs::write(&file_path, b"done").unwrap();
     std::fs::write(&part_path, b"partial").unwrap();
-    let _ = write_dummy_legacy_resume_sidecar_for_path(&file_path);
+    let _ = write_dummy_resume_sidecar_for_path(&file_path);
     app.handle_download_event(DownloadEvent::FileComplete {
         id: file_id.into(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
@@ -1054,7 +1054,7 @@ fn deleted_file_error_event_is_ignored_and_leaves_artifacts() {
     let part_path = dir.path().join("late-error.bin.part");
     std::fs::write(&file_path, b"done").unwrap();
     std::fs::write(&part_path, b"partial").unwrap();
-    let sidecar_path = write_dummy_legacy_resume_sidecar_for_path(&file_path);
+    let sidecar_path = write_dummy_resume_sidecar_for_path(&file_path);
 
     let (event_tx, _event_rx) = DownloadEventSender::channel();
     let mut app = App::new(0, event_tx, true);
@@ -1085,7 +1085,7 @@ fn deleted_file_error_event_is_ignored_and_leaves_artifacts() {
 
     std::fs::write(&file_path, b"done").unwrap();
     std::fs::write(&part_path, b"partial").unwrap();
-    let _ = write_dummy_legacy_resume_sidecar_for_path(&file_path);
+    let _ = write_dummy_resume_sidecar_for_path(&file_path);
     app.handle_download_event(DownloadEvent::FileError {
         id: file_id.into(),
         error: "boom".to_string(),

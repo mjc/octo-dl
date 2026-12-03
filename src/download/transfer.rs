@@ -88,15 +88,7 @@ impl<F: FileSystem> Downloader<F> {
         let pp = part_path(&direct_output_path);
         let sp = sidecar_path(&direct_output_path);
         let prepared = self
-            .prepare_transfer_resume(
-                node,
-                path,
-                &direct_output_path,
-                progress,
-                &pp,
-                &sp,
-                cancellation_token.as_ref(),
-            )
+            .prepare_transfer_resume(node, path, progress, &pp, &sp, cancellation_token.as_ref())
             .await?;
 
         let prepared = prepared.prepare_for_transfer(node.size()).await?;

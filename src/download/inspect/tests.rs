@@ -1,10 +1,5 @@
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
-
 use super::super::resume_validation::CURRENT_RESUME_SIDECAR_VERSION;
-use super::super::sidecar_store::{
-    LegacyJsonVerifiedChunkRecord, ResumeSidecar, VerifiedChunkRecord,
-};
+use super::super::sidecar_store::{ResumeSidecar, VerifiedChunkRecord, save_sidecar_atomic};
 use super::super::test_support::*;
 use super::*;
 
@@ -129,7 +124,7 @@ async fn classify_file_size_mismatch_checks_part() {
 #[tokio::test]
 async fn classify_file_partial() {
     let fs = MockFileSystem::new();
-    fs.add_file("movie.mkv.part", 500_000);
+    fs.add_file(part_path("movie.mkv"), 500_000);
     let dl = mock_downloader(fs);
     assert_eq!(
         dl.inspect_local_file("movie.mkv", 1_000_000).await.status,
@@ -138,27 +133,17 @@ async fn classify_file_partial() {
 }
 
 #[tokio::test]
-async fn classify_file_partial_detects_legacy_resume_sidecar() {
+async fn classify_file_ignores_legacy_unhashed_part_and_sidecar_formats() {
     let fs = MockFileSystem::new();
     fs.add_file("movie.mkv.part", 500_000);
+    fs.add_file("movie.mkv.part.postcard", 128);
     fs.add_file("movie.mkv.part.meta.json", 128);
-    let dl = mock_downloader(fs);
-    let local = dl.inspect_local_file("movie.mkv", 1_000_000).await;
-
-    assert_eq!(local.status, FileStatus::Partial);
-    assert!(local.has_resume_sidecar);
-}
-
-#[tokio::test]
-async fn classify_file_partial_detects_legacy_binary_resume_sidecar() {
-    let fs = MockFileSystem::new();
-    fs.add_file("movie.mkv.part", 500_000);
     fs.add_file("movie.mkv.part.meta.bin", 128);
     let dl = mock_downloader(fs);
     let local = dl.inspect_local_file("movie.mkv", 1_000_000).await;
 
-    assert_eq!(local.status, FileStatus::Partial);
-    assert!(local.has_resume_sidecar);
+    assert_eq!(local.status, FileStatus::Missing);
+    assert!(!local.has_resume_sidecar);
 }
 
 #[tokio::test]
@@ -231,9 +216,10 @@ async fn inspect_local_file_clamps_binary_sidecar_verified_bytes_to_part_size() 
 async fn inspect_local_file_uses_allocated_bytes_for_preallocated_sparse_part() {
     let fs = MockFileSystem::new();
     let expected_size = 1_000_000;
-    fs.add_file("movie.mkv.part", expected_size);
+    let part = part_path("movie.mkv");
+    fs.add_file(&part, expected_size);
     fs.add_fingerprint(
-        "movie.mkv.part",
+        &part,
         fingerprint_with_allocated_bytes(expected_size, Some(64 * 1024)),
     );
     let dl = mock_downloader(fs);
@@ -249,7 +235,7 @@ async fn inspect_local_file_uses_allocated_bytes_for_preallocated_sparse_part() 
 async fn inspect_local_file_reports_exact_sized_part_as_existing_bytes_without_sidecar() {
     let fs = MockFileSystem::new();
     let expected_size = 1_000_000;
-    fs.add_file("movie.mkv.part", expected_size);
+    fs.add_file(part_path("movie.mkv"), expected_size);
     let dl = mock_downloader(fs);
 
     let local = dl.inspect_local_file("movie.mkv", expected_size).await;
@@ -263,7 +249,7 @@ async fn inspect_local_file_reports_exact_sized_part_as_existing_bytes_without_s
 async fn inspect_local_file_reports_oversized_part_as_expected_existing_bytes_without_sidecar() {
     let fs = MockFileSystem::new();
     let expected_size = 1_000_000;
-    fs.add_file("movie.mkv.part", expected_size + 512);
+    fs.add_file(part_path("movie.mkv"), expected_size + 512);
     let dl = mock_downloader(fs);
 
     let local = dl.inspect_local_file("movie.mkv", expected_size).await;
@@ -274,7 +260,7 @@ async fn inspect_local_file_reports_oversized_part_as_expected_existing_bytes_wi
 }
 
 #[tokio::test]
-async fn inspect_local_file_clamps_legacy_sidecar_verified_bytes_to_part_size() {
+async fn inspect_local_file_clamps_sidecar_verified_bytes_to_part_size() {
     let dir = tempfile::tempdir().unwrap();
     let path_str = dir.path().join("movie.mkv").to_string_lossy().to_string();
     let file_size = 300_000_u64;
@@ -285,19 +271,19 @@ async fn inspect_local_file_clamps_legacy_sidecar_verified_bytes_to_part_size() 
     )
     .await
     .unwrap();
-    let mut legacy =
-        legacy_json_sidecar_for_chunk(file_size, [9u8; 8], boundaries[0].index, [1u8; 16]);
-    legacy.verified_chunks = vec![
-        LegacyJsonVerifiedChunkRecord {
+    let mut sidecar = sidecar_for_chunk(file_size, [9u8; 8], boundaries[0].index, [1u8; 16]);
+    sidecar.verified_chunks = vec![
+        VerifiedChunkRecord {
             index: boundaries[0].index,
-            mac_b64: STANDARD.encode([1u8; 16]),
+            mac: [1u8; 16],
         },
-        LegacyJsonVerifiedChunkRecord {
+        VerifiedChunkRecord {
             index: boundaries[1].index,
-            mac_b64: STANDARD.encode([2u8; 16]),
+            mac: [2u8; 16],
         },
-    ];
-    write_legacy_json_sidecar(&legacy_json_sidecar_path(&path_str), &legacy)
+    ]
+    .into();
+    save_sidecar_atomic(&sidecar_path(&path_str), &sidecar)
         .await
         .unwrap();
 

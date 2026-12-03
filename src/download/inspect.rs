@@ -2,10 +2,7 @@ use std::path::Path;
 
 use crate::fs::FileSystem;
 
-use super::sidecar::{
-    legacy_binary_sidecar_path, legacy_json_sidecar_path, legacy_part_path,
-    legacy_postcard_sidecar_path, part_path, resume_sidecar_verified_bytes_async, sidecar_path,
-};
+use super::sidecar::{part_path, resume_sidecar_verified_bytes_async, sidecar_path};
 
 /// Classification of a file's current state on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,20 +94,11 @@ pub fn classify_observed_local_file(
 async fn probe_part_metadata<F: FileSystem>(
     fs: &F,
     part_path: &Path,
-    legacy_part_path: &Path,
 ) -> Option<(u64, Option<u64>)> {
     if let Some(fingerprint) = fs.file_fingerprint(part_path).await {
         return Some((fingerprint.len, fingerprint.allocated_bytes));
     }
-    if let Some(fingerprint) = fs.file_fingerprint(legacy_part_path).await {
-        return Some((fingerprint.len, fingerprint.allocated_bytes));
-    }
-    if let Some(size) = fs.file_size(part_path).await {
-        return Some((size, None));
-    }
-    fs.file_size(legacy_part_path)
-        .await
-        .map(|size| (size, None))
+    fs.file_size(part_path).await.map(|size| (size, None))
 }
 
 pub async fn inspect_local_file<F: FileSystem>(
@@ -132,21 +120,12 @@ pub async fn inspect_local_file<F: FileSystem>(
     }
 
     let part_path = part_path(path);
-    let legacy_part_path = legacy_part_path(path);
-    let Some((part_size, part_allocated_bytes)) =
-        probe_part_metadata(fs, &part_path, &legacy_part_path).await
-    else {
+    let Some((part_size, part_allocated_bytes)) = probe_part_metadata(fs, &part_path).await else {
         return InspectedLocalFile::default();
     };
 
-    let binary_sidecar_path = sidecar_path(path);
-    let legacy_postcard_sidecar_path = legacy_postcard_sidecar_path(path);
-    let legacy_binary_sidecar_path = legacy_binary_sidecar_path(path);
-    let legacy_sidecar_path = legacy_json_sidecar_path(path);
-    let has_sidecar = fs.file_exists(&binary_sidecar_path).await
-        || fs.file_exists(&legacy_postcard_sidecar_path).await
-        || fs.file_exists(&legacy_binary_sidecar_path).await
-        || fs.file_exists(&legacy_sidecar_path).await;
+    let sidecar_path = sidecar_path(path);
+    let has_sidecar = fs.file_exists(&sidecar_path).await;
     let verified_resume_bytes = if has_sidecar {
         resume_sidecar_verified_bytes_async(path).await.unwrap_or(0)
     } else {

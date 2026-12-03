@@ -123,9 +123,9 @@ async fn run_restart_revalidation_and_manual_reverify_parity_test() {
 }
 
 #[tokio::test]
-async fn manual_reverify_migrates_historical_artifact_names() {
+async fn manual_reverify_ignores_historical_artifact_names() {
     let harness = ResumeReverifyHarness::new(83, DownloadConfig::default()).await;
-    let (first, _, _) = harness
+    let _ = harness
         .seed_first_verified_chunk(StoredFingerprint::Current)
         .await;
     let old_part = std::path::PathBuf::from(format!("{}.part", harness.output_path_string));
@@ -145,11 +145,11 @@ async fn manual_reverify_migrates_historical_artifact_names() {
         .await
         .unwrap();
 
-    assert!(result.sidecar_loaded);
-    assert_eq!(result.chunks, 1);
-    assert_eq!(result.bytes, first.length);
-    assert!(harness.part_path.exists());
-    assert!(harness.sidecar_path.exists());
+    assert!(!result.sidecar_loaded);
+    assert_eq!(result.chunks, 0);
+    assert_eq!(result.bytes, 0);
+    assert!(!harness.part_path.exists());
+    assert!(!harness.sidecar_path.exists());
     assert!(old_part.exists());
     assert!(old_sidecar.exists());
     harness.base.shutdown().await;

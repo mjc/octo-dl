@@ -794,11 +794,7 @@ impl App {
                 return;
             }
         };
-        if let Some((email, password, _mfa)) = session
-            .credentials
-            .decrypt_with_key(&key)
-            .or_else(|| session.credentials.decrypt_legacy())
-        {
+        if let Some((email, password, _mfa)) = session.credentials.decrypt_with_key(&key) {
             self.login.set_credentials_if_missing(&email, &password, "");
             session.credentials = SavedCredentials::encrypt_with_key(&email, &password, None, &key);
         } else {

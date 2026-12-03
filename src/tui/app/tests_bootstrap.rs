@@ -313,58 +313,6 @@ fn new_without_explicit_config_loads_saved_mega_session() {
 }
 
 #[test]
-fn apply_service_config_migrates_legacy_saved_session_to_config_key() {
-    let dir = tempdir().expect("temp dir should exist");
-    let _cwd = CurrentDirGuard::set(dir.path());
-    let config_path = dir.path().join("config.toml");
-    let mut config = ServiceConfig::load_or_create(&config_path).expect("config should exist");
-    let legacy_session = SavedMegaSession {
-        email: crate::core::encrypt_credential("saved@example.com"),
-        session: crate::core::encrypt_credential("legacy-session"),
-    };
-    config.credentials.saved_session = Some(legacy_session);
-    let encoded_key = config
-        .credential_key
-        .as_deref()
-        .expect("config key exists")
-        .to_string();
-    fs::write(
-        &config_path,
-        toml::to_string(&config).expect("legacy config should serialize"),
-    )
-    .expect("legacy config should write");
-    fs::write(
-        dir.path().join("config.toml.key"),
-        format!("{encoded_key}\n"),
-    )
-    .expect("config key should write");
-
-    let (tx, _rx) = mpsc::channel(64);
-    let mut app = App::new(9723, tx, true);
-    app.apply_service_config(&config_path)
-        .expect("legacy config should load");
-
-    let saved = ServiceConfig::load(&config_path).expect("migrated config should load");
-    let key = crate::config::CredentialKey::decode(
-        saved.credential_key.as_deref().expect("config key exists"),
-    )
-    .expect("config key should decode");
-    let migrated = saved
-        .credentials
-        .saved_session
-        .expect("saved session should remain");
-    assert!(migrated.email.starts_with("v3:"));
-    assert!(migrated.session.starts_with("v3:"));
-    assert_eq!(
-        migrated.decrypt_with_key(&key),
-        Some((
-            "saved@example.com".to_string(),
-            "legacy-session".to_string()
-        ))
-    );
-}
-
-#[test]
 fn deferred_auto_login_waits_for_idle_before_showing_popup() {
     let (tx, _rx) = mpsc::channel(64);
     let mut app = App::new(9723, tx, true);

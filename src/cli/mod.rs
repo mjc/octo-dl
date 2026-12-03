@@ -1027,7 +1027,6 @@ async fn resume_session(
     let (email, password, saved_mfa) = session
         .credentials
         .decrypt_with_key(credential_key)
-        .or_else(|| session.credentials.decrypt_legacy())
         .ok_or_else(|| {
             crate::Error::Download("Failed to decrypt session credentials".to_string())
         })?;

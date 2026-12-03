@@ -1,49 +1,10 @@
 #![allow(clippy::cast_possible_truncation)]
 
 use super::super::sidecar_store::{
-    LegacyJsonResumeSidecar, LegacyJsonVerifiedChunkRecord, ResumeSidecar, VerifiedChunkRecord,
-    legacy_binary_bytes, load_sidecar, save_sidecar_atomic,
+    ResumeSidecar, VerifiedChunkRecord, load_sidecar, save_sidecar_atomic,
 };
 use super::*;
-use crate::download::legacy_json_sidecar_path;
 use crate::download::test_support::TestDownloadPaths;
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
-
-fn legacy_json_sidecar_for_chunk(
-    file_size: u64,
-    expected_condensed_mac: [u8; 8],
-    index: u32,
-    mac: [u8; 16],
-) -> LegacyJsonResumeSidecar {
-    LegacyJsonResumeSidecar {
-        version: CURRENT_RESUME_SIDECAR_VERSION,
-        file_size,
-        expected_condensed_mac_b64: STANDARD.encode(expected_condensed_mac),
-        verified_chunks: vec![LegacyJsonVerifiedChunkRecord {
-            index,
-            mac_b64: STANDARD.encode(mac),
-        }],
-        part_fingerprint: None,
-    }
-}
-
-fn legacy_json_sidecar_for_indices(file_size: u64, indices: &[u32]) -> LegacyJsonResumeSidecar {
-    LegacyJsonResumeSidecar {
-        version: CURRENT_RESUME_SIDECAR_VERSION,
-        file_size,
-        expected_condensed_mac_b64: STANDARD.encode([9u8; 8]),
-        verified_chunks: indices
-            .iter()
-            .enumerate()
-            .map(|(offset, &index)| LegacyJsonVerifiedChunkRecord {
-                index,
-                mac_b64: STANDARD.encode([offset as u8; 16]),
-            })
-            .collect(),
-        part_fingerprint: None,
-    }
-}
 
 fn binary_sidecar_for_indices(file_size: u64, version: u32, indices: &[u32]) -> ResumeSidecar {
     ResumeSidecar {
@@ -62,24 +23,8 @@ fn binary_sidecar_for_indices(file_size: u64, version: u32, indices: &[u32]) -> 
     }
 }
 
-async fn write_legacy_json_sidecar(
-    path: &Path,
-    sidecar: &LegacyJsonResumeSidecar,
-) -> io::Result<()> {
-    let data = serde_json::to_vec(sidecar)?;
-    tokio::fs::write(path, data).await
-}
-
 fn write_postcard_sidecar_sync(path: &Path, sidecar: &ResumeSidecar) -> io::Result<()> {
     let data = postcard::to_stdvec(sidecar).map_err(io::Error::other)?;
-    std::fs::write(path, data)
-}
-
-fn write_legacy_json_sidecar_sync(
-    path: &Path,
-    sidecar: &LegacyJsonResumeSidecar,
-) -> io::Result<()> {
-    let data = serde_json::to_vec(sidecar)?;
     std::fs::write(path, data)
 }
 
@@ -112,25 +57,8 @@ async fn part_path_appends_extension() {
     assert_ne!(part_path("foo/bar.zip"), PathBuf::from("foo/bar.zip.part"));
 }
 
-#[test]
-fn resume_artifact_candidates_are_ordered_canonical_first() {
-    let paths = TestDownloadPaths::new("file.bin");
-    let candidates = resume_artifact_candidates(&paths.file_string);
-
-    assert_eq!(candidates[0].part, paths.part);
-    assert_eq!(candidates[0].sidecars[0], paths.sidecar);
-    assert_eq!(
-        candidates[1].part,
-        PathBuf::from(format!("{}.part", paths.file_string))
-    );
-    assert_eq!(
-        candidates[1].sidecars[0],
-        PathBuf::from(format!("{}.part.postcard", paths.file_string))
-    );
-}
-
 #[tokio::test]
-async fn sidecar_path_uses_postcard_extension_and_legacy_paths_remain_available() {
+async fn sidecar_path_uses_postcard_extension_under_artifact_dir() {
     let paths = TestDownloadPaths::new("file.bin");
 
     assert!(paths.sidecar.to_string_lossy().ends_with(".part.postcard"));
@@ -140,32 +68,17 @@ async fn sidecar_path_uses_postcard_extension_and_legacy_paths_remain_available(
             .to_string_lossy()
             .contains(".octo-dl-artifact-")
     );
-    assert!(paths.legacy_binary.ends_with("file.bin.part.meta.bin"));
-    assert!(paths.legacy_json.ends_with("file.bin.part.meta.json"));
 }
 
 #[tokio::test]
-async fn delete_sidecar_removes_postcard_legacy_binary_and_legacy_json() {
+async fn delete_sidecar_removes_postcard_file() {
     let paths = TestDownloadPaths::new("file.bin");
     let binary = binary_sidecar_for_indices(42, CURRENT_RESUME_SIDECAR_VERSION, &[1]);
-    let legacy = legacy_json_sidecar_for_chunk(42, [1u8; 8], 0, [1u8; 16]);
-    let legacy_binary_path =
-        super::super::sidecar_store::legacy_binary_path_for_sidecar(&paths.sidecar);
-    let legacy_json_path =
-        super::super::sidecar_store::legacy_json_path_for_sidecar(&paths.sidecar);
 
     save_sidecar_atomic(&paths.sidecar, &binary).await.unwrap();
-    tokio::fs::write(&legacy_binary_path, legacy_binary_bytes(&binary))
-        .await
-        .unwrap();
-    write_legacy_json_sidecar(&legacy_json_path, &legacy)
-        .await
-        .unwrap();
     delete_sidecar(&paths.sidecar).await.unwrap();
 
     assert!(!paths.sidecar.exists());
-    assert!(!legacy_binary_path.exists());
-    assert!(!legacy_json_path.exists());
 }
 
 mod property_tests {
@@ -182,22 +95,6 @@ mod property_tests {
             let file_path = paths.file_string;
             let sidecar = binary_sidecar_for_indices(file_size, CURRENT_RESUME_SIDECAR_VERSION, &indices);
             write_postcard_sidecar_sync(&sidecar_path(&file_path), &sidecar).unwrap();
-
-            prop_assert_eq!(
-                resume_sidecar_verified_bytes(&file_path),
-                Some(expected_verified_bytes(file_size, &indices))
-            );
-        }
-
-        #[test]
-        fn resume_sidecar_verified_bytes_matches_legacy_json_chunk_oracle(
-            file_size in 1u64..3_000_001,
-            indices in proptest::collection::vec(0u32..32, 0..16),
-        ) {
-            let paths = TestDownloadPaths::new("file.bin");
-            let file_path = paths.file_string;
-            let sidecar = legacy_json_sidecar_for_indices(file_size, &indices);
-            write_legacy_json_sidecar_sync(&legacy_json_sidecar_path(&file_path), &sidecar).unwrap();
 
             prop_assert_eq!(
                 resume_sidecar_verified_bytes(&file_path),
@@ -223,12 +120,14 @@ mod property_tests {
 }
 
 #[tokio::test]
-async fn delete_resume_artifacts_removes_new_artifacts_and_preserves_legacy_sibling_names() {
+async fn delete_resume_artifacts_removes_new_artifacts_and_preserves_derived_sibling_names() {
     let paths = TestDownloadPaths::new("file.bin");
+    let unhashed_part = PathBuf::from(format!("{}.part", paths.file_string));
+    let unhashed_sidecar = PathBuf::from(format!("{}.part.postcard", paths.file_string));
     tokio::fs::write(&paths.part, b"partial").await.unwrap();
     tokio::fs::write(&paths.sidecar, b"{}").await.unwrap();
-    tokio::fs::write(&paths.legacy_binary, b"{}").await.unwrap();
-    tokio::fs::write(&paths.legacy_json, b"{}").await.unwrap();
+    tokio::fs::write(&unhashed_part, b"{}").await.unwrap();
+    tokio::fs::write(&unhashed_sidecar, b"{}").await.unwrap();
 
     delete_resume_artifacts_for_path(&paths.file_string)
         .await
@@ -236,8 +135,8 @@ async fn delete_resume_artifacts_removes_new_artifacts_and_preserves_legacy_sibl
 
     assert!(!paths.part.exists());
     assert!(!paths.sidecar.exists());
-    assert!(paths.legacy_binary.exists());
-    assert!(paths.legacy_json.exists());
+    assert!(unhashed_part.exists());
+    assert!(unhashed_sidecar.exists());
 }
 
 #[tokio::test]
