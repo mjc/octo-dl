@@ -1472,6 +1472,7 @@ fn scenario_selection_falls_back_to_parent_package_after_failed_package_recovers
 
     harness.inject_download(DownloadEvent::FileQueued(QueuedFile {
         id: "a.bin".to_string().into(),
+        path: "a.bin".to_string(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
         size: 128,
         accounting: crate::core::FileAccounting::CurrentRun,

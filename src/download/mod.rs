@@ -55,6 +55,7 @@ pub(crate) fn trim_allocator() {
 pub(crate) const fn trim_allocator() {}
 
 pub use self::callbacks::{DownloadProgress, NoProgress};
+pub(crate) use self::collect::collect_download_items;
 pub use self::collect::{CollectedFiles, DownloadItem, OwnedDownloadItem};
 pub use self::downloader::{
     Downloader, delete_download_artifacts, delete_resume_artifacts, fetch_public_nodes,

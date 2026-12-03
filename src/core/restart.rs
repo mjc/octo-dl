@@ -10,13 +10,13 @@ use chrono::Utc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilesystemFile {
-    pub file_id: FileId,
+    pub path: String,
     pub size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartialFileSnapshot {
-    pub file_id: FileId,
+    pub path: String,
     pub bytes: u64,
     pub has_sidecar: bool,
     pub verified_bytes: u64,
@@ -62,43 +62,48 @@ impl RestartSnapshot {
 }
 
 #[must_use]
-pub fn scan_filesystem<I, S>(file_ids: I) -> FilesystemSnapshot
+pub fn scan_filesystem<I, S>(paths: I) -> FilesystemSnapshot
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    scan_filesystem_with_root(file_ids, None)
+    scan_filesystem_with_root(paths, None)
 }
 
-fn scan_filesystem_with_root<I, S>(file_ids: I, root: Option<&Path>) -> FilesystemSnapshot
+fn scan_filesystem_with_root<I, S>(paths: I, root: Option<&Path>) -> FilesystemSnapshot
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
     let mut snapshot = FilesystemSnapshot::default();
     let mut seen = HashSet::<String>::new();
-    for file_id in file_ids {
-        let file_id = file_id.as_ref().to_string();
-        if !seen.insert(file_id.clone()) {
+    for raw_path in paths {
+        let relative_or_direct_path = raw_path.as_ref().to_string();
+        if !seen.insert(relative_or_direct_path.clone()) {
             continue;
         }
         let path = match root {
-            Some(root) if !Path::new(&file_id).is_absolute() => {
-                match crate::download::resolve_output_path_under_root(root, &file_id) {
+            Some(root) if !Path::new(&relative_or_direct_path).is_absolute() => {
+                match crate::download::resolve_output_path_under_root(
+                    root,
+                    &relative_or_direct_path,
+                ) {
                     Ok(path) => path,
                     Err(error) => {
-                        log::warn!("Skipping unsafe restart path {file_id}: {error}");
+                        log::warn!(
+                            "Skipping unsafe restart path {relative_or_direct_path}: {error}"
+                        );
                         continue;
                     }
                 }
             }
-            _ => Path::new(&file_id).to_path_buf(),
+            _ => Path::new(&relative_or_direct_path).to_path_buf(),
         };
         if let Ok(metadata) = std::fs::metadata(&path)
             && metadata.is_file()
         {
             snapshot.complete_files.push(FilesystemFile {
-                file_id: file_id.clone().into(),
+                path: relative_or_direct_path,
                 size: metadata.len(),
             });
             continue;
@@ -112,7 +117,7 @@ where
             && metadata.is_file()
         {
             snapshot.partial_files.push(PartialFileSnapshot {
-                file_id: file_id.clone().into(),
+                path: relative_or_direct_path,
                 bytes: metadata.len(),
                 has_sidecar: crate::download::has_resume_sidecar(&rooted_path),
                 verified_bytes: crate::download::resume_sidecar_verified_bytes(&rooted_path)
@@ -178,12 +183,12 @@ pub fn reconcile_restart(
     let complete_map: HashMap<_, _> = fs
         .complete_files
         .into_iter()
-        .map(|file| (file.file_id, file.size))
+        .map(|file| (file.path, file.size))
         .collect();
     let partial_map: HashMap<_, _> = fs
         .partial_files
         .into_iter()
-        .map(|file| (file.file_id.clone(), file))
+        .map(|file| (file.path.clone(), file))
         .collect();
 
     if let Some(snapshot) = session.map(canonical_restart_session) {
@@ -221,10 +226,6 @@ pub fn reconcile_restart(
             .into_iter()
             .flat_map(|package| package.files.into_iter())
         {
-            // File IDs identify the logical remote file and are not the local
-            // destination key. Filesystem observations are keyed by the path
-            // that was actually scanned.
-            let path_id = FileId::from(file.path.as_str());
             let mut file = FileState {
                 id: file.id.clone(),
                 package_id: file.package_id,
@@ -240,14 +241,14 @@ pub fn reconcile_restart(
                 continue;
             }
             let observed = crate::download::ObservedLocalFile {
-                final_size: complete_map.get(&path_id).copied(),
-                part_size: partial_map.get(&path_id).map(|partial| partial.bytes),
+                final_size: complete_map.get(&file.path).copied(),
+                part_size: partial_map.get(&file.path).map(|partial| partial.bytes),
                 part_allocated_bytes: None,
                 has_sidecar: partial_map
-                    .get(&path_id)
+                    .get(&file.path)
                     .is_some_and(|partial| partial.has_sidecar),
                 verified_resume_bytes: partial_map
-                    .get(&path_id)
+                    .get(&file.path)
                     .map_or(0, |partial| partial.verified_bytes),
             };
             let local = crate::download::classify_observed_local_file(observed, file.size, false);
@@ -376,7 +377,7 @@ mod tests {
             FilesystemSnapshot {
                 complete_files: Vec::new(),
                 partial_files: vec![PartialFileSnapshot {
-                    file_id: "a.bin".to_string().into(),
+                    path: "a.bin".to_string(),
                     bytes: 40,
                     has_sidecar: true,
                     verified_bytes: 40,
@@ -403,7 +404,7 @@ mod tests {
 
         assert!(snapshot.complete_files.is_empty());
         assert_eq!(snapshot.partial_files.len(), 1);
-        assert_eq!(snapshot.partial_files[0].file_id, file_id);
+        assert_eq!(snapshot.partial_files[0].path, file_id);
         assert_eq!(snapshot.partial_files[0].bytes, 7);
         assert!(snapshot.partial_files[0].has_sidecar);
         assert_eq!(snapshot.partial_files[0].verified_bytes, 0);
@@ -431,7 +432,7 @@ mod tests {
             Some(snapshot),
             FilesystemSnapshot {
                 complete_files: vec![FilesystemFile {
-                    file_id: "a.bin".to_string().into(),
+                    path: "a.bin".to_string(),
                     size: 100,
                 }],
                 partial_files: Vec::new(),
@@ -461,11 +462,11 @@ mod tests {
             Some(snapshot),
             FilesystemSnapshot {
                 complete_files: vec![FilesystemFile {
-                    file_id: "a.bin".to_string().into(),
+                    path: "a.bin".to_string(),
                     size: 100,
                 }],
                 partial_files: vec![PartialFileSnapshot {
-                    file_id: "b.bin".to_string().into(),
+                    path: "b.bin".to_string(),
                     bytes: 80,
                     has_sidecar: true,
                     verified_bytes: 64,
@@ -503,7 +504,7 @@ mod tests {
             Some(snapshot),
             FilesystemSnapshot {
                 complete_files: vec![FilesystemFile {
-                    file_id: "a.bin".to_string().into(),
+                    path: "a.bin".to_string(),
                     size: 1000,
                 }],
                 partial_files: Vec::new(),
@@ -526,7 +527,7 @@ mod tests {
             Some(snapshot),
             FilesystemSnapshot {
                 complete_files: vec![FilesystemFile {
-                    file_id: "a.bin".into(),
+                    path: "a.bin".to_string(),
                     size: 100,
                 }],
                 partial_files: Vec::new(),
@@ -580,7 +581,7 @@ mod tests {
             FilesystemSnapshot {
                 complete_files: Vec::new(),
                 partial_files: vec![PartialFileSnapshot {
-                    file_id: "a.bin".to_string().into(),
+                    path: "a.bin".to_string(),
                     bytes: 140,
                     has_sidecar: true,
                     verified_bytes: 140,
@@ -602,7 +603,7 @@ mod tests {
             FilesystemSnapshot {
                 complete_files: Vec::new(),
                 partial_files: vec![PartialFileSnapshot {
-                    file_id: "a.bin".to_string().into(),
+                    path: "a.bin".to_string(),
                     bytes: 100,
                     has_sidecar: false,
                     verified_bytes: 0,
@@ -633,7 +634,7 @@ mod tests {
             FilesystemSnapshot {
                 complete_files: Vec::new(),
                 partial_files: vec![PartialFileSnapshot {
-                    file_id: "a.bin".to_string().into(),
+                    path: "a.bin".to_string(),
                     bytes: 95,
                     has_sidecar: true,
                     verified_bytes: 40,
@@ -734,7 +735,7 @@ mod tests {
             Some(snapshot),
             FilesystemSnapshot {
                 complete_files: vec![FilesystemFile {
-                    file_id: "orphan.bin".to_string().into(),
+                    path: "orphan.bin".to_string(),
                     size: 100,
                 }],
                 partial_files: Vec::new(),
@@ -765,7 +766,7 @@ mod tests {
             FilesystemSnapshot {
                 complete_files: Vec::new(),
                 partial_files: vec![PartialFileSnapshot {
-                    file_id: "orphan.bin".to_string().into(),
+                    path: "orphan.bin".to_string(),
                     bytes: 40,
                     has_sidecar: true,
                     verified_bytes: 40,
@@ -878,7 +879,7 @@ mod tests {
             FilesystemSnapshot {
                 complete_files: Vec::new(),
                 partial_files: vec![PartialFileSnapshot {
-                    file_id: "a.bin".to_string().into(),
+                    path: "a.bin".to_string(),
                     bytes: 80,
                     has_sidecar: false,
                     verified_bytes: 0,
@@ -900,7 +901,7 @@ mod tests {
             FilesystemSnapshot {
                 complete_files: Vec::new(),
                 partial_files: vec![PartialFileSnapshot {
-                    file_id: "a.bin".to_string().into(),
+                    path: "a.bin".to_string(),
                     bytes: 80,
                     has_sidecar: false,
                     verified_bytes: 0,
@@ -928,7 +929,7 @@ mod tests {
                     push_snapshot_file(&mut snapshot, &path, 100);
                     if is_complete {
                         complete_files.push(FilesystemFile {
-                            file_id: path.into(),
+                            path,
                             size: 100,
                         });
                     }
@@ -964,7 +965,7 @@ mod tests {
                 FilesystemSnapshot {
                     complete_files: Vec::new(),
                     partial_files: vec![PartialFileSnapshot {
-                        file_id: "a.bin".to_string().into(),
+                        path: "a.bin".to_string(),
                         bytes: partial_bytes,
                         has_sidecar,
                         verified_bytes,
@@ -996,7 +997,7 @@ mod tests {
                 Some(sample_snapshot()),
                 FilesystemSnapshot {
                     complete_files: vec![FilesystemFile {
-                        file_id: "a.bin".to_string().into(),
+                        path: "a.bin".to_string(),
                         size: complete_size,
                     }],
                     partial_files: Vec::new(),

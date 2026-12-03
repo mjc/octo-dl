@@ -457,12 +457,12 @@ fn ensure_session_url<'a>(
     session.urls.last_mut().expect("url was just pushed")
 }
 
-fn mark_session_file_complete(session: &mut SessionSnapshot, file_id: &str) {
-    session.mark_file_complete(file_id);
+fn mark_session_file_complete(session: &mut SessionSnapshot, file_id: &str, path: &str) {
+    session.mark_file_complete_by_id_or_path(file_id, path);
 }
 
-fn mark_session_file_error(session: &mut SessionSnapshot, file_id: &str, error: &str) {
-    session.mark_file_error(file_id, error);
+fn mark_session_file_error(session: &mut SessionSnapshot, file_id: &str, path: &str, error: &str) {
+    session.mark_file_error_by_id_or_path(file_id, path, error);
 }
 
 #[must_use]
@@ -528,10 +528,18 @@ fn register_cli_package_in_session(
         .iter()
         .map(|file| file.id.clone())
         .collect::<std::collections::HashSet<_>>();
+    let mut legacy_paths = package_entry
+        .files
+        .iter()
+        .filter(|file| file.id.as_str() == file.path)
+        .map(|file| file.path.clone())
+        .collect::<std::collections::HashSet<_>>();
     for item in &package.files {
-        if known_file_ids.insert(item.path.clone().into()) {
+        let remote_id = crate::core::FileId::for_remote_file(source_url, item.node.handle());
+        if !legacy_paths.contains(&item.path) && known_file_ids.insert(remote_id.clone()) {
+            legacy_paths.insert(item.path.clone());
             package_entry.files.push(crate::core::queued_file_snapshot(
-                item.path.clone(),
+                remote_id,
                 package.id,
                 source_url.to_string(),
                 item.path.clone(),
@@ -592,18 +600,27 @@ async fn download_all(
 
     let mut had_failures = false;
     for (path, result) in results {
+        let file_id = session_state
+            .as_deref()
+            .and_then(|state| {
+                state
+                    .iter_files()
+                    .find(|file| file.path == path)
+                    .map(|file| file.id.to_string())
+            })
+            .unwrap_or_else(|| path.clone());
         match result {
             Ok(file_stats) => {
                 builder.add_download(&file_stats);
                 if let Some(ref mut state) = session_state.as_deref_mut() {
-                    mark_session_file_complete(state, &path);
+                    mark_session_file_complete(state, &file_id, &path);
                 }
             }
             Err(e) => {
                 had_failures = true;
                 let _ = progress.progress.println(format!("Download error: {e:?}"));
                 if let Some(ref mut state) = session_state.as_deref_mut() {
-                    mark_session_file_error(state, &path, &e.to_string());
+                    mark_session_file_error(state, &file_id, &path, &e.to_string());
                 }
             }
         }
@@ -1049,7 +1066,9 @@ async fn resume_session(
     let mut package_files: Vec<CliPackageFiles<'_>> = Vec::new();
     for (_url_idx, url, nodes) in &all_nodes {
         let package = collect_cli_package_files(&downloader, &no_progress, nodes, |item| {
+            let remote_id = crate::core::FileId::for_remote_file(url, item.node.handle());
             resumable_file_ids.is_empty()
+                || resumable_file_ids.contains(&remote_id)
                 || resumable_file_ids.contains(item.path.as_str())
                 || !ignored_paths.contains(&item.path)
         })

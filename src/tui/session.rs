@@ -35,7 +35,7 @@ impl SessionAdapter {
         let mut removed_source_urls = HashSet::new();
         for package in &mut session.packages {
             package.files.retain(|file| {
-                let remove = file.id == file_id || file.path == file_id;
+                let remove = file.id == file_id;
                 if remove {
                     removed_source_urls.insert(file.source_url.clone());
                 }
@@ -111,9 +111,9 @@ impl SessionAdapter {
 
     pub(super) fn sync_for_shutdown(session: &mut SessionSnapshot, visible: &HashSet<String>) {
         for package in &mut session.packages {
-            package.files.retain(|file| {
-                visible.contains(file.path.as_str()) || visible.contains(file.id.as_str())
-            });
+            package
+                .files
+                .retain(|file| visible.contains(file.id.as_str()));
         }
 
         rebuild_packages(session);

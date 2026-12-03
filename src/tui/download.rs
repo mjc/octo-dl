@@ -134,6 +134,7 @@ enum RequestedFiles {
 
 #[derive(Clone)]
 struct QueuedDownload {
+    file_id: FileId,
     resolved: ResolvedUrl,
     item: crate::OwnedDownloadItem,
     attempt_id: DownloadAttemptId,
@@ -142,7 +143,8 @@ struct QueuedDownload {
 impl QueuedDownload {
     fn queued_event(&self, accounting: FileAccounting) -> QueuedFile {
         QueuedFile {
-            id: self.item.path.clone().into(),
+            id: self.file_id.clone(),
+            path: self.item.path.clone(),
             attempt_id: self.attempt_id,
             size: self.item.node.size(),
             accounting,
@@ -152,7 +154,7 @@ impl QueuedDownload {
 
     fn complete_event(&self) -> DownloadEvent {
         DownloadEvent::FileComplete {
-            id: self.item.path.clone().into(),
+            id: self.file_id.clone(),
             attempt_id: self.attempt_id,
         }
     }
@@ -317,8 +319,8 @@ impl SchedulerState {
 
     fn register_resolved_batch(&mut self, batch: CollectedBatch) -> CollectedBatch {
         for item in &batch.queued_items {
-            let file_id = FileId::from(item.item.path.as_str());
-            self.available_downloads.insert(file_id, item.clone());
+            self.available_downloads
+                .insert(item.file_id.clone(), item.clone());
         }
         batch
     }
@@ -386,7 +388,7 @@ impl SchedulerState {
 
     fn unpause_downloads(&mut self, downloads: impl IntoIterator<Item = QueuedDownload>) {
         for download in downloads {
-            let file_id = FileId::from(download.item.path.as_str());
+            let file_id = download.file_id.clone();
             self.available_downloads.insert(file_id.clone(), download);
             if self.desired_pending_set.insert(file_id.clone()) {
                 self.desired_pending_order.push(file_id.clone());
@@ -877,8 +879,7 @@ async fn handle_reverify_request(
     let paused = scheduler.pause_file_ids(&file_ids);
     let mut paused = paused;
     for download in &mut paused {
-        let id = FileId::from(download.item.path.as_str());
-        if let Some(operation_id) = operation_ids.get(&id) {
+        if let Some(operation_id) = operation_ids.get(&download.file_id) {
             download.attempt_id = DownloadAttemptId::new(operation_id.raw());
         }
     }
@@ -889,7 +890,7 @@ async fn handle_reverify_request(
     }
     let paused_ids = paused
         .iter()
-        .map(|download| FileId::from(download.item.path.as_str()))
+        .map(|download| download.file_id.clone())
         .collect::<Vec<_>>();
     scheduler.mark_resume_priority_file_ids(&paused_ids);
     queue_download_request_events(
@@ -905,7 +906,7 @@ async fn handle_reverify_request(
     scheduler.clear_resume_priority_file_ids(
         paused
             .iter()
-            .map(|download| FileId::from(download.item.path.as_str()))
+            .map(|download| download.file_id.clone())
             .filter(|file_id| !reverified_ids.contains(file_id)),
     );
     scheduler.unpause_downloads(paused);
@@ -1116,22 +1117,35 @@ async fn verify_completed_files(
         let collected = runtime
             .downloader
             .collect_package_files(&nodes, &progress, |item| {
-                requested.contains(item.path.as_str())
+                resolve_requested_file_id_in_set(
+                    &requested,
+                    &source.source_url,
+                    item.node.handle(),
+                    &item.path,
+                )
+                .is_some()
             })
             .await
             .collected;
         for item in collected.completed {
-            let id = FileId::from(item.path.as_str());
-            if !requested.contains(&id) {
+            let Some(id) = resolve_requested_file_id_in_set(
+                &requested,
+                &source.source_url,
+                item.node.handle(),
+                &item.path,
+            ) else {
                 continue;
-            }
+            };
             requested.remove(&id);
             matched = matched.saturating_add(1);
-            items.push(crate::OwnedDownloadItem {
-                path: item.path,
-                node: item.node.clone(),
-                was_partial: item.was_partial,
-            });
+            items.push((
+                id,
+                crate::OwnedDownloadItem {
+                    path: item.path,
+                    node: item.node.clone(),
+                    was_partial: item.was_partial,
+                },
+            ));
         }
     }
 
@@ -1139,12 +1153,11 @@ async fn verify_completed_files(
     let operation_ids_for_items = Arc::clone(&operation_ids);
     let downloader = Arc::clone(&runtime.downloader);
     let tx_for_items = tx.clone();
-    for_each_verification_item(items, PACKAGE_REVERIFY_CONCURRENCY, move |item| {
+    for_each_verification_item(items, PACKAGE_REVERIFY_CONCURRENCY, move |(id, item)| {
         let downloader = Arc::clone(&downloader);
         let tx = tx_for_items.clone();
         let operation_ids = Arc::clone(&operation_ids_for_items);
         async move {
-            let id = FileId::from(item.path.as_str());
             let operation_id = operation_ids.get(&id).copied();
             let progress =
                 VerificationProgress::with_operation(tx.clone(), id.clone(), operation_id);
@@ -1241,22 +1254,35 @@ async fn reverify_resume_files(
         let collected = runtime
             .downloader
             .collect_package_files(&nodes, &progress, |item| {
-                requested.contains(item.path.as_str())
+                resolve_requested_file_id_in_set(
+                    &requested,
+                    &source.source_url,
+                    item.node.handle(),
+                    &item.path,
+                )
+                .is_some()
             })
             .await
             .collected;
         for item in collected.to_download.into_iter().chain(collected.completed) {
-            let id = FileId::from(item.path.as_str());
-            if !requested.contains(&id) {
+            let Some(id) = resolve_requested_file_id_in_set(
+                &requested,
+                &source.source_url,
+                item.node.handle(),
+                &item.path,
+            ) else {
                 continue;
-            }
+            };
             requested.remove(&id);
             matched = matched.saturating_add(1);
-            items.push(crate::OwnedDownloadItem {
-                path: item.path,
-                node: item.node.clone(),
-                was_partial: item.was_partial,
-            });
+            items.push((
+                id,
+                crate::OwnedDownloadItem {
+                    path: item.path,
+                    node: item.node.clone(),
+                    was_partial: item.was_partial,
+                },
+            ));
         }
     }
 
@@ -1265,13 +1291,12 @@ async fn reverify_resume_files(
     let downloader = Arc::clone(&runtime.downloader);
     let tx_for_items = tx.clone();
     let reverified_for_items = Arc::clone(&reverified);
-    for_each_verification_item(items, PACKAGE_REVERIFY_CONCURRENCY, move |item| {
+    for_each_verification_item(items, PACKAGE_REVERIFY_CONCURRENCY, move |(id, item)| {
         let downloader = Arc::clone(&downloader);
         let tx = tx_for_items.clone();
         let operation_ids = Arc::clone(&operation_ids_for_items);
         let reverified = Arc::clone(&reverified_for_items);
         async move {
-            let id = FileId::from(item.path.as_str());
             let operation_id = operation_ids.get(&id).copied();
             let progress =
                 VerificationProgress::with_operation(tx.clone(), id.clone(), operation_id);
@@ -1484,7 +1509,7 @@ fn spawn_file_download(
 ) -> tokio::task::Id {
     join_set
         .spawn(async move {
-            let file_id: FileId = item.item.path.clone().into();
+            let file_id = item.file_id;
             let attempt_id = item.attempt_id;
             let progress = file_progress(&file_id, attempt_id, &event_tx);
             let result = downloader
@@ -1498,7 +1523,7 @@ fn spawn_file_download(
             emit_pause_cancellation_if_needed(&file_id, attempt_id, &result, &pause_rx, &event_tx);
             DownloadTaskResult {
                 task_id: tokio::task::id(),
-                id: item.item.path.into(),
+                id: file_id,
                 attempt_id,
                 result,
             }
@@ -1599,9 +1624,26 @@ fn collection_progress(
         .flat_map(|node_set| node_set.requested_attempt_ids.iter())
         .map(|(id, attempt_id)| (id.clone(), *attempt_id))
         .collect();
-    Arc::new(TuiProgress::with_attempt_ids(
+    let mut explicit_ids = HashMap::new();
+    for node_set in node_sets {
+        let Some(nodes) = node_set.nodes.as_ref() else {
+            continue;
+        };
+        for item in crate::download::collect_download_items(nodes) {
+            if let Some(file_id) = resolve_requested_file_id(
+                &node_set.requested_files,
+                &node_set.resolved.source_url,
+                item.node.handle(),
+                &item.path,
+            ) {
+                explicit_ids.entry(item.path).or_insert(file_id);
+            }
+        }
+    }
+    Arc::new(TuiProgress::with_ids(
         event_tx.clone(),
         default_attempt_id,
+        explicit_ids,
         attempt_ids,
     ))
 }
@@ -1621,9 +1663,14 @@ async fn collect_node_set(
     };
 
     let collected_package = downloader
-        .collect_package_files(nodes, progress, |item| match &node_set.requested_files {
-            RequestedFiles::All => true,
-            RequestedFiles::Only(ids) => ids.contains(item.path.as_str()),
+        .collect_package_files(nodes, progress, |item| {
+            resolve_requested_file_id(
+                &node_set.requested_files,
+                &node_set.resolved.source_url,
+                item.node.handle(),
+                &item.path,
+            )
+            .is_some()
         })
         .await;
     let mut resolved = node_set.resolved.clone();
@@ -1653,20 +1700,25 @@ async fn collect_node_set(
         })
         .collect::<Vec<_>>();
 
-    let to_download = order_items_by_request(to_download, &node_set.requested_files);
-    let completed = order_items_by_request(completed, &node_set.requested_files);
-
-    let queued_items = visible_downloads(
-        to_download,
-        &resolved,
-        &node_set.requested_attempt_ids,
-        node_set.submission_attempt_id,
+    let queued_items = order_downloads_by_request(
+        visible_downloads(
+            to_download,
+            &resolved,
+            &node_set.requested_files,
+            &node_set.requested_attempt_ids,
+            node_set.submission_attempt_id,
+        ),
+        &node_set.requested_files,
     );
-    let completed_items = visible_downloads(
-        completed,
-        &resolved,
-        &node_set.requested_attempt_ids,
-        node_set.submission_attempt_id,
+    let completed_items = order_downloads_by_request(
+        visible_downloads(
+            completed,
+            &resolved,
+            &node_set.requested_files,
+            &node_set.requested_attempt_ids,
+            node_set.submission_attempt_id,
+        ),
+        &node_set.requested_files,
     );
 
     CollectedNodeSet {
@@ -1895,36 +1947,86 @@ fn successful_submitted_urls<'a>(
     urls
 }
 
+fn resolve_requested_file_id_in_set(
+    requested_ids: &HashSet<FileId>,
+    source_url: &str,
+    remote_handle: &str,
+    path: &str,
+) -> Option<FileId> {
+    let remote_id = FileId::for_remote_file(source_url, remote_handle);
+    if requested_ids.contains(&remote_id) {
+        Some(remote_id)
+    } else if requested_ids.contains(path) {
+        Some(FileId::from(path))
+    } else {
+        None
+    }
+}
+
+fn resolve_requested_file_id(
+    requested_files: &RequestedFiles,
+    source_url: &str,
+    remote_handle: &str,
+    path: &str,
+) -> Option<FileId> {
+    let remote_id = FileId::for_remote_file(source_url, remote_handle);
+    match requested_files {
+        RequestedFiles::All => Some(remote_id),
+        RequestedFiles::Only(ids) => {
+            if ids.contains(&remote_id) {
+                Some(remote_id)
+            } else if ids.contains(path) {
+                Some(FileId::from(path))
+            } else {
+                None
+            }
+        }
+    }
+}
+
 fn visible_downloads(
     items: Vec<crate::OwnedDownloadItem>,
     resolved: &ResolvedUrl,
+    requested_files: &RequestedFiles,
     requested_attempt_ids: &HashMap<FileId, DownloadAttemptId>,
     _submission_attempt_id: DownloadAttemptId,
 ) -> Vec<QueuedDownload> {
     items
         .into_iter()
-        .map(|item| QueuedDownload {
-            resolved: resolved.clone(),
-            attempt_id: requested_attempt_ids
-                .get(item.path.as_str())
+        .map(|item| {
+            let file_id = resolve_requested_file_id(
+                requested_files,
+                &resolved.source_url,
+                item.node.handle(),
+                &item.path,
+            )
+            .unwrap_or_else(|| FileId::for_remote_file(&resolved.source_url, item.node.handle()));
+            let attempt_id = requested_attempt_ids
+                .get(&file_id)
+                .or_else(|| requested_attempt_ids.get(item.path.as_str()))
                 .copied()
-                .unwrap_or(DownloadAttemptId::new(0)),
-            item,
+                .unwrap_or(DownloadAttemptId::new(0));
+            QueuedDownload {
+                file_id,
+                resolved: resolved.clone(),
+                attempt_id,
+                item,
+            }
         })
         .collect()
 }
 
-fn order_items_by_request(
-    items: Vec<crate::OwnedDownloadItem>,
+fn order_downloads_by_request(
+    downloads: Vec<QueuedDownload>,
     requested_files: &RequestedFiles,
-) -> Vec<crate::OwnedDownloadItem> {
+) -> Vec<QueuedDownload> {
     let RequestedFiles::Only(requested) = requested_files else {
-        return items;
+        return downloads;
     };
 
-    let mut by_id = items
+    let mut by_id = downloads
         .into_iter()
-        .map(|item| (FileId::from(item.path.clone()), item))
+        .map(|download| (download.file_id.clone(), download))
         .collect::<HashMap<_, _>>();
     requested
         .iter()

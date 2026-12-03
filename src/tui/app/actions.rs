@@ -402,7 +402,7 @@ impl App {
             &package_id.to_string(),
             &package_display_name,
             &file.origin.source_url,
-            file.id.as_str(),
+            &file.path,
             file.size,
             file.accounting,
         );
@@ -732,12 +732,17 @@ impl App {
         if !self.core_state.files.contains_key(&id) {
             return;
         }
+        let display_name = self
+            .core_state
+            .files
+            .get(&id)
+            .map_or_else(|| id.to_string(), |file| file.path.clone());
         self.apply_core_event(CoreEvent::FileFailed {
             file_id: id.clone(),
             message: error.clone(),
         });
         self.refresh_visible_core_file(&id);
-        self.status = format!("Verification failed for {id}: {error}");
+        self.status = format!("Verification failed for {display_name}: {error}");
     }
 
     pub(crate) fn handle_file_complete_event(&mut self, id: FileId, attempt_id: DownloadAttemptId) {

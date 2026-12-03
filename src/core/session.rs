@@ -326,6 +326,22 @@ impl SessionSnapshot {
         }
     }
 
+    pub(crate) fn mark_file_complete_by_id_or_path(&mut self, file_id: &str, path: &str) {
+        if let Some(file) = self.find_file_or_legacy_path_mut(file_id, path) {
+            file.lifecycle = FileLifecycle::Complete;
+            file.progress.visible_completed_bytes = file.size;
+            file.accounting = FileAccounting::Preexisting;
+        }
+    }
+
+    pub(crate) fn mark_file_error_by_id_or_path(&mut self, file_id: &str, path: &str, error: &str) {
+        if let Some(file) = self.find_file_or_legacy_path_mut(file_id, path) {
+            file.lifecycle = FileLifecycle::Failed {
+                message: error.to_string(),
+            };
+        }
+    }
+
     #[must_use]
     pub fn completed_count(&self) -> usize {
         self.iter_files()
@@ -354,6 +370,22 @@ impl SessionSnapshot {
         self.packages
             .iter_mut()
             .find_map(|package| package.files.iter_mut().find(|file| file.id == file_id))
+    }
+
+    pub(crate) fn find_file_or_legacy_path_mut(
+        &mut self,
+        file_id: &str,
+        path: &str,
+    ) -> Option<&mut FileSnapshot> {
+        if self.find_file(file_id).is_some() {
+            return self.find_file_mut(file_id);
+        }
+        self.packages.iter_mut().find_map(|package| {
+            package
+                .files
+                .iter_mut()
+                .find(|file| file.id.as_str() == file.path && file.path == path)
+        })
     }
 
     pub fn iter_files(&self) -> impl Iterator<Item = &FileSnapshot> {
@@ -820,6 +852,60 @@ packages = []
         assert_eq!(
             unfinished.status_for_persistence(SessionRunStatus::InProgress),
             SessionRunStatus::InProgress
+        );
+    }
+
+    #[test]
+    fn find_file_or_legacy_path_supports_remote_and_v6_path_ids() {
+        let mut session = SessionSnapshot::new(DownloadConfig::default(), test_credentials());
+        let package_id = PackageId::for_package_key(&PackageKey::new("pkg"));
+        let source_url = "https://mega.nz/folder/root".to_string();
+        session.urls.push(SessionUrlSnapshot {
+            url: source_url.clone(),
+            error: None,
+        });
+        let remote_id = FileId::for_remote_file(&source_url, "node-1");
+        session.packages.push(PackageSnapshot {
+            id: package_id,
+            key: PackageKey::new("pkg"),
+            display_name: "pkg".to_string(),
+            files: vec![
+                queued_file_snapshot(
+                    remote_id.clone(),
+                    package_id,
+                    source_url.clone(),
+                    "pkg/renamed (2).bin",
+                    64,
+                ),
+                queued_file_snapshot(
+                    "pkg/legacy.bin",
+                    package_id,
+                    source_url,
+                    "pkg/legacy.bin",
+                    32,
+                ),
+            ],
+            error: None,
+        });
+
+        session.mark_file_complete_by_id_or_path(remote_id.as_str(), "pkg/renamed (2).bin");
+        assert!(
+            session
+                .find_file(remote_id.as_str())
+                .unwrap()
+                .lifecycle
+                .is_complete()
+        );
+
+        let legacy_remote_id =
+            FileId::for_remote_file("https://mega.nz/folder/root", "node-legacy");
+        session.mark_file_complete_by_id_or_path(legacy_remote_id.as_str(), "pkg/legacy.bin");
+        assert!(
+            session
+                .find_file("pkg/legacy.bin")
+                .unwrap()
+                .lifecycle
+                .is_complete()
         );
     }
 }

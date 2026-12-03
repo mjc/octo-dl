@@ -224,7 +224,7 @@ async fn resubmitted_deleted_download_uses_current_file_attempt_through_request_
         let batch = collect_batch(&resolved, &downloader, &progress).await;
         assert_eq!(batch.queued_items.len(), 1);
         let item = batch.queued_items[0].clone();
-        let id = FileId::from(item.item.path.as_str());
+        let id = item.file_id.clone();
         let batch = scheduler.register_resolved_batch(batch);
         batch.emit_events(&event_tx);
         app.drain_download_events(&mut event_rx);
@@ -322,6 +322,7 @@ async fn url_submission_attempt_is_not_used_as_a_new_file_attempt() {
     let queued = visible_downloads(
         vec![item],
         &ResolvedUrl::direct(&fixture.public_url()),
+        &RequestedFiles::All,
         &HashMap::new(),
         crate::tui::event::DownloadAttemptId::new(1),
     );
@@ -429,6 +430,7 @@ async fn finishing_old_attempt_keeps_newer_resolved_download_available() {
         .clone();
     let file_id = FileId::from("payload.bin");
     let replacement = QueuedDownload {
+        file_id: file_id.clone(),
         resolved: ResolvedUrl::direct("https://mega.nz/file/retry"),
         item: crate::OwnedDownloadItem {
             path: file_id.to_string(),
@@ -580,6 +582,7 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
         .to_string_lossy()
         .into_owned();
     let failed = QueuedDownload {
+        file_id: failed_path.clone().into(),
         resolved: resolved.clone(),
         item: crate::OwnedDownloadItem {
             path: failed_path.clone(),
@@ -589,6 +592,7 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     };
     let succeeding = QueuedDownload {
+        file_id: succeeding_path.clone().into(),
         resolved,
         item: crate::OwnedDownloadItem {
             path: succeeding_path.clone(),
@@ -911,6 +915,7 @@ mod property_tests {
                     &mut event_rx,
                     DownloadEvent::FileQueued(QueuedFile {
                         id: file_id.clone(),
+                        path: file_id.to_string(),
                         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
                         size: 100,
                         accounting: FileAccounting::CurrentRun,
@@ -963,7 +968,7 @@ mod property_tests {
                         app.perform_retry_file_action(&file_id);
                         let attempt_id = current_attempt(&app, &file_id);
                         enqueue_and_drain(&mut app, &event_tx, &mut event_rx, DownloadEvent::FileQueued(QueuedFile {
-                            id: file_id.clone(), attempt_id, size: 100,
+                            id: file_id.clone(), path: file_id.to_string(), attempt_id, size: 100,
                             accounting: FileAccounting::CurrentRun,
                             origin: FileOrigin {
                                 package_id: None, package_display_name: None,
@@ -981,7 +986,7 @@ mod property_tests {
                         app.perform_reset_file_action(&file_id);
                         let attempt_id = current_attempt(&app, &file_id);
                         enqueue_and_drain(&mut app, &event_tx, &mut event_rx, DownloadEvent::FileQueued(QueuedFile {
-                            id: file_id.clone(), attempt_id, size: 100,
+                            id: file_id.clone(), path: file_id.to_string(), attempt_id, size: 100,
                             accounting: FileAccounting::CurrentRun,
                             origin: FileOrigin {
                                 package_id: None, package_display_name: None,
@@ -1003,7 +1008,7 @@ mod property_tests {
                         let attempt_id = current_attempt(&app, &file_id);
                         enqueue_and_drain(&mut app, &event_tx, &mut event_rx, DownloadEvent::UrlQueued { url: source_url.to_string() });
                         enqueue_and_drain(&mut app, &event_tx, &mut event_rx, DownloadEvent::FileQueued(QueuedFile {
-                            id: file_id.clone(), attempt_id, size: 100,
+                            id: file_id.clone(), path: file_id.to_string(), attempt_id, size: 100,
                             accounting: FileAccounting::CurrentRun,
                             origin: FileOrigin {
                                 package_id: None, package_display_name: None,
@@ -1368,6 +1373,7 @@ fn file_queued_clears_stale_error_state() {
 
     app.handle_download_event(DownloadEvent::FileQueued(QueuedFile {
         id: "file-id".to_string().into(),
+        path: "file-id".to_string(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
         size: 128,
         accounting: crate::core::FileAccounting::CurrentRun,
@@ -1401,6 +1407,7 @@ fn file_queued_bootstraps_and_saves_session() {
 
     app.handle_download_event(DownloadEvent::FileQueued(QueuedFile {
         id: "file-id".to_string().into(),
+        path: "file-id".to_string(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
         size: 128,
         accounting: crate::core::FileAccounting::CurrentRun,
@@ -1429,6 +1436,7 @@ fn file_queued_after_package_delete_is_ignored_when_source_is_untracked() {
     app.submit_url(source_url.clone());
     app.handle_download_event(DownloadEvent::FileQueued(QueuedFile {
         id: "known.bin".to_string().into(),
+        path: "known.bin".to_string(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
         size: 128,
         accounting: crate::core::FileAccounting::CurrentRun,
@@ -1448,6 +1456,7 @@ fn file_queued_after_package_delete_is_ignored_when_source_is_untracked() {
 
     app.handle_download_event(DownloadEvent::FileQueued(QueuedFile {
         id: "late.bin".to_string().into(),
+        path: "late.bin".to_string(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
         size: 256,
         accounting: crate::core::FileAccounting::CurrentRun,
@@ -1529,6 +1538,7 @@ fn completed_file_cannot_be_duplicated_by_startup_queue_events() {
 
     app.handle_download_event(DownloadEvent::FileQueued(QueuedFile {
         id: "episode.mkv".to_string().into(),
+        path: "episode.mkv".to_string(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
         size: 128,
         accounting: crate::core::FileAccounting::Preexisting,
@@ -1737,4 +1747,103 @@ fn cumulative_values_as_deltas_are_capped_at_file_size() {
     let file = app.files.iter().find(|f| f.id == "test.bin").unwrap();
     assert_eq!(file.downloaded, file_size);
     assert_eq!(app.total_downloaded, file_size);
+}
+
+#[tokio::test]
+async fn colliding_output_path_rename_keeps_remote_file_id_immutable() {
+    let temp = tempdir().unwrap();
+    let first = crate::fake_mega::create_fake_mega_fixture(
+        &temp.path().join("first"),
+        "payload.bin",
+        128,
+        71,
+    )
+    .await
+    .unwrap();
+    let second = crate::fake_mega::create_fake_mega_fixture(
+        &temp.path().join("second"),
+        "payload.bin",
+        64,
+        73,
+    )
+    .await
+    .unwrap();
+    let first_server = crate::fake_mega::FakeMegaServer::spawn(first.clone(), 1).unwrap();
+    let second_server = crate::fake_mega::FakeMegaServer::spawn(second.clone(), 1).unwrap();
+    let http = mega::http_client_builder().unwrap().build().unwrap();
+    let first_client = mega::Client::builder()
+        .origin(first_server.origin().clone())
+        .build(http.clone())
+        .unwrap();
+    let second_client = mega::Client::builder()
+        .origin(second_server.origin().clone())
+        .build(http)
+        .unwrap();
+    let first_nodes = first_client
+        .fetch_public_nodes(&first.public_url())
+        .await
+        .unwrap();
+    let second_nodes = second_client
+        .fetch_public_nodes(&second.public_url())
+        .await
+        .unwrap();
+    let first_handle = first_nodes.roots().next().unwrap().handle().to_string();
+    let second_handle = second_nodes.roots().next().unwrap().handle().to_string();
+
+    let first_download = visible_downloads(
+        vec![crate::OwnedDownloadItem {
+            path: "payload/payload.bin".to_string(),
+            node: first_nodes.roots().next().unwrap().clone(),
+            was_partial: false,
+        }],
+        &ResolvedUrl::direct(&first.public_url()),
+        &RequestedFiles::All,
+        &HashMap::new(),
+        DownloadAttemptId::new(0),
+    );
+    let second_download = visible_downloads(
+        vec![crate::OwnedDownloadItem {
+            path: "payload/payload.bin".to_string(),
+            node: second_nodes.roots().next().unwrap().clone(),
+            was_partial: false,
+        }],
+        &ResolvedUrl::direct(&second.public_url()),
+        &RequestedFiles::All,
+        &HashMap::new(),
+        DownloadAttemptId::new(0),
+    );
+
+    let expected_first_id = FileId::for_remote_file(&first.public_url(), &first_handle);
+    let expected_second_id = FileId::for_remote_file(&second.public_url(), &second_handle);
+    assert_ne!(expected_first_id, expected_second_id);
+
+    let mut resolver = BatchDuplicateResolver::default();
+    let mut queued = Vec::new();
+    let mut completed = Vec::new();
+    resolver.extend_queued(&mut queued, &mut completed, first_download);
+    resolver.extend_queued(&mut queued, &mut completed, second_download);
+
+    assert_eq!(queued.len(), 2);
+    assert_eq!(queued[0].file_id, expected_first_id);
+    assert_eq!(queued[0].item.path, "payload/payload.bin");
+    assert_eq!(queued[1].file_id, expected_second_id);
+    assert_eq!(queued[1].item.path, "payload/payload (2).bin");
+
+    let event = queued[1].queued_event(crate::core::FileAccounting::CurrentRun);
+    assert_eq!(event.id, expected_second_id);
+    assert_eq!(event.path, "payload/payload (2).bin");
+
+    let legacy_requested = RequestedFiles::Only([FileId::from("payload/payload.bin")].into());
+    assert_eq!(
+        resolve_requested_file_id(
+            &legacy_requested,
+            &second.public_url(),
+            &second_handle,
+            "payload/payload.bin",
+        ),
+        Some(FileId::from("payload/payload.bin"))
+    );
+
+    first_server.shutdown().await.unwrap();
+    second_server.shutdown().await.unwrap();
 }

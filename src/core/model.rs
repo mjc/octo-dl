@@ -151,6 +151,18 @@ impl FileId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Derives a deterministic, path-independent identity for a remote MEGA
+    /// file from its resolved source URL and remote node handle.
+    #[must_use]
+    pub fn for_remote_file(source_url: &str, remote_handle: &str) -> Self {
+        let mut input = Vec::with_capacity(source_url.len() + 1 + remote_handle.len());
+        input.extend_from_slice(source_url.as_bytes());
+        input.push(0);
+        input.extend_from_slice(remote_handle.as_bytes());
+        let uuid = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, &input);
+        Self::from(uuid.to_string())
+    }
 }
 
 impl fmt::Display for FileId {

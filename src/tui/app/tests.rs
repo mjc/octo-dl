@@ -1424,6 +1424,7 @@ fn queued_file_from_url_retry_establishes_its_first_file_attempt() {
 
     app.handle_file_queued_event(QueuedFile {
         id: "newly-discovered.bin".into(),
+        path: "newly-discovered.bin".to_string(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
         size: 100,
         accounting: crate::core::FileAccounting::CurrentRun,
@@ -1744,6 +1745,7 @@ fn file_queued_without_explicit_package_id_reuses_existing_package_for_url() {
 
     app.handle_download_event(DownloadEvent::FileQueued(QueuedFile {
         id: "episode-1.mkv".to_string().into(),
+        path: "episode-1.mkv".to_string(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
         size: 128,
         accounting: crate::core::FileAccounting::CurrentRun,
@@ -1795,6 +1797,7 @@ fn file_queued_does_not_demote_completed_file() {
 
     app.handle_download_event(DownloadEvent::FileQueued(QueuedFile {
         id: "episode-1.mkv".to_string().into(),
+        path: "episode-1.mkv".to_string(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
         size: 128,
         accounting: crate::core::FileAccounting::CurrentRun,
@@ -1921,6 +1924,7 @@ fn file_queued_retires_submitted_url_alias_after_resolution() {
 
     app.handle_download_event(DownloadEvent::FileQueued(QueuedFile {
         id: "episode-1.mkv".to_string().into(),
+        path: "episode-1.mkv".to_string(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
         size: 128,
         accounting: crate::core::FileAccounting::CurrentRun,
@@ -2866,6 +2870,7 @@ fn late_queued_file_after_individual_delete_cannot_resurrect_sibling_source_file
 
     app.handle_download_event(DownloadEvent::FileQueued(QueuedFile {
         id: deleted_id.clone(),
+        path: deleted_id.to_string(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
         size: 128,
         accounting: crate::core::FileAccounting::CurrentRun,
@@ -2897,6 +2902,7 @@ fn queued_file_with_new_attempt_can_readd_path_after_delete() {
 
     app.handle_download_event(DownloadEvent::FileQueued(QueuedFile {
         id: file_id.clone(),
+        path: file_id.to_string(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(1),
         size: 128,
         accounting: crate::core::FileAccounting::CurrentRun,
@@ -3603,7 +3609,7 @@ fn restarting_partial_file_preserves_visible_progress_before_new_deltas() {
         FilesystemSnapshot {
             complete_files: Vec::new(),
             partial_files: vec![PartialFileSnapshot {
-                file_id: "file-id".to_string().into(),
+                path: "file-id".to_string(),
                 bytes: 45,
                 has_sidecar: false,
                 verified_bytes: 0,
@@ -4242,6 +4248,7 @@ fn drain_download_events_collapses_visible_syncs_for_batched_files() {
         _download_tx
             .try_send(DownloadEvent::FileQueued(QueuedFile {
                 id: name.to_string().into(),
+                path: name.to_string(),
                 attempt_id: crate::tui::event::DownloadAttemptId::new(0),
                 size,
                 accounting: crate::core::FileAccounting::CurrentRun,

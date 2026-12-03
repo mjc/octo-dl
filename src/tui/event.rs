@@ -82,6 +82,7 @@ pub struct FileOrigin {
 #[derive(Debug, Clone)]
 pub struct QueuedFile {
     pub id: FileId,
+    pub path: String,
     pub attempt_id: DownloadAttemptId,
     pub size: u64,
     pub accounting: FileAccounting,
@@ -645,6 +646,7 @@ pub enum DownloadEvent {
 pub struct TuiProgress {
     pub tx: DownloadEventSender,
     ids: Mutex<TrackedFileIds>,
+    explicit_ids: HashMap<String, FileId>,
     default_attempt_id: DownloadAttemptId,
     attempt_ids: HashMap<FileId, DownloadAttemptId>,
 }
@@ -658,9 +660,22 @@ impl TuiProgress {
         Self::with_attempt_ids(tx, DownloadAttemptId::new(0), HashMap::new())
     }
 
+    #[cfg(test)]
     pub fn with_attempt_ids<E>(
         tx: E,
         default_attempt_id: DownloadAttemptId,
+        attempt_ids: HashMap<FileId, DownloadAttemptId>,
+    ) -> Self
+    where
+        E: Into<DownloadEventSender>,
+    {
+        Self::with_ids(tx, default_attempt_id, HashMap::new(), attempt_ids)
+    }
+
+    pub fn with_ids<E>(
+        tx: E,
+        default_attempt_id: DownloadAttemptId,
+        explicit_ids: HashMap<String, FileId>,
         attempt_ids: HashMap<FileId, DownloadAttemptId>,
     ) -> Self
     where
@@ -672,12 +687,16 @@ impl TuiProgress {
                 by_name: HashMap::new(),
                 order: VecDeque::new(),
             }),
+            explicit_ids,
             default_attempt_id,
             attempt_ids,
         }
     }
 
     fn intern_id(&self, name: &str) -> FileId {
+        if let Some(id) = self.explicit_ids.get(name) {
+            return id.clone();
+        }
         let mut ids = self.ids.lock().unwrap();
         if let Some(id) = ids.by_name.get(name) {
             return id.clone();
