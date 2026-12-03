@@ -192,6 +192,9 @@ impl App {
         let visible_file = self.files.get_mut(visible_index)?;
 
         let previous_downloaded = visible_file.downloaded;
+        let previous_name = visible_file.name.clone();
+        let previous_size = visible_file.size;
+        let previous_status = visible_file.status.clone();
         visible_file.name.clone_from(&core_file.path);
         visible_file.size = core_file.size;
         visible_file.downloaded = match &core_file.lifecycle {
@@ -206,12 +209,21 @@ impl App {
             crate::core::FileLifecycle::Complete => FileStatus::Complete,
             crate::core::FileLifecycle::Failed { message } => FileStatus::Error(message.clone()),
         };
+        let row_shape_changed = previous_name != visible_file.name
+            || previous_status != visible_file.status
+            || (self.sort.key == super::SortKey::Percent
+                && (previous_downloaded != visible_file.downloaded
+                    || previous_size != visible_file.size));
         if !visible_file.status.is_downloading()
             && let Some(state) = self.file_ui.get_mut(file_id)
         {
             state.speed = 0;
         }
-        Some((previous_downloaded, visible_file.downloaded))
+        let result = (previous_downloaded, visible_file.downloaded);
+        if row_shape_changed {
+            self.invalidate_visible_rows_cache();
+        }
+        Some(result)
     }
 
     pub(crate) fn refresh_visible_progress_file(
@@ -231,6 +243,7 @@ impl App {
         let &visible_index = self.visible_file_positions.get(file_id)?;
         let visible_file = self.files.get_mut(visible_index)?;
         let previous_downloaded = visible_file.downloaded;
+        let previous_status = visible_file.status.clone();
         visible_file.downloaded = downloaded;
         visible_file.status = if complete {
             FileStatus::Complete
@@ -241,12 +254,16 @@ impl App {
         };
 
         let accepted = downloaded.saturating_sub(previous_downloaded);
+        let status_changed = previous_status != visible_file.status;
         let state = self.file_ui.entry(file_id.clone()).or_default();
         if visible_file.status.is_downloading() {
             state.rate.record(network_downloaded, now);
             state.speed = state.rate.bytes_per_sec(now);
         } else {
             state.speed = 0;
+        }
+        if status_changed || (self.sort.key == super::SortKey::Percent && accepted > 0) {
+            self.invalidate_visible_rows_cache();
         }
         Some(accepted)
     }
@@ -283,6 +300,8 @@ impl App {
         self.apply_core_effects(effects, policy.sync_pending);
         if policy.sync_visible {
             self.sync_visible_files_preserving(selected_row_identity);
+        } else {
+            self.invalidate_visible_rows_cache();
         }
         if policy.recompute_totals {
             self.recompute_totals();
@@ -530,6 +549,7 @@ impl App {
             file.accounting = accounting;
         }
         crate::core::reducer::rebuild_derived_state(&mut self.core_state);
+        self.invalidate_visible_rows_cache();
         let _ = self.refresh_visible_core_file(file_id);
         self.apply_cached_totals();
     }

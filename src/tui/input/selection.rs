@@ -125,9 +125,7 @@ pub(super) fn delete_selected_immediately(app: &mut App) {
 
 pub(super) fn toggle_selected_package(app: &mut App) {
     if let Some(TuiRow::Package(package_id)) = app.selected_row() {
-        if !app.expanded_packages.insert(package_id) {
-            app.expanded_packages.remove(&package_id);
-        }
+        app.toggle_package_expanded(package_id);
         app.sync_visible_files();
     }
 }

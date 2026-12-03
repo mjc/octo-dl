@@ -550,20 +550,34 @@ fn visible_row_cache_reorders_when_progress_changes_percent_sorting() {
     let mut app = test_app();
     let package_a = resolve_package(&mut app, "https://mega.nz/folder/a", &[("a.bin", 100)]);
     let package_b = resolve_package(&mut app, "https://mega.nz/folder/b", &[("b.bin", 100)]);
+    app.apply_core_event(CoreEvent::FileStarted {
+        file_id: "a.bin".to_string().into(),
+        size: 100,
+    });
+    app.apply_core_event(CoreEvent::FileStarted {
+        file_id: "b.bin".to_string().into(),
+        size: 100,
+    });
     app.sort.key = SortKey::Percent;
     app.sort.direction = SortDirection::Asc;
     app.ensure_visible_rows_cache();
 
-    app.files
-        .iter_mut()
-        .find(|file| file.id == "a.bin")
-        .expect("a.bin should be visible")
-        .downloaded = 80;
-    app.files
-        .iter_mut()
-        .find(|file| file.id == "b.bin")
-        .expect("b.bin should be visible")
-        .downloaded = 20;
+    app.handle_file_progress_event(
+        "a.bin".into(),
+        crate::core::ProgressDelta {
+            total_bytes_delta: 80,
+            network_bytes_delta: 80,
+        },
+        crate::tui::event::DownloadAttemptId::new(0),
+    );
+    app.handle_file_progress_event(
+        "b.bin".into(),
+        crate::core::ProgressDelta {
+            total_bytes_delta: 20,
+            network_bytes_delta: 20,
+        },
+        crate::tui::event::DownloadAttemptId::new(0),
+    );
 
     let package_order = app
         .visible_rows()
@@ -2118,11 +2132,35 @@ fn selected_row_uses_valid_visible_row_cache() {
         package_id: None,
         file_id: "cached-placeholder".to_string().into(),
     };
-    app.cached_visible_rows_key = app.visible_rows_cache_key();
+    app.cached_visible_rows_key = Some(app.visible_rows_cache_key());
     app.cached_visible_rows = vec![cached_row.clone()];
     app.file_list_state.select(Some(0));
 
     assert_eq!(app.selected_row(), Some(cached_row));
+}
+
+#[test]
+fn visible_rows_cache_invalidates_on_expand_toggle_and_sort_change() {
+    let mut app = test_app();
+    let url = "https://mega.nz/folder/root";
+    let pkg = resolve_package(&mut app, url, &[("episode-1.mkv", 128)]);
+    app.ensure_visible_rows_cache();
+    assert_eq!(app.visible_rows(), vec![TuiRow::Package(pkg)]);
+
+    assert!(app.expand_package(pkg));
+    assert_eq!(
+        app.visible_rows(),
+        vec![
+            TuiRow::Package(pkg),
+            TuiRow::File {
+                package_id: Some(pkg),
+                file_id: "episode-1.mkv".to_string().into(),
+            },
+        ]
+    );
+
+    assert!(!app.toggle_package_expanded(pkg));
+    assert_eq!(app.visible_rows(), vec![TuiRow::Package(pkg)]);
 }
 
 #[test]
@@ -4073,7 +4111,7 @@ fn expanded_package_orders_files_failed_downloading_queued_complete() {
             collision: None,
         },
     });
-    app.expanded_packages.insert(package_id);
+    app.expand_package(package_id);
     app.apply_core_event(CoreEvent::FileQueued {
         file_id: "queued.bin".to_string().into(),
     });

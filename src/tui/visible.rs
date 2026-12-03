@@ -34,7 +34,7 @@ pub(super) fn visible_rows(app: &App) -> Vec<TuiRow> {
         &app.file_ui,
         &app.core_state,
         &app.overlay_files,
-        &app.expanded_packages,
+        app.expanded_packages(),
         &app.sort,
     )
 }

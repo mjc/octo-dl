@@ -125,6 +125,7 @@ impl App {
             .map(|(index, file)| (file.id.clone(), index))
             .collect();
         self.file_ui.remove(id);
+        self.invalidate_visible_rows_cache();
     }
 
     pub(crate) fn submit_url(&mut self, url: String) {

@@ -120,7 +120,7 @@ impl Serialize for BinaryCorePackageRowRef<'_> {
         } else {
             self.package.status()
         };
-        let expanded = self.app.expanded_packages.contains(&self.package.id)
+        let expanded = self.app.expanded_packages().contains(&self.package.id)
             || self.package.status().is_failed();
         let folder_label = (!self.stats.folder_conflict)
             .then_some(self.stats.folder_label)
@@ -1174,7 +1174,7 @@ impl Serialize for CorePackageRowRef<'_> {
         } else {
             self.package.status()
         };
-        let expanded = self.app.expanded_packages.contains(&self.package.id)
+        let expanded = self.app.expanded_packages().contains(&self.package.id)
             || self.package.status().is_failed();
         let folder_label = (!self.stats.folder_conflict)
             .then_some(self.stats.folder_label)
@@ -1871,7 +1871,7 @@ impl App {
                         downloaded_bytes: stats.downloaded_bytes,
                         total_bytes: stats.total_bytes,
                         percent: percent(stats.downloaded_bytes, stats.total_bytes),
-                        expanded: self.expanded_packages.contains(&package.id)
+                        expanded: self.expanded_packages().contains(&package.id)
                             || package.status().is_failed(),
                         folder_label: stats.folder_label().map(str::to_string),
                         error: package.error.clone(),
@@ -2340,7 +2340,7 @@ mod tests {
             "Package",
             vec![("file.bin", "folder/file.bin", 100)],
         );
-        app.expanded_packages.insert(package_id);
+        app.expand_package(package_id);
         app.sync_visible_files();
 
         assert_borrowed_json_matches_owned_state(&app, DashboardUiMode::Tui, false);

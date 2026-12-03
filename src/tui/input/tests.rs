@@ -640,7 +640,7 @@ fn handle_main_input_delete_removes_session_entry_and_keeps_selection() {
             },
         ],
     );
-    app.expanded_packages.insert(package_id(
+    app.expand_package(package_id(
         "https://mega.nz/folder/root",
         "https://mega.nz/folder/root",
     ));
@@ -966,7 +966,7 @@ fn handle_main_input_shift_r_resets_selected_file_from_scratch() {
         total_bytes_delta: 80,
         network_bytes_delta: 80,
     });
-    app.expanded_packages.insert(package_id(
+    app.expand_package(package_id(
         "https://mega.nz/file/reset",
         "https://mega.nz/file/reset",
     ));
@@ -1021,7 +1021,7 @@ fn handle_main_input_alt_r_reverifies_selected_file() {
         file_id: "active.bin".to_string().into(),
         size: 100,
     });
-    app.expanded_packages.insert(package_id(
+    app.expand_package(package_id(
         "https://mega.nz/file/reverify",
         "https://mega.nz/file/reverify",
     ));
@@ -1054,7 +1054,7 @@ fn handle_main_input_alt_r_skips_never_started_file() {
             size: 100,
         }],
     );
-    app.expanded_packages.insert(package_id(
+    app.expand_package(package_id(
         "https://mega.nz/file/reverify",
         "https://mega.nz/file/reverify",
     ));
@@ -1086,7 +1086,7 @@ fn handle_main_input_alt_r_clears_stale_verify_state_for_never_started_file() {
     let file_id: crate::core::FileId = "queued.bin".to_string().into();
     app.verifying_files.insert(file_id.clone());
     app.verification_inflight_files.insert(file_id.clone());
-    app.expanded_packages.insert(package_id(
+    app.expand_package(package_id(
         "https://mega.nz/file/reverify",
         "https://mega.nz/file/reverify",
     ));
@@ -1129,7 +1129,7 @@ fn handle_main_input_alt_r_pauses_active_file_for_reverify_without_retrying() {
     });
     app.cancellation_tokens
         .insert("active.bin".to_string().into(), token.clone());
-    app.expanded_packages.insert(package_id(
+    app.expand_package(package_id(
         "https://mega.nz/file/reverify",
         "https://mega.nz/file/reverify",
     ));
@@ -1202,7 +1202,7 @@ fn handle_main_input_alt_r_verifies_completed_file_instead_of_resume_sidecar() {
     app.apply_core_event(CoreEvent::FileCompleted {
         file_id: "complete.bin".to_string().into(),
     });
-    app.expanded_packages.insert(package_id(
+    app.expand_package(package_id(
         "https://mega.nz/file/reverify",
         "https://mega.nz/file/reverify",
     ));

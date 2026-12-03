@@ -27,8 +27,6 @@ mod tests;
 mod types;
 
 use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -72,14 +70,9 @@ pub type FileIdMap<V> = FxHashMap<FileId, V>;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct VisibleRowsCacheKey {
-    files_len: usize,
-    core_files_len: usize,
-    core_packages_len: usize,
-    overlay_files_len: usize,
-    expanded_hash: u64,
+    revision: u64,
     sort_key: u8,
     sort_direction: u8,
-    content_hash: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,9 +104,10 @@ pub struct App {
     pub url_input_cursor: usize,
     pub url_input_active: bool,
     // File queue (main content)
-    pub files: Vec<FileEntry>,
+    pub(crate) files: Vec<FileEntry>,
     cached_visible_rows: Vec<visible::TuiRow>,
-    cached_visible_rows_key: VisibleRowsCacheKey,
+    cached_visible_rows_key: Option<VisibleRowsCacheKey>,
+    visible_rows_revision: u64,
     dashboard_revision: u64,
     dashboard_binary_cache_key: Option<DashboardCacheKey>,
     dashboard_binary_cache: Bytes,
@@ -126,8 +120,8 @@ pub struct App {
     pub(crate) queued_file_effects: IndexMap<String, Vec<FileId>>,
     pub(crate) pending_url_submissions: rustc_hash::FxHashSet<String>,
     pub file_list_state: ListState,
-    pub expanded_packages: ExpandedPackages,
-    pub sort: SortState,
+    expanded_packages: ExpandedPackages,
+    pub(crate) sort: SortState,
     // Aggregate stats
     pub total_downloaded: u64,
     pub total_size: u64,
@@ -184,7 +178,7 @@ pub struct App {
     // Session
     pub session: Option<SessionSnapshot>,
     pub(crate) session_persistence: SessionPersistence,
-    pub core_state: DownloadState,
+    pub(crate) core_state: DownloadState,
     // API port for display
     pub api_port: u16,
     // API key for authentication
@@ -242,49 +236,37 @@ impl App {
             .collect()
     }
 
-    fn visible_rows_cache_key(&self) -> VisibleRowsCacheKey {
-        let mut expanded = self.expanded_packages.iter().copied().collect::<Vec<_>>();
-        expanded.sort_unstable();
-        let mut expanded_hasher = DefaultHasher::new();
-        expanded.hash(&mut expanded_hasher);
-        let expanded_hash = expanded_hasher.finish();
-        let mut content_hasher = DefaultHasher::new();
-        for file in &self.files {
-            file.id.hash(&mut content_hasher);
-            file.name.hash(&mut content_hasher);
-            file.size.hash(&mut content_hasher);
-            file.downloaded.hash(&mut content_hasher);
-            match &file.status {
-                FileStatus::Queued => 0_u8.hash(&mut content_hasher),
-                FileStatus::Downloading => 1_u8.hash(&mut content_hasher),
-                FileStatus::Complete => 2_u8.hash(&mut content_hasher),
-                FileStatus::Error(message) => {
-                    3_u8.hash(&mut content_hasher);
-                    message.hash(&mut content_hasher);
-                }
-            }
-        }
-        for (package_id, package) in &self.core_state.packages {
-            package_id.hash(&mut content_hasher);
-            package.display_name.hash(&mut content_hasher);
-            package.error.hash(&mut content_hasher);
-            match package.status() {
-                crate::core::PackageStatus::Downloading => 0_u8.hash(&mut content_hasher),
-                crate::core::PackageStatus::Failed => 1_u8.hash(&mut content_hasher),
-                crate::core::PackageStatus::Queued => 2_u8.hash(&mut content_hasher),
-                crate::core::PackageStatus::Partial => 3_u8.hash(&mut content_hasher),
-                crate::core::PackageStatus::Complete => 4_u8.hash(&mut content_hasher),
-                crate::core::PackageStatus::Pending => 5_u8.hash(&mut content_hasher),
-            }
-        }
-        let content_hash = content_hasher.finish();
+    pub(super) const fn invalidate_visible_rows_cache(&mut self) {
+        self.visible_rows_revision = self.visible_rows_revision.wrapping_add(1);
+    }
 
+    pub(crate) const fn expanded_packages(&self) -> &ExpandedPackages {
+        &self.expanded_packages
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expand_package(&mut self, package_id: PackageId) -> bool {
+        let inserted = self.expanded_packages.insert(package_id);
+        if inserted {
+            self.invalidate_visible_rows_cache();
+        }
+        inserted
+    }
+
+    pub(crate) fn toggle_package_expanded(&mut self, package_id: PackageId) -> bool {
+        let expanded = if self.expanded_packages.insert(package_id) {
+            true
+        } else {
+            self.expanded_packages.remove(&package_id);
+            false
+        };
+        self.invalidate_visible_rows_cache();
+        expanded
+    }
+
+    const fn visible_rows_cache_key(&self) -> VisibleRowsCacheKey {
         VisibleRowsCacheKey {
-            files_len: self.files.len(),
-            core_files_len: self.core_state.files.len(),
-            core_packages_len: self.core_state.packages.len(),
-            overlay_files_len: self.overlay_files.len(),
-            expanded_hash,
+            revision: self.visible_rows_revision,
             sort_key: match self.sort.key {
                 SortKey::Queue => 0,
                 SortKey::Status => 1,
@@ -295,12 +277,11 @@ impl App {
                 SortDirection::Asc => 0,
                 SortDirection::Desc => 1,
             },
-            content_hash,
         }
     }
 
     fn current_visible_rows(&self) -> Vec<visible::TuiRow> {
-        if self.cached_visible_rows_key != self.visible_rows_cache_key() {
+        if self.cached_visible_rows_key != Some(self.visible_rows_cache_key()) {
             return visible::visible_rows(self);
         }
         self.cached_visible_rows.clone()
@@ -315,7 +296,7 @@ impl App {
     }
 
     pub(crate) fn visible_rows_snapshot(&self) -> VisibleRowsSnapshot<'_> {
-        if self.cached_visible_rows_key == self.visible_rows_cache_key() {
+        if self.cached_visible_rows_key == Some(self.visible_rows_cache_key()) {
             VisibleRowsSnapshot::Borrowed(&self.cached_visible_rows)
         } else {
             VisibleRowsSnapshot::Owned(visible::visible_rows(self))
@@ -323,7 +304,7 @@ impl App {
     }
 
     pub(crate) fn ensure_visible_rows_cache(&mut self) {
-        if self.cached_visible_rows_key != self.visible_rows_cache_key() {
+        if self.cached_visible_rows_key != Some(self.visible_rows_cache_key()) {
             let visible_rows = visible::visible_rows(self);
             self.visible_file_positions = self
                 .files
@@ -331,14 +312,14 @@ impl App {
                 .enumerate()
                 .map(|(index, file)| (file.id.clone(), index))
                 .collect();
-            self.cached_visible_rows_key = self.visible_rows_cache_key();
+            self.cached_visible_rows_key = Some(self.visible_rows_cache_key());
             self.cached_visible_rows = visible_rows;
         }
     }
 
     pub fn selected_row(&self) -> Option<visible::TuiRow> {
         let selected = self.file_list_state.selected()?;
-        if self.cached_visible_rows_key == self.visible_rows_cache_key() {
+        if self.cached_visible_rows_key == Some(self.visible_rows_cache_key()) {
             return self.cached_visible_rows.get(selected).cloned();
         }
         visible::visible_rows(self).get(selected).cloned()
@@ -352,6 +333,7 @@ impl App {
     pub(crate) fn sync_visible_files(&mut self) {
         if self.visible_sync_defer_depth > 0 {
             self.visible_sync_pending = true;
+            self.invalidate_visible_rows_cache();
             return;
         }
         let selected_row_identity = self.selected_row();
@@ -364,6 +346,7 @@ impl App {
     ) {
         if self.visible_sync_defer_depth > 0 {
             self.visible_sync_pending = true;
+            self.invalidate_visible_rows_cache();
             return;
         }
         self.sync_visible_files_preserving_now(selected_row_identity);
@@ -516,7 +499,7 @@ impl App {
         {
             self.visible_sync_count += 1;
         }
-        self.cached_visible_rows_key = self.visible_rows_cache_key();
+        self.cached_visible_rows_key = Some(self.visible_rows_cache_key());
         self.cached_visible_rows = visible_rows;
     }
 

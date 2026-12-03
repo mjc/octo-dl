@@ -468,7 +468,7 @@ fn render_package_row_app(
     let stats = PackageDisplayStats::new(app, package_id);
     let percent = percent(stats.downloaded_bytes, stats.total_bytes);
     let package_status = package.status();
-    let expanded = app.expanded_packages.contains(&package_id) || package_status.is_failed();
+    let expanded = app.expanded_packages().contains(&package_id) || package_status.is_failed();
     let (icon, mut color) = package_status_style(package_status, percent);
     if stats.active() {
         color = Color::Yellow;
@@ -2098,8 +2098,7 @@ mod tests {
                 collision: None,
             },
         });
-        app.expanded_packages
-            .insert(package_id("pkg-1", "https://mega.nz/folder/pkg"));
+        app.expand_package(package_id("pkg-1", "https://mega.nz/folder/pkg"));
 
         let rendered = render_text(&mut app);
 

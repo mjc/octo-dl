@@ -759,7 +759,7 @@ fn ui_retry_file_recomputes_totals() {
         file_id: "error.bin".to_string().into(),
         message: "boom".to_string(),
     });
-    app.expanded_packages.insert(package_id(
+    app.expand_package(package_id(
         "https://mega.nz/file/error",
         "https://mega.nz/file/error",
     ));
