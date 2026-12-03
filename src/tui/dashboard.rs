@@ -94,6 +94,22 @@ pub enum DashboardRow {
     File { package_id: String, file_id: String },
 }
 
+impl DashboardRow {
+    fn is_package(&self, target_id: &str) -> bool {
+        match self {
+            Self::Package { package_id } => package_id == target_id,
+            Self::File { .. } => false,
+        }
+    }
+
+    fn is_file_of(&self, target_id: &str) -> bool {
+        match self {
+            Self::Package { .. } => false,
+            Self::File { package_id, .. } => package_id == target_id,
+        }
+    }
+}
+
 impl Serialize for BinaryCorePackageRowRef<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -743,18 +759,13 @@ impl AttachedDashboard {
         let Some(state) = &self.state else {
             return false;
         };
-        let Some(index) = state.rows.iter().position(
-            |row| matches!(row, DashboardRow::Package { package_id: id } if id == package_id),
-        ) else {
+        let Some(index) = state.rows.iter().position(|row| row.is_package(package_id)) else {
             return false;
         };
-        matches!(
-            state.rows.get(index.saturating_add(1)),
-            Some(DashboardRow::File {
-                package_id: child_id,
-                ..
-            }) if child_id == package_id
-        )
+        state
+            .rows
+            .get(index.saturating_add(1))
+            .is_some_and(|row| row.is_file_of(package_id))
     }
 }
 
