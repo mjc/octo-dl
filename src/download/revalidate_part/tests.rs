@@ -8,8 +8,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::Error;
 use crate::{DownloadProgress, TokioFileSystem};
 
-use super::super::resume_state::ResumeReuseSource;
-use super::super::resume_validation::TrustedResumeChunkCandidate;
+use super::super::resume_validation::{ResumeReuseSource, TrustedResumeChunkCandidate};
 use super::super::test_support::*;
 use super::*;
 

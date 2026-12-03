@@ -1,10 +1,49 @@
+#![allow(clippy::cast_possible_truncation)]
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::callbacks::DownloadProgress;
-use super::resume_state::ResumeReuseSource;
 use super::sidecar_store::ResumeSidecar;
 use crate::fs::FileFingerprint;
+
+/// Bytes and chunks reused from resumable state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResumeReuse {
+    pub chunks: usize,
+    pub bytes: u64,
+    pub source: ResumeReuseSource,
+}
+
+/// Result of manually checking resumable state without starting a download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResumeReverify {
+    pub sidecar_loaded: bool,
+    pub chunks: usize,
+    pub bytes: u64,
+}
+
+/// Source of reused chunk state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeReuseSource {
+    Sidecar,
+}
+
+pub(super) const CURRENT_RESUME_SIDECAR_VERSION: u32 = 2;
+
+pub(super) const fn should_reuse_resume_state(force_overwrite: bool) -> bool {
+    !force_overwrite
+}
+
+#[must_use]
+#[cfg(any(feature = "cli", test))]
+pub fn resume_validation_percent(checked_bytes: u64, total_bytes: u64) -> u64 {
+    if total_bytes == 0 {
+        return 0;
+    }
+    u64::try_from((u128::from(checked_bytes.min(total_bytes)) * 100) / u128::from(total_bytes))
+        .unwrap_or(100)
+}
 
 #[derive(Debug)]
 pub(super) struct ResumeValidation {
@@ -316,5 +355,28 @@ mod tests {
         assert_eq!(validation.trusted_chunks, vec![None]);
         assert_eq!(validation.trusted_count, 0);
         assert_eq!(validation.trusted_bytes, 0);
+    }
+
+    #[test]
+    fn resume_state_is_reused_unless_force_overwrite_is_enabled() {
+        assert!(super::should_reuse_resume_state(false));
+        assert!(!super::should_reuse_resume_state(true));
+    }
+
+    proptest! {
+        #[test]
+        fn resume_validation_percent_clamps_checked_bytes(
+            checked_bytes in any::<u64>(),
+            total_bytes in 1u64..u64::MAX,
+        ) {
+            let expected =
+                ((u128::from(checked_bytes.min(total_bytes)) * 100) / u128::from(total_bytes)) as u64;
+            prop_assert_eq!(super::resume_validation_percent(checked_bytes, total_bytes), expected);
+        }
+
+        #[test]
+        fn resume_validation_percent_is_zero_for_empty_totals(checked_bytes in any::<u64>()) {
+            prop_assert_eq!(super::resume_validation_percent(checked_bytes, 0), 0);
+        }
     }
 }

@@ -2,7 +2,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::path::{artifact_path, has_reserved_artifact_name};
-use super::resume_state::CURRENT_RESUME_SIDECAR_VERSION;
+use super::resume_validation::CURRENT_RESUME_SIDECAR_VERSION;
 use super::sidecar_store::{
     ResumeSidecar, legacy_binary_path_for_sidecar, legacy_json_path_for_sidecar,
     load_sidecar_readonly, load_sidecar_sync, postcard_path_for_sidecar,

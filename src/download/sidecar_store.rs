@@ -189,9 +189,6 @@ pub(in crate::download) async fn load_sidecar(path: &Path) -> Option<ResumeSidec
         if legacy_json_path == path {
             return deserialize_legacy_json_sidecar(&data);
         }
-        if legacy_json_path == path {
-            return deserialize_legacy_json_sidecar(&data);
-        }
     }
     if let Ok(legacy_binary_data) = tokio::fs::read(&legacy_binary_path).await
         && let Some(sidecar) = deserialize_legacy_binary_sidecar(&legacy_binary_data)

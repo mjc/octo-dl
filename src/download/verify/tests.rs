@@ -189,9 +189,20 @@ async fn run_complete_existing_file_rejects_same_size_corrupt_final_file_test() 
     harness.shutdown().await;
 }
 
+use proptest::prelude::*;
+
 #[test]
 fn complete_existing_file_rejects_same_size_corrupt_final_file() {
     run_with_large_stack_current_thread_runtime("complete-existing-corrupt-file-test", || async {
         run_complete_existing_file_rejects_same_size_corrupt_final_file_test().await;
     });
+}
+
+proptest! {
+    #[test]
+    fn revalidation_buffer_len_clamps_to_shared_buffer_size(remaining in any::<u64>()) {
+        let expected = usize::try_from(remaining.min(REVALIDATION_BUFFER_BYTES as u64))
+            .unwrap_or(REVALIDATION_BUFFER_BYTES);
+        prop_assert_eq!(revalidation_buffer_len(remaining), expected);
+    }
 }

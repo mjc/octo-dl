@@ -5,9 +5,8 @@ use crate::fs::FileSystem;
 
 use super::callbacks::DownloadProgress;
 use super::downloader::Downloader;
-use super::resume_state::ResumeReverify;
 use super::resume_tracker::ResumeTracker;
-use super::resume_validation::ResumeValidation;
+use super::resume_validation::{ResumeReverify, ResumeValidation};
 use super::sidecar::{part_path, sidecar_path};
 use super::sidecar_store::save_sidecar_atomic;
 use super::transfer_prepare::migrate_legacy_resume_state;

@@ -10,7 +10,7 @@ use super::resume_validation::{
     ResumeValidation, SidecarValidationInput, TrustedResumeChunkCandidate,
     mark_sidecar_source_if_trusted, should_emit_resume_validation_progress, trust_resume_candidate,
 };
-use super::revalidation_buffer::{REVALIDATION_BUFFER_BYTES, revalidation_buffer_len};
+use super::verify::{REVALIDATION_BUFFER_BYTES, revalidation_buffer_len};
 
 enum RevalidationProgressEvent {
     Chunk(u64),

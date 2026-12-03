@@ -15,8 +15,7 @@ use crate::core::ProgressDelta;
 use crate::fake_mega::{FakeMegaFixture, FakeMegaServer, create_fake_mega_fixture};
 use crate::fs::{FileFingerprint, FileSystem, TokioFileSystem};
 
-use super::resume_state::CURRENT_RESUME_SIDECAR_VERSION;
-use super::resume_validation::SidecarValidationInput;
+use super::resume_validation::{CURRENT_RESUME_SIDECAR_VERSION, SidecarValidationInput};
 use super::sidecar_store::{
     LegacyJsonResumeSidecar, LegacyJsonVerifiedChunkRecord, ResumeSidecar, VerifiedChunkRecord,
 };

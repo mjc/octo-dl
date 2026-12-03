@@ -7,17 +7,13 @@ mod collect;
 mod downloader;
 mod finalize;
 mod inspect;
-mod package_identity;
 mod path;
 mod resume_reverify;
-mod resume_state;
 mod resume_tracker;
 mod resume_validation;
 mod revalidate;
 mod revalidate_part;
-mod revalidation_buffer;
 mod session;
-mod session_run;
 mod sidecar;
 mod sidecar_store;
 mod sidecar_writer;
@@ -55,7 +51,9 @@ pub(crate) fn trim_allocator() {
 pub(crate) const fn trim_allocator() {}
 
 pub use self::callbacks::{DownloadProgress, NoProgress};
-pub use self::collect::{CollectedFiles, DownloadItem, OwnedDownloadItem};
+pub use self::collect::{
+    CollectedFiles, DownloadItem, OwnedDownloadItem, infer_package_display_name, infer_package_id,
+};
 pub(crate) use self::collect::{
     CollisionPolicy, InspectedCandidate, PureCollectedCandidate, PureCollectedSource,
     collect_pure_source, resolve_source_collisions, validate_distinct_output_owners,
@@ -65,10 +63,9 @@ pub use self::downloader::{
 };
 pub use self::inspect::FileStatus;
 pub(crate) use self::inspect::{ObservedLocalFile, classify_observed_local_file};
-pub use self::package_identity::{infer_package_display_name, infer_package_id};
 #[cfg(feature = "cli")]
-pub(crate) use self::resume_state::resume_validation_percent;
-pub use self::resume_state::{ResumeReuse, ResumeReuseSource, ResumeReverify};
+pub(crate) use self::resume_validation::resume_validation_percent;
+pub use self::resume_validation::{ResumeReuse, ResumeReuseSource, ResumeReverify};
 pub(crate) fn legacy_part_path(path: &str) -> std::path::PathBuf {
     self::sidecar::legacy_part_path(path)
 }

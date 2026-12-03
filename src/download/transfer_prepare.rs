@@ -13,9 +13,8 @@ use super::callbacks::{
     ResumeValidationStatusProgress,
 };
 use super::downloader::Downloader;
-use super::resume_state::should_reuse_resume_state;
 use super::resume_tracker::ResumeTracker;
-use super::resume_validation::ResumeValidation;
+use super::resume_validation::{ResumeValidation, should_reuse_resume_state};
 use super::sidecar::{delete_sidecar, resume_artifact_candidates};
 use super::sidecar_store::{ResumeSidecar, load_sidecar_sync, save_sidecar_atomic};
 use super::sidecar_writer::LazySidecarWriter;

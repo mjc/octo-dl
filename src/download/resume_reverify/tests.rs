@@ -1,7 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use super::super::resume_state::ResumeReuseSource;
-use super::super::resume_validation::ResumeValidation;
+use super::super::resume_validation::{ResumeReuseSource, ResumeValidation};
 use super::super::sidecar::part_path;
 use super::super::sidecar_store::{
     ResumeSidecar, VerifiedChunkRecord, load_sidecar, save_sidecar_atomic,

@@ -11,7 +11,13 @@ use crate::stats::FileStats;
 
 use super::callbacks::DownloadProgress;
 use super::downloader::Downloader;
-use super::revalidation_buffer::{REVALIDATION_BUFFER_BYTES, revalidation_buffer_len};
+
+pub(super) const REVALIDATION_BUFFER_BYTES: usize = 128 * 1024;
+
+pub(super) fn revalidation_buffer_len(remaining: u64) -> usize {
+    usize::try_from(remaining.min(REVALIDATION_BUFFER_BYTES as u64))
+        .unwrap_or(REVALIDATION_BUFFER_BYTES)
+}
 
 /// Result of manually checking a completed final file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
