@@ -6,6 +6,10 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use futures_util::StreamExt as _;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 #[cfg(test)]
@@ -20,7 +24,8 @@ use tokio_tungstenite::{
 };
 
 use super::dashboard::{
-    AttachedDashboard, DashboardChrome, DashboardUiMode, DownloadDashboardState,
+    AttachedConfirmation, AttachedDashboard, DashboardChrome, DashboardUiMode,
+    DownloadDashboardState,
 };
 use super::draw::draw_dashboard;
 use super::terminal::wait_for_shutdown_signal;
@@ -170,11 +175,14 @@ fn draw_attached_dashboard(
                     &DashboardChrome::read_only(),
                     &mut app.list_state,
                 );
+                if let Some(action) = app.pending_confirmation {
+                    draw_attached_confirmation(frame, action, selected_id(app).as_deref());
+                }
             } else {
                 let mut state = DownloadDashboardState::empty(
                     DashboardUiMode::Attached,
-                    true,
-                    &app.status,
+                    false,
+                    "Connecting...",
                     addr.port(),
                 );
                 state.status.clone_from(&app.status);
@@ -187,6 +195,63 @@ fn draw_attached_dashboard(
             }
         })
         .map(|_| ())
+}
+
+fn draw_attached_confirmation(
+    frame: &mut ratatui::Frame,
+    action: AttachedConfirmation,
+    target: Option<&str>,
+) {
+    let area = centered_rect(58, 7, frame.area());
+    frame.render_widget(Clear, area);
+    let label = match action {
+        AttachedConfirmation::Delete => "Delete",
+        AttachedConfirmation::Reset => "Reset",
+    };
+    let target = target.unwrap_or("selected item");
+    let block = Block::default()
+        .title(" Confirm ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(2), Constraint::Min(1)])
+        .split(inner);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            format!("{label} {target}?"),
+            Style::default().fg(Color::White),
+        )))
+        .alignment(Alignment::Center),
+        sections[0],
+    );
+    frame.render_widget(
+        Paragraph::new("y/Enter: confirm   n/Esc: cancel")
+            .style(Style::default().fg(Color::DarkGray))
+            .alignment(Alignment::Center),
+        sections[1],
+    );
+}
+
+fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
+    let vertical = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(0),
+            Constraint::Length(height),
+            Constraint::Min(0),
+        ])
+        .split(area);
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Min(0),
+            Constraint::Length(width),
+            Constraint::Min(0),
+        ])
+        .split(vertical[1])[1]
 }
 
 struct DashboardReader {
@@ -437,17 +502,42 @@ fn handle_attached_input(
     if *kind == KeyEventKind::Release {
         return;
     }
+    if let Some(action) = app.pending_confirmation {
+        match code {
+            KeyCode::Char('y') | KeyCode::Enter => {
+                app.pending_confirmation = None;
+                let endpoint = match action {
+                    AttachedConfirmation::Delete => "delete",
+                    AttachedConfirmation::Reset => "reset",
+                };
+                spawn_remote_action(remote_actions, endpoint, selected_id(app), app);
+            }
+            KeyCode::Char('n') | KeyCode::Esc => app.pending_confirmation = None,
+            _ => {}
+        }
+        return;
+    }
     if modifiers.contains(KeyModifiers::CONTROL) && *code == KeyCode::Char('c') {
         app.should_quit = true;
         return;
     }
+    let read_only = app.state.as_ref().is_none_or(|state| state.read_only);
+    let is_quit = *code == KeyCode::Char('q') || *code == KeyCode::Esc;
+    if read_only && !is_quit {
+        return;
+    }
     if let Some(command) = super::input::decode_download_key(*code, *modifiers) {
-        let action = match command {
-            super::input::DownloadKeyCommand::Retry => "retry",
-            super::input::DownloadKeyCommand::Reset => "reset",
-            super::input::DownloadKeyCommand::Reverify => "reverify",
-        };
-        spawn_remote_action(remote_actions, action, selected_id(app), app);
+        match command {
+            super::input::DownloadKeyCommand::Retry => {
+                spawn_remote_action(remote_actions, "retry", selected_id(app), app);
+            }
+            super::input::DownloadKeyCommand::Reset => {
+                app.pending_confirmation = Some(AttachedConfirmation::Reset);
+            }
+            super::input::DownloadKeyCommand::Reverify => {
+                spawn_remote_action(remote_actions, "reverify", selected_id(app), app);
+            }
+        }
         return;
     }
     match code {
@@ -455,7 +545,7 @@ fn handle_attached_input(
         KeyCode::Enter | KeyCode::Char(' ') => app.toggle_selected_package(),
         KeyCode::Char('p') => spawn_remote_action(remote_actions, "pause", None, app),
         KeyCode::Char('d') | KeyCode::Delete => {
-            spawn_remote_action(remote_actions, "delete", selected_id(app), app);
+            app.pending_confirmation = Some(AttachedConfirmation::Delete);
         }
         KeyCode::Up | KeyCode::Char('k') => app.select_delta(-1),
         KeyCode::Down | KeyCode::Char('j') => app.select_delta(1),
@@ -674,7 +764,7 @@ mod tests {
 
     fn collapsed_package_dashboard() -> AttachedDashboard {
         let mut state =
-            DownloadDashboardState::empty(DashboardUiMode::Attached, true, "ready", 9723);
+            DownloadDashboardState::empty(DashboardUiMode::Attached, false, "ready", 9723);
         state
             .packages
             .push(super::super::dashboard::DashboardPackageRow {
@@ -736,6 +826,29 @@ mod tests {
         });
         let mut remote_actions = RemoteActionTarget::new(address, None, status_tx);
         handle_attached_input(dashboard, &event, &mut remote_actions);
+    }
+
+    #[test]
+    fn attached_destructive_actions_require_confirmation() {
+        let mut dashboard = collapsed_package_dashboard();
+        press(&mut dashboard, KeyCode::Char('d'));
+        assert_eq!(
+            dashboard.pending_confirmation,
+            Some(AttachedConfirmation::Delete)
+        );
+        press(&mut dashboard, KeyCode::Esc);
+        assert_eq!(dashboard.pending_confirmation, None);
+    }
+
+    #[test]
+    fn attached_read_only_state_blocks_mutating_keys() {
+        let mut dashboard = collapsed_package_dashboard();
+        let initial_status = dashboard.status.clone();
+        dashboard.state.as_mut().expect("dashboard state").read_only = true;
+        press(&mut dashboard, KeyCode::Char('d'));
+        press(&mut dashboard, KeyCode::Char('p'));
+        assert_eq!(dashboard.pending_confirmation, None);
+        assert_eq!(dashboard.status, initial_status);
     }
 
     #[test]

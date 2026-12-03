@@ -404,11 +404,18 @@ pub struct AttachedDashboard {
     pub list_state: ListState,
     pub should_quit: bool,
     pub status: String,
+    pub(crate) pending_confirmation: Option<AttachedConfirmation>,
     /// Packages the attached user opened. The service snapshot stays collapsed
     /// until this client inserts their files.
     pub(crate) expanded_packages: HashSet<String>,
     /// Packages the attached user closed after the service had them open.
     pub(crate) collapsed_packages: HashSet<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AttachedConfirmation {
+    Delete,
+    Reset,
 }
 
 impl AttachedDashboard {
