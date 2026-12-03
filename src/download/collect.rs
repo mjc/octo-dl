@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
+use crate::core::PackageId;
 use crate::fs::FileSystem;
 
 use super::callbacks::DownloadProgress;
 use super::downloader::Downloader;
 use super::inspect::FileStatus;
-use super::package_identity::single_file_package_path;
+use super::package_identity::{infer_package_identity_from_items, single_file_package_path};
 /// A file to be downloaded with its destination path.
 pub struct DownloadItem<'a> {
     /// Local file path where the file will be saved.
@@ -120,19 +121,64 @@ pub(super) fn collect_download_items(nodes: &mega::Nodes) -> Vec<DownloadItem<'_
         .collect()
 }
 
+/// Result of collecting package files after computing package identity from
+/// the unfiltered items and filtering before local filesystem inspection.
+pub struct CollectedPackageFiles<'a> {
+    pub package_id: PackageId,
+    pub package_display_name: String,
+    pub collected: CollectedFiles<'a>,
+    pub unfiltered_owners: Vec<(String, String)>,
+    pub filtered_out: usize,
+}
+
+pub(super) async fn collect_package_files_with_downloader<'a, F: FileSystem>(
+    downloader: &Downloader<F>,
+    nodes: &'a mega::Nodes,
+    progress: &Arc<dyn DownloadProgress>,
+    mut keep_file: impl FnMut(&DownloadItem<'a>) -> bool,
+) -> CollectedPackageFiles<'a> {
+    let all_items = collect_download_items(nodes);
+    let (package_id, package_display_name) = infer_package_identity_from_items(nodes, &all_items);
+    let unfiltered_owners = all_items
+        .iter()
+        .map(|item| (item.path.clone(), item.node.handle().to_string()))
+        .collect();
+    let total_items = all_items.len();
+    let kept_items = all_items
+        .into_iter()
+        .filter(|item| keep_file(item))
+        .collect::<Vec<_>>();
+    let filtered_out = total_items.saturating_sub(kept_items.len());
+    let collected = inspect_collected_items(downloader, kept_items, progress).await;
+
+    CollectedPackageFiles {
+        package_id,
+        package_display_name,
+        collected,
+        unfiltered_owners,
+        filtered_out,
+    }
+}
+
 pub(super) async fn collect_files_with_downloader<'a, F: FileSystem>(
     downloader: &Downloader<F>,
     nodes: &'a mega::Nodes,
     progress: &Arc<dyn DownloadProgress>,
 ) -> CollectedFiles<'a> {
-    let all_items = collect_download_items(nodes);
+    inspect_collected_items(downloader, collect_download_items(nodes), progress).await
+}
 
+async fn inspect_collected_items<'a, F: FileSystem>(
+    downloader: &Downloader<F>,
+    items: Vec<DownloadItem<'a>>,
+    progress: &Arc<dyn DownloadProgress>,
+) -> CollectedFiles<'a> {
     let mut to_download = Vec::new();
     let mut completed = Vec::new();
     let mut skipped = 0;
     let mut partial = 0;
 
-    for item in all_items {
+    for item in items {
         let local = downloader
             .inspect_local_file(&item.path, item.node.size())
             .await;
@@ -465,6 +511,113 @@ mod tests {
         assert!(!collected.to_download[0].was_partial);
         assert_eq!(collected.to_download[0].path, path);
         assert!(collected.completed.is_empty());
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn collect_package_files_skips_disk_inspection_for_filtered_out_items() {
+        struct ProbeCountingFs {
+            inner: MockFileSystem,
+            probed_paths: Mutex<Vec<std::path::PathBuf>>,
+        }
+
+        #[async_trait::async_trait]
+        impl FileSystem for ProbeCountingFs {
+            async fn file_exists(&self, path: &Path) -> bool {
+                self.probed_paths.lock().unwrap().push(path.to_path_buf());
+                self.inner.file_exists(path).await
+            }
+
+            async fn file_size(&self, path: &Path) -> Option<u64> {
+                self.probed_paths.lock().unwrap().push(path.to_path_buf());
+                self.inner.file_size(path).await
+            }
+
+            async fn file_fingerprint(&self, path: &Path) -> Option<crate::fs::FileFingerprint> {
+                self.probed_paths.lock().unwrap().push(path.to_path_buf());
+                self.inner.file_fingerprint(path).await
+            }
+
+            async fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+                self.inner.create_dir_all(path).await
+            }
+
+            async fn create_file(
+                &self,
+                path: &Path,
+                size: u64,
+            ) -> std::io::Result<tokio::fs::File> {
+                self.inner.create_file(path, size).await
+            }
+
+            async fn open_part_file(
+                &self,
+                path: &Path,
+                size: u64,
+                preserve_existing: bool,
+            ) -> std::io::Result<tokio::fs::File> {
+                self.inner
+                    .open_part_file(path, size, preserve_existing)
+                    .await
+            }
+
+            async fn read_exact_at(
+                &self,
+                path: &Path,
+                offset: u64,
+                buf: &mut [u8],
+            ) -> std::io::Result<()> {
+                self.inner.read_exact_at(path, offset, buf).await
+            }
+
+            async fn rename_file(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+                self.inner.rename_file(from, to).await
+            }
+
+            async fn sync_file(&self, path: &Path) -> std::io::Result<()> {
+                self.inner.sync_file(path).await
+            }
+
+            async fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+                self.inner.remove_file(path).await
+            }
+        }
+
+        let (_temp, _fixture, server, nodes) = single_file_nodes(67).await;
+        let items = collect_download_items(&nodes);
+        let path = items[0].path.clone();
+        let size = items[0].node.size();
+        let inner = MockFileSystem::new();
+        inner.add_file(part_path(&path), size / 2);
+        let fs = ProbeCountingFs {
+            inner,
+            probed_paths: Mutex::new(Vec::new()),
+        };
+        let downloader = Downloader::with_fs(
+            mega::Client::builder()
+                .build(mega::http_client_builder().unwrap().build().unwrap())
+                .unwrap(),
+            crate::config::DownloadConfig::default(),
+            fs,
+        );
+        let progress_impl = Arc::new(PartialRecordingProgress::default());
+        let progress: Arc<dyn DownloadProgress> = progress_impl.clone();
+
+        let package =
+            collect_package_files_with_downloader(&downloader, &nodes, &progress, |_| false).await;
+
+        assert_eq!(package.package_display_name, "payload");
+        assert_eq!(
+            package.package_id,
+            PackageId::for_package_key(&crate::core::PackageKey::new("payload"))
+        );
+        assert_eq!(package.filtered_out, 1);
+        assert_eq!(package.unfiltered_owners.len(), 1);
+        assert!(package.collected.to_download.is_empty());
+        assert!(package.collected.completed.is_empty());
+        assert!(progress_impl.detected.lock().unwrap().is_empty());
+        assert!(downloader.fs.probed_paths.lock().unwrap().is_empty());
 
         server.shutdown().await.unwrap();
     }

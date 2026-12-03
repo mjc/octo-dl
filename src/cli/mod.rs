@@ -21,7 +21,7 @@ use crate::{
         PackageId, PackageKey, PackageSnapshot, ProgressDelta, SavedCredentials, SessionRunStatus,
         SessionSnapshot, SessionUrlSnapshot, build_restart_snapshot,
     },
-    download::{build_http_client, infer_package_display_name, infer_package_id},
+    download::build_http_client,
     format_bytes, format_duration,
     url::DownloadSource,
 };
@@ -485,36 +485,19 @@ async fn collect_cli_package_files<'a>(
     downloader: &crate::Downloader,
     progress: &Arc<dyn DownloadProgress>,
     nodes: &'a mega::Nodes,
-    mut keep_file: impl FnMut(&DownloadItem<'a>) -> bool,
+    keep_file: impl FnMut(&DownloadItem<'a>) -> bool,
 ) -> CliPackageFiles<'a> {
-    let collected = downloader.collect_files(nodes, progress).await;
-    let id = infer_package_id(nodes, &collected);
-    let display_name = infer_package_display_name(nodes, &collected);
-    let partial = collected.partial;
-    let output_owners = collected
-        .to_download
-        .iter()
-        .chain(&collected.completed)
-        .map(|item| (item.path.clone(), item.node.handle().to_string()))
-        .collect();
-    let mut files = Vec::new();
-    let mut skipped = collected.skipped;
-
-    for item in collected.to_download {
-        if keep_file(&item) {
-            files.push(item);
-        } else {
-            skipped += 1;
-        }
-    }
+    let collected_package = downloader
+        .collect_package_files(nodes, progress, keep_file)
+        .await;
 
     CliPackageFiles {
-        id,
-        display_name,
-        files,
-        output_owners,
-        skipped,
-        partial,
+        id: collected_package.package_id,
+        display_name: collected_package.package_display_name,
+        files: collected_package.collected.to_download,
+        output_owners: collected_package.unfiltered_owners,
+        skipped: collected_package.collected.skipped + collected_package.filtered_out,
+        partial: collected_package.collected.partial,
     }
 }
 

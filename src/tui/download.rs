@@ -1113,7 +1113,13 @@ async fn verify_completed_files(
                 continue;
             }
         };
-        let collected = runtime.downloader.collect_files(&nodes, &progress).await;
+        let collected = runtime
+            .downloader
+            .collect_package_files(&nodes, &progress, |item| {
+                requested.contains(item.path.as_str())
+            })
+            .await
+            .collected;
         for item in collected.completed {
             let id = FileId::from(item.path.as_str());
             if !requested.contains(&id) {
@@ -1232,7 +1238,13 @@ async fn reverify_resume_files(
                 continue;
             }
         };
-        let collected = runtime.downloader.collect_files(&nodes, &progress).await;
+        let collected = runtime
+            .downloader
+            .collect_package_files(&nodes, &progress, |item| {
+                requested.contains(item.path.as_str())
+            })
+            .await
+            .collected;
         for item in collected.to_download.into_iter().chain(collected.completed) {
             let id = FileId::from(item.path.as_str());
             if !requested.contains(&id) {
@@ -1608,50 +1620,34 @@ async fn collect_node_set(
         };
     };
 
-    let collected = downloader.collect_files(nodes, progress).await;
-    let mut resolved = node_set.resolved.clone();
-    let (package_id, package_display_name) = package_identity_for_nodes(nodes, &collected);
-    resolved.package_id = Some(package_id);
-    resolved.package_display_name = Some(package_display_name);
-    let keep_file = |path: &str| -> bool {
-        match &node_set.requested_files {
+    let collected_package = downloader
+        .collect_package_files(nodes, progress, |item| match &node_set.requested_files {
             RequestedFiles::All => true,
-            RequestedFiles::Only(ids) => ids.contains(path),
-        }
-    };
+            RequestedFiles::Only(ids) => ids.contains(item.path.as_str()),
+        })
+        .await;
+    let mut resolved = node_set.resolved.clone();
+    resolved.package_id = Some(collected_package.package_id);
+    resolved.package_display_name = Some(collected_package.package_display_name);
+    let collected = collected_package.collected;
+    let skipped_count = collected.completed.len();
+    let partial_count = collected.partial;
 
     let to_download = collected
         .to_download
         .into_iter()
-        .filter(|item| keep_file(&item.path))
-        .collect::<Vec<_>>();
-    let completed = collected
-        .completed
-        .into_iter()
-        .filter(|item| keep_file(&item.path))
-        .collect::<Vec<_>>();
-    let skipped_count = completed.len();
-
-    let mut partial_count: usize = 0;
-    for item in &to_download {
-        if item.was_partial {
-            partial_count = partial_count.saturating_add(1);
-        }
-    }
-
-    let to_download = to_download
-        .into_iter()
         .map(|item| crate::OwnedDownloadItem {
-            path: item.path.clone(),
+            path: item.path,
             node: item.node.clone(),
             was_partial: item.was_partial,
         })
         .collect::<Vec<_>>();
 
-    let completed = completed
+    let completed = collected
+        .completed
         .into_iter()
         .map(|item| crate::OwnedDownloadItem {
-            path: item.path.clone(),
+            path: item.path,
             node: item.node.clone(),
             was_partial: item.was_partial,
         })
@@ -1832,15 +1828,6 @@ impl BatchDuplicateResolver {
             }
         }
     }
-}
-
-fn package_identity_for_nodes(
-    nodes: &mega::Nodes,
-    collected: &crate::CollectedFiles<'_>,
-) -> (PackageId, String) {
-    let display_name = crate::download::infer_package_display_name(nodes, collected);
-    let package_id = crate::download::infer_package_id(nodes, collected);
-    (package_id, display_name)
 }
 
 fn batch_item_snapshot(item: &QueuedDownload) -> BatchItemSnapshot {

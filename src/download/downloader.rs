@@ -6,7 +6,10 @@ use crate::error::{Error, Result};
 use crate::fs::{FileSystem, TokioFileSystem};
 
 use super::callbacks::DownloadProgress;
-use super::collect::{CollectedFiles, collect_files_with_downloader};
+use super::collect::{
+    CollectedFiles, CollectedPackageFiles, collect_files_with_downloader,
+    collect_package_files_with_downloader,
+};
 use super::inspect::{InspectedLocalFile, inspect_local_file as inspect_local_file_with_fs};
 use super::path::{DownloadRoot, RelativeOutputPath, has_reserved_artifact_name};
 use super::sidecar;
@@ -141,6 +144,18 @@ impl<F: FileSystem> Downloader<F> {
         progress: &Arc<dyn DownloadProgress>,
     ) -> CollectedFiles<'a> {
         collect_files_with_downloader(self, nodes, progress).await
+    }
+
+    /// Computes package identity from the unfiltered node list, then filters
+    /// to requested items before running local filesystem inspection and MAC
+    /// verification.
+    pub(crate) async fn collect_package_files<'a>(
+        &self,
+        nodes: &'a mega::Nodes,
+        progress: &Arc<dyn DownloadProgress>,
+        keep_file: impl FnMut(&super::collect::DownloadItem<'a>) -> bool,
+    ) -> CollectedPackageFiles<'a> {
+        collect_package_files_with_downloader(self, nodes, progress, keep_file).await
     }
 }
 

@@ -2,10 +2,12 @@ use std::path::Path;
 
 use crate::core::{PackageId, PackageKey};
 
-use super::collect::CollectedFiles;
+use super::collect::{CollectedFiles, DownloadItem};
 
-#[must_use]
-pub fn infer_package_display_name(nodes: &mega::Nodes, collected: &CollectedFiles<'_>) -> String {
+fn infer_package_display_name_for_paths<'a>(
+    nodes: &mega::Nodes,
+    paths: impl Iterator<Item = &'a str>,
+) -> String {
     let roots = nodes.roots().collect::<Vec<_>>();
     roots
         .iter()
@@ -15,8 +17,31 @@ pub fn infer_package_display_name(nodes: &mega::Nodes, collected: &CollectedFile
             (roots.len() == 1 && roots[0].kind().is_file())
                 .then(|| stemmed_package_name(roots[0].name()))
         })
-        .or_else(|| common_collected_root(collected))
+        .or_else(|| common_collected_root_from_paths(paths))
         .unwrap_or_else(|| "root".to_string())
+}
+
+#[must_use]
+pub fn infer_package_identity_from_items(
+    nodes: &mega::Nodes,
+    items: &[DownloadItem<'_>],
+) -> (PackageId, String) {
+    let display_name =
+        infer_package_display_name_for_paths(nodes, items.iter().map(|item| item.path.as_str()));
+    let package_id = PackageId::for_package_key(&PackageKey::new(display_name.clone()));
+    (package_id, display_name)
+}
+
+#[must_use]
+pub fn infer_package_display_name(nodes: &mega::Nodes, collected: &CollectedFiles<'_>) -> String {
+    infer_package_display_name_for_paths(
+        nodes,
+        collected
+            .to_download
+            .iter()
+            .chain(collected.completed.iter())
+            .map(|item| item.path.as_str()),
+    )
 }
 
 #[must_use]
@@ -34,12 +59,9 @@ pub(super) fn single_file_package_path(file_name: &str) -> String {
     path
 }
 
-fn common_collected_root(collected: &CollectedFiles<'_>) -> Option<String> {
-    let mut roots = collected
-        .to_download
-        .iter()
-        .chain(collected.completed.iter())
-        .filter_map(|item| item.path.split('/').next())
+fn common_collected_root_from_paths<'a>(paths: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut roots = paths
+        .filter_map(|path| path.split('/').next())
         .filter(|root| !root.is_empty())
         .map(str::to_string);
     let first = roots.next()?;
@@ -73,5 +95,17 @@ mod tests {
         assert_eq!(stemmed_package_name("file.bin"), "file");
         assert_eq!(stemmed_package_name("archive.tar.gz"), "archive.tar");
         assert_eq!(stemmed_package_name(".env"), ".env");
+    }
+
+    #[test]
+    fn common_collected_root_requires_all_unfiltered_items_to_share_root() {
+        assert_eq!(
+            common_collected_root_from_paths(["alpha/one.bin", "alpha/two.bin"].into_iter()),
+            Some("alpha".to_string())
+        );
+        assert_eq!(
+            common_collected_root_from_paths(["alpha/one.bin", "beta/two.bin"].into_iter()),
+            None
+        );
     }
 }
