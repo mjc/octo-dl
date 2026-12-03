@@ -756,6 +756,19 @@ impl App {
         dashboard_dirty
     }
 
+    pub(crate) fn refresh_headless_speeds(&mut self) -> bool {
+        let had_active_transfer = self.has_active_dashboard_transfer();
+        let previous_speed = self.current_speed;
+        self.update_speeds();
+        let updated = had_active_transfer
+            || self.has_active_dashboard_transfer()
+            || self.current_speed != previous_speed;
+        if updated {
+            self.mark_dashboard_dirty();
+        }
+        updated
+    }
+
     pub(crate) async fn run_headless_until_shutdown<F>(
         &mut self,
         download_rx: &mut mpsc::Receiver<DownloadEvent>,
@@ -786,9 +799,9 @@ impl App {
         F: Future<Output = ()>,
     {
         let mut progress_interval = tokio::time::interval(Duration::from_secs(30));
-        let mut publish_interval = tokio::time::interval(Duration::from_millis(250));
+        let mut speed_interval = tokio::time::interval(Duration::from_millis(250));
         progress_interval.tick().await;
-        publish_interval.tick().await;
+        speed_interval.tick().await;
 
         tokio::pin!(shutdown);
         let mut shutdown_deadline = Box::pin(tokio::time::sleep(Duration::from_hours(24)));
@@ -844,8 +857,10 @@ impl App {
                 _ = progress_interval.tick() => {
                     self.log_progress_summary();
                 }
-                _ = publish_interval.tick(), if state_tx.is_some() => {
-                    if let Some(state_tx) = state_tx {
+                _ = speed_interval.tick() => {
+                    if self.refresh_headless_speeds()
+                        && let Some(state_tx) = state_tx
+                    {
                         let _ = self.publish_dashboard_snapshot_if_observed(
                             state_tx,
                             DashboardUiMode::Headless,
@@ -2214,5 +2229,197 @@ mod tests {
     #[test]
     fn sender_progress_precedes_failure() {
         check_sender_progress_before_terminal("error");
+    }
+
+    #[tokio::test]
+    async fn headless_250ms_tick_updates_speeds_and_publishes_live_snapshot() {
+        let dir = tempdir().expect("temp dir should exist");
+        let _guard = StateDirectoryGuard::set(dir.path());
+        let (event_tx, mut download_rx) = DownloadEventSender::channel();
+        let (_action_tx, mut action_rx) = mpsc::channel(64);
+        let mut app = App::new(9723, event_tx.clone(), true);
+        let crate::tui::app::SharedStateChannels {
+            state_tx,
+            shared_state,
+            ..
+        } = app.shared_state_channels(true, DashboardUiMode::Headless);
+        let mut shared_state = shared_state.expect("shared state should be enabled");
+
+        let file_id = FileId::from("episode.bin");
+        let source_url = "https://mega.nz/folder/root";
+        app.apply_core_event(CoreEvent::PackageResolved {
+            package: ResolvedPackage {
+                id: package_id("pkg", source_url),
+                source_url: source_url.to_string(),
+                key: PackageKey::new(source_url),
+                display_name: "Package".to_string(),
+                files: vec![ResolvedFile {
+                    file_id: file_id.clone(),
+                    path: file_id.to_string(),
+                    size: 10_000_000,
+                }],
+                collision: None,
+            },
+        });
+        app.handle_file_start_event(
+            file_id.clone(),
+            10_000_000,
+            crate::tui::event::DownloadAttemptId::new(0),
+        );
+        app.handle_file_progress_event(
+            file_id.clone(),
+            crate::core::ProgressDelta {
+                total_bytes_delta: 1_200_000,
+                network_bytes_delta: 1_200_000,
+            },
+            crate::tui::event::DownloadAttemptId::new(0),
+        );
+
+        let seeded_start = std::time::Instant::now()
+            .checked_sub(Duration::from_millis(1_200))
+            .expect("seeded start should precede now");
+        app.aggregate_rate.reset(0, seeded_start);
+        app.file_ui
+            .entry(file_id.clone())
+            .or_default()
+            .rate
+            .reset(0, seeded_start);
+        app.file_ui
+            .entry(file_id.clone())
+            .or_default()
+            .rate
+            .record(1_200_000, std::time::Instant::now());
+        app.current_speed = 0;
+
+        let initial_revision = app.dashboard_revision;
+        let shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
+        let shutdown_waiter = std::sync::Arc::clone(&shutdown);
+        let handle = tokio::spawn(async move {
+            app.run_headless_until_shutdown(
+                &mut download_rx,
+                &mut action_rx,
+                Some(&state_tx),
+                async move { shutdown_waiter.notified().await },
+            )
+            .await;
+            app
+        });
+
+        let snapshot = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                shared_state
+                    .state_rx
+                    .changed()
+                    .await
+                    .expect("shared state sender should remain open");
+                let snapshot = shared_snapshot(&shared_state);
+                if snapshot.totals.current_speed > 0 {
+                    return snapshot;
+                }
+            }
+        })
+        .await
+        .expect("250ms headless tick should publish live non-zero speed");
+
+        assert!(snapshot.totals.current_speed > 0);
+        assert!(
+            snapshot
+                .files
+                .iter()
+                .find(|file| file.name == "episode.bin")
+                .is_some_and(|file| file.speed > 0)
+        );
+
+        let _ = event_tx.send(DownloadEvent::FileCancelled {
+            id: file_id,
+            attempt_id: crate::tui::event::DownloadAttemptId::new(0),
+        });
+        shutdown.notify_one();
+        let app = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("headless loop should shut down")
+            .expect("headless task should join");
+        assert!(app.dashboard_revision > initial_revision);
+    }
+
+    #[tokio::test]
+    async fn headless_250ms_tick_updates_speeds_without_state_tx() {
+        let dir = tempdir().expect("temp dir should exist");
+        let _guard = StateDirectoryGuard::set(dir.path());
+        let (event_tx, mut download_rx) = DownloadEventSender::channel();
+        let (_action_tx, mut action_rx) = mpsc::channel(64);
+        let mut app = App::new(9723, event_tx.clone(), true);
+
+        let file_id = FileId::from("episode.bin");
+        let source_url = "https://mega.nz/folder/root";
+        app.apply_core_event(CoreEvent::PackageResolved {
+            package: ResolvedPackage {
+                id: package_id("pkg", source_url),
+                source_url: source_url.to_string(),
+                key: PackageKey::new(source_url),
+                display_name: "Package".to_string(),
+                files: vec![ResolvedFile {
+                    file_id: file_id.clone(),
+                    path: file_id.to_string(),
+                    size: 10_000_000,
+                }],
+                collision: None,
+            },
+        });
+        app.handle_file_start_event(
+            file_id.clone(),
+            10_000_000,
+            crate::tui::event::DownloadAttemptId::new(0),
+        );
+        app.handle_file_progress_event(
+            file_id.clone(),
+            crate::core::ProgressDelta {
+                total_bytes_delta: 1_200_000,
+                network_bytes_delta: 1_200_000,
+            },
+            crate::tui::event::DownloadAttemptId::new(0),
+        );
+        let seeded_start = std::time::Instant::now()
+            .checked_sub(Duration::from_millis(1_200))
+            .expect("seeded start should precede now");
+        app.aggregate_rate.reset(0, seeded_start);
+        app.file_ui
+            .entry(file_id.clone())
+            .or_default()
+            .rate
+            .reset(0, seeded_start);
+        app.file_ui
+            .entry(file_id.clone())
+            .or_default()
+            .rate
+            .record(1_200_000, std::time::Instant::now());
+        app.current_speed = 0;
+        let initial_revision = app.dashboard_revision;
+        let initial_last_tick = app.last_tick;
+
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let handle = tokio::spawn(async move {
+            app.run_headless_until_shutdown_with_timeout(
+                &mut download_rx,
+                &mut action_rx,
+                None,
+                async move {
+                    let _ = shutdown_rx.await;
+                },
+                Duration::from_millis(20),
+            )
+            .await;
+            app
+        });
+
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let _ = shutdown_tx.send(());
+
+        let app = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("headless loop should shut down")
+            .expect("headless task should join");
+        assert!(app.last_tick > initial_last_tick);
+        assert!(app.dashboard_revision > initial_revision);
     }
 }
