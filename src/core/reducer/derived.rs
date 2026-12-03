@@ -214,7 +214,7 @@ mod tests {
     #[test]
     fn rebuild_derived_state_restores_package_progress_cache() {
         let pkg_id = package_id("pkg", "pkg");
-        let mut state = DownloadState::new(crate::core::SessionMeta::default());
+        let mut state = DownloadState::new(crate::core::SessionMeta::new());
         state.packages.insert(
             pkg_id,
             PackageState {
@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn rebuild_derived_state_restores_downloading_totals() {
         let pkg_id = package_id("pkg", "pkg");
-        let mut state = DownloadState::new(crate::core::SessionMeta::default());
+        let mut state = DownloadState::new(crate::core::SessionMeta::new());
         state.packages.insert(
             pkg_id,
             PackageState {

@@ -260,7 +260,10 @@ impl DownloadProgress for CliDownloadProgress {
             .progress
             .insert_before(&self.total_bar, make_progress_bar(size, name));
         bar.enable_steady_tick(Duration::from_millis(250));
-        self.bars.lock().unwrap().insert(name.to_string(), bar);
+        self.bars
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(name.to_string(), bar);
     }
 
     fn on_resume_validation_start(&self, name: &str) {
@@ -282,13 +285,22 @@ impl DownloadProgress for CliDownloadProgress {
         let current_speed = self.total_bar.per_sec() as u64;
         self.session_peak
             .fetch_max(current_speed, Ordering::Relaxed);
-        if let Some(bar) = self.bars.lock().unwrap().get(name) {
+        if let Some(bar) = self
+            .bars
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(name)
+        {
             bar.inc(delta.total_bytes_delta);
         }
     }
 
     fn on_file_complete(&self, name: &str, stats: &FileStats) {
-        let bar = self.bars.lock().unwrap().remove(name);
+        let bar = self
+            .bars
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(name);
         if let Some(bar) = bar {
             bar.finish_and_clear();
         }
@@ -309,7 +321,11 @@ impl DownloadProgress for CliDownloadProgress {
     }
 
     fn on_error(&self, name: &str, _error: &str) {
-        let bar = self.bars.lock().unwrap().remove(name);
+        let bar = self
+            .bars
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(name);
         if let Some(bar) = bar {
             bar.abandon();
         }

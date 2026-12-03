@@ -870,6 +870,10 @@ impl App {
         self.maybe_flush_pending_session_persistence(false);
         for error in self.session_persistence.drain_errors() {
             match error {
+                SessionPersistenceError::WorkerStart(error) => {
+                    log::error!("Failed to start session persistence worker: {error}");
+                    self.set_alert_status(format!("Session persistence is unavailable: {error}"));
+                }
                 SessionPersistenceError::Save { id, error } => {
                     log::error!("Failed to save session {id}: {error}");
                     self.set_alert_status(format!("Failed to save session: {error}"));

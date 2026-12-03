@@ -135,7 +135,10 @@ impl ChunkVerifiedState {
 
     pub(super) fn mark_verified(&self, index: u32, mac: [u8; 16]) {
         let snapshot = {
-            let mut guard = self.tracker.lock().unwrap();
+            let mut guard = self
+                .tracker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.mark_verified(index, mac).then(|| {
                 let generation = SidecarGeneration::new(
                     self.next_generation.fetch_add(1, Ordering::Relaxed) + 1,
@@ -156,7 +159,10 @@ impl ChunkVerifiedState {
         match &shutdown {
             SidecarWriterShutdown::Flush => {
                 let snapshot = {
-                    let guard = self.tracker.lock().unwrap();
+                    let guard = self
+                        .tracker
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let generation =
                         SidecarGeneration::new(self.next_generation.load(Ordering::Relaxed));
                     (generation, guard.snapshot())

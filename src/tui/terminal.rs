@@ -108,6 +108,7 @@ pub async fn run_interactive_tui(
     result
 }
 
+#[allow(clippy::too_many_lines)] // The select loop owns the terminal lifecycle.
 async fn run_interactive_tui_loop(
     app: &mut App,
     download_rx: &mut mpsc::Receiver<DownloadEvent>,
@@ -128,7 +129,10 @@ async fn run_interactive_tui_loop(
     let mut tick_count: u32 = 0;
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     tick.tick().await;
-    let mut input_rx = terminal_input_channel();
+    let mut input_rx = match terminal_input_channel() {
+        Ok(input) => input,
+        Err(error) => return finish_terminal_lifecycle(Err(error), terminal_guard),
+    };
     let shutdown = wait_for_shutdown_signal();
     tokio::pin!(shutdown);
     let mut sys = System::new();

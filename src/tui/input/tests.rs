@@ -1,4 +1,6 @@
-use super::super::app::{App, ConfirmAction, FileEntry, FileStatus, Popup, QuitPolicy, SortKey};
+use super::super::app::{
+    App, ConfirmAction, FileEntry, FileStatus, LoginField, Popup, QuitPolicy, SortField, SortKey,
+};
 use super::*;
 use crate::core::{CoreEvent, PackageCollision, ResolvedFile, ResolvedPackage};
 use crate::test_support::{
@@ -1425,13 +1427,13 @@ fn handle_login_input_validates_empty() {
 fn handle_login_input_tab_cycles() {
     let mut app = test_app();
     app.popup = Popup::Login;
-    assert_eq!(app.login.active_field, 0);
+    assert_eq!(app.login.active_field, LoginField::Email);
     handle_input(&mut app, key(KeyCode::Tab));
-    assert_eq!(app.login.active_field, 1);
+    assert_eq!(app.login.active_field, LoginField::Password);
     handle_input(&mut app, key(KeyCode::Tab));
-    assert_eq!(app.login.active_field, 2);
+    assert_eq!(app.login.active_field, LoginField::Mfa);
     handle_input(&mut app, key(KeyCode::Tab));
-    assert_eq!(app.login.active_field, 0);
+    assert_eq!(app.login.active_field, LoginField::Email);
 }
 
 #[test]
@@ -1454,7 +1456,7 @@ fn handle_paste_replaces_newlines() {
 fn handle_paste_login_trims() {
     let mut app = test_app();
     app.popup = Popup::Login;
-    app.login.active_field = 0;
+    app.login.active_field = LoginField::Email;
     handle_paste(&mut app, "  user@example.com  ");
     assert_eq!(app.login.email(), "user@example.com");
 }
@@ -1485,7 +1487,7 @@ fn control_modified_main_bindings_are_ignored() {
 fn sort_direction_enter_toggles_and_closes_popup() {
     let mut app = test_app();
     app.popup = Popup::Sort;
-    app.sort.active_field = SortKey::ALL.len();
+    app.sort.active_field = SortField::Direction;
     handle_input(&mut app, key(KeyCode::Enter));
     assert_eq!(app.sort.direction, crate::tui::app::SortDirection::Desc);
     assert_eq!(app.popup, Popup::None);

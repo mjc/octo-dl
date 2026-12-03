@@ -148,7 +148,10 @@ impl DownloadStatsTracker {
                 .as_millis()
                 .try_into()
                 .unwrap_or(u64::MAX);
-            self.peak_history.lock().unwrap().push((speed, ms));
+            self.peak_history
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((speed, ms));
         }
     }
 

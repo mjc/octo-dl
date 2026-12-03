@@ -250,8 +250,16 @@ impl DownloadEventSender {
         // Seal accumulated progress before the lifecycle boundary. Holding
         // both locks prevents a later delta from overtaking its start, or an
         // earlier delta from arriving after completion/cancellation/failure.
-        let mut values = self.progress.values.lock().unwrap();
-        let mut lifecycle = self.lifecycle.events.lock().unwrap();
+        let mut values = self
+            .progress
+            .values
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut lifecycle = self
+            .lifecycle
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for ((id, attempt_id), delta) in values.drain() {
             self.send_ordered_event_locked(
                 DownloadEvent::Progress {
@@ -307,7 +315,11 @@ impl DownloadEventSender {
     /// tick; a closed channel records a delivery failure and abandons only the
     /// events that can no longer be delivered.
     pub(crate) fn flush_lifecycle_events(&self) -> bool {
-        let mut lifecycle = self.lifecycle.events.lock().unwrap();
+        let mut lifecycle = self
+            .lifecycle
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut flushed = false;
         while let Some(event) = lifecycle.events.pop_front() {
             match self.tx.try_send(event) {
@@ -331,11 +343,22 @@ impl DownloadEventSender {
     }
 
     pub(crate) fn has_pending_lifecycle_events(&self) -> bool {
-        !self.lifecycle.events.lock().unwrap().events.is_empty()
+        !self
+            .lifecycle
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .events
+            .is_empty()
     }
 
     pub(crate) fn take_delivery_failure(&self) -> Option<DownloadEventDeliveryFailure> {
-        self.lifecycle.events.lock().unwrap().failure.take()
+        self.lifecycle
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .failure
+            .take()
     }
 
     fn send_progress(
@@ -349,7 +372,11 @@ impl DownloadEventSender {
             delta,
             attempt_id,
         };
-        let mut values = self.progress.values.lock().unwrap();
+        let mut values = self
+            .progress
+            .values
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let key = (id.clone(), attempt_id);
         if !values.contains_key(&key) && values.len() >= self.progress.capacity {
             return Err(mpsc::error::TrySendError::Full(event()));
@@ -408,8 +435,16 @@ impl DownloadEventSender {
         &self,
         receiver: &mpsc::Receiver<DownloadEvent>,
     ) -> Vec<(FileId, crate::core::ProgressDelta, DownloadAttemptId)> {
-        let mut values = self.progress.values.lock().unwrap();
-        let lifecycle = self.lifecycle.events.lock().unwrap();
+        let mut values = self
+            .progress
+            .values
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lifecycle = self
+            .lifecycle
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Check while holding the sender locks: a worker must not enqueue a
         // start and its progress between the empty check and the drain.
         if !lifecycle.events.is_empty() || !receiver.is_empty() {
@@ -697,7 +732,10 @@ impl TuiProgress {
         if let Some(id) = self.explicit_ids.get(name) {
             return id.clone();
         }
-        let mut ids = self.ids.lock().unwrap();
+        let mut ids = self
+            .ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(id) = ids.by_name.get(name) {
             return id.clone();
         }
@@ -1162,7 +1200,10 @@ mod tests {
             progress.intern_id(&format!("file-{index}"));
         }
 
-        let ids = progress.ids.lock().unwrap();
+        let ids = progress
+            .ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(ids.by_name.len(), MAX_TRACKED_FILE_IDS);
         assert_eq!(ids.order.len(), MAX_TRACKED_FILE_IDS);
     }

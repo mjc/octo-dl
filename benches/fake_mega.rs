@@ -24,7 +24,7 @@ struct BenchHarnessOptions {
 
 impl BenchHarnessOptions {
     fn from_env() -> Result<Self, String> {
-        let defaults = BenchOptions::default();
+        let defaults = BenchOptions::new();
         let size_mib = parse_env_u64(SIZE_MIB_ENV)?.unwrap_or(defaults.size_bytes / (1024 * 1024));
         let size_bytes = size_mib
             .checked_mul(1024 * 1024)
@@ -45,7 +45,7 @@ impl BenchHarnessOptions {
     }
 
     fn bench_options(&self) -> BenchOptions {
-        let defaults = BenchOptions::default();
+        let defaults = BenchOptions::new();
         BenchOptions {
             root_dir: self.base_output_dir.join(format!("run-{}", Uuid::new_v4())),
             file_name: defaults.file_name,

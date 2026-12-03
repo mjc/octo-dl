@@ -97,7 +97,7 @@ async fn run_attached_dashboard_loop(addr: SocketAddr, config: AttachConfig) -> 
         status: format!("Connecting to {addr}"),
         ..AttachedDashboard::default()
     };
-    let mut input = terminal_input_channel();
+    let mut input = terminal_input_channel()?;
     let attach_api_key = config.api_key.clone();
     let mut dashboard_reader = spawn_dashboard_reader(addr, config);
     let mut remote_actions =

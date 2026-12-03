@@ -39,9 +39,44 @@ pub struct LoginState {
     password: String,
     mfa: String,
     cursors: [usize; 3],
-    pub active_field: usize,
+    pub active_field: LoginField,
     pub error: Option<String>,
     pub logging_in: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginField {
+    Email,
+    Password,
+    Mfa,
+}
+
+impl LoginField {
+    pub const ALL: [Self; 3] = [Self::Email, Self::Password, Self::Mfa];
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Email => Self::Password,
+            Self::Password => Self::Mfa,
+            Self::Mfa => Self::Email,
+        }
+    }
+
+    pub const fn previous(self) -> Self {
+        match self {
+            Self::Email => Self::Mfa,
+            Self::Password => Self::Email,
+            Self::Mfa => Self::Password,
+        }
+    }
+
+    const fn index(self) -> usize {
+        match self {
+            Self::Email => 0,
+            Self::Password => 1,
+            Self::Mfa => 2,
+        }
+    }
 }
 
 impl LoginState {
@@ -51,7 +86,7 @@ impl LoginState {
             password: String::new(),
             mfa: String::new(),
             cursors: [0; 3],
-            active_field: 0,
+            active_field: LoginField::Email,
             error: None,
             logging_in: false,
         }
@@ -103,24 +138,20 @@ impl LoginState {
         }
     }
 
-    pub fn active_cursor(&self) -> usize {
-        self.cursors[self.active_field.min(2)]
+    pub const fn active_cursor(&self) -> usize {
+        self.cursors[self.active_field.index()]
     }
 
     pub const fn active_value_and_cursor_mut(&mut self) -> (&mut String, &mut usize) {
         match self.active_field {
-            0 => (&mut self.email, &mut self.cursors[0]),
-            1 => (&mut self.password, &mut self.cursors[1]),
-            _ => (&mut self.mfa, &mut self.cursors[2]),
+            LoginField::Email => (&mut self.email, &mut self.cursors[0]),
+            LoginField::Password => (&mut self.password, &mut self.cursors[1]),
+            LoginField::Mfa => (&mut self.mfa, &mut self.cursors[2]),
         }
-    }
-
-    pub const fn field_count() -> usize {
-        3
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigField {
     ChunksPerFile,
     MegaChunksPerRequest,
@@ -147,11 +178,31 @@ impl ConfigField {
             Self::CleanupOnError => "Cleanup on error",
         }
     }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::ChunksPerFile => Self::MegaChunksPerRequest,
+            Self::MegaChunksPerRequest => Self::ConcurrentFiles,
+            Self::ConcurrentFiles => Self::ForceOverwrite,
+            Self::ForceOverwrite => Self::CleanupOnError,
+            Self::CleanupOnError => Self::ChunksPerFile,
+        }
+    }
+
+    pub const fn previous(self) -> Self {
+        match self {
+            Self::ChunksPerFile => Self::CleanupOnError,
+            Self::MegaChunksPerRequest => Self::ChunksPerFile,
+            Self::ConcurrentFiles => Self::MegaChunksPerRequest,
+            Self::ForceOverwrite => Self::ConcurrentFiles,
+            Self::CleanupOnError => Self::ForceOverwrite,
+        }
+    }
 }
 
 pub struct ConfigState {
     pub config: DownloadConfig,
-    pub active_field: usize,
+    pub active_field: ConfigField,
 }
 
 /// The point at which an accepted configuration update takes effect.
@@ -187,6 +238,33 @@ pub enum SortKey {
     Status,
     Name,
     Percent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortField {
+    Key(SortKey),
+    Direction,
+}
+
+impl SortField {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Key(SortKey::Queue) => Self::Key(SortKey::Status),
+            Self::Key(SortKey::Status) => Self::Key(SortKey::Name),
+            Self::Key(SortKey::Name) => Self::Key(SortKey::Percent),
+            Self::Key(SortKey::Percent) => Self::Direction,
+            Self::Direction => Self::Key(SortKey::Queue),
+        }
+    }
+
+    pub const fn previous(self) -> Self {
+        match self {
+            Self::Key(SortKey::Queue) | Self::Direction => Self::Key(SortKey::Percent),
+            Self::Key(SortKey::Status) => Self::Key(SortKey::Queue),
+            Self::Key(SortKey::Name) => Self::Key(SortKey::Status),
+            Self::Key(SortKey::Percent) => Self::Key(SortKey::Name),
+        }
+    }
 }
 
 impl SortKey {
@@ -227,7 +305,7 @@ impl SortDirection {
 pub struct SortState {
     pub key: SortKey,
     pub direction: SortDirection,
-    pub active_field: usize,
+    pub active_field: SortField,
 }
 
 impl SortState {
@@ -235,7 +313,7 @@ impl SortState {
         Self {
             key: SortKey::Queue,
             direction: SortDirection::Asc,
-            active_field: 0,
+            active_field: SortField::Key(SortKey::Queue),
         }
     }
 }
@@ -244,7 +322,7 @@ impl ConfigState {
     pub fn new() -> Self {
         Self {
             config: DownloadConfig::default(),
-            active_field: 0,
+            active_field: ConfigField::ChunksPerFile,
         }
     }
 }
@@ -349,7 +427,6 @@ impl QuitPolicy {
     }
 }
 
-#[derive(Debug)]
 pub enum UiAction {
     AddUrls(Vec<String>),
     AddLocalUrls(Vec<String>),
@@ -383,6 +460,52 @@ pub enum UiAction {
         force_overwrite: Option<bool>,
         cleanup_on_error: Option<bool>,
     },
+}
+
+impl std::fmt::Debug for UiAction {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AddUrls(urls) => formatter.debug_tuple("AddUrls").field(urls).finish(),
+            Self::AddLocalUrls(urls) => formatter.debug_tuple("AddLocalUrls").field(urls).finish(),
+            Self::Login { .. } => formatter.debug_tuple("Login").field(&"[REDACTED]").finish(),
+            Self::TogglePause => formatter.write_str("TogglePause"),
+            Self::DeleteFile(id) => formatter.debug_tuple("DeleteFile").field(id).finish(),
+            Self::DeletePackage(id) => formatter.debug_tuple("DeletePackage").field(id).finish(),
+            Self::RetryFile(id) => formatter.debug_tuple("RetryFile").field(id).finish(),
+            Self::RetryUrl(url) => formatter.debug_tuple("RetryUrl").field(url).finish(),
+            Self::RetryPackage(id) => formatter.debug_tuple("RetryPackage").field(id).finish(),
+            Self::ReverifyFile(id) => formatter.debug_tuple("ReverifyFile").field(id).finish(),
+            Self::ReverifyPackage(id) => {
+                formatter.debug_tuple("ReverifyPackage").field(id).finish()
+            }
+            Self::ResetFile(id) => formatter.debug_tuple("ResetFile").field(id).finish(),
+            Self::ResetPackage(id) => formatter.debug_tuple("ResetPackage").field(id).finish(),
+            Self::MoveFile { file_id, delta } => formatter
+                .debug_struct("MoveFile")
+                .field("file_id", file_id)
+                .field("delta", delta)
+                .finish(),
+            Self::MovePackage { package_id, delta } => formatter
+                .debug_struct("MovePackage")
+                .field("package_id", package_id)
+                .field("delta", delta)
+                .finish(),
+            Self::UpdateConfig {
+                chunks_per_file,
+                mega_chunks_per_request,
+                concurrent_files,
+                force_overwrite,
+                cleanup_on_error,
+            } => formatter
+                .debug_struct("UpdateConfig")
+                .field("chunks_per_file", chunks_per_file)
+                .field("mega_chunks_per_request", mega_chunks_per_request)
+                .field("concurrent_files", concurrent_files)
+                .field("force_overwrite", force_overwrite)
+                .field("cleanup_on_error", cleanup_on_error)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Clone)]

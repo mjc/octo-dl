@@ -40,7 +40,9 @@ fn inject_failure(
     point: SidecarFailurePoint,
 ) -> io::Result<()> {
     if let Some(injection) = injection {
-        let mut configured = injection.lock().unwrap();
+        let mut configured = injection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if *configured == Some(point) {
             *configured = None;
             drop(configured);
@@ -167,7 +169,10 @@ impl SidecarWriterWorker {
             #[cfg(test)]
             self.failure_injection.as_ref(),
         ) {
-            let mut failure = self.failure.lock().unwrap();
+            let mut failure = self
+                .failure
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if failure.is_none() {
                 *failure = Some(format!(
                     "persist resume sidecar {}: {err}",
@@ -198,7 +203,10 @@ impl SidecarWriterWorker {
                         self.failure_injection.as_ref(),
                         SidecarFailurePoint::WorkerDisconnect,
                     ) {
-                        let mut failure = self.failure.lock().unwrap();
+                        let mut failure = self
+                            .failure
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         if failure.is_none() {
                             *failure = Some(format!("sidecar writer worker disconnected: {error}"));
                         }
@@ -304,7 +312,11 @@ impl LazySidecarWriter {
         snapshot: ResumeSidecar,
         allow_equal: bool,
     ) {
-        let tx = self.tx.lock().unwrap().clone();
+        let tx = self
+            .tx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let Some(tx) = tx else {
             return;
         };
@@ -344,20 +356,34 @@ impl LazySidecarWriter {
         if abort {
             self.abort_requested.store(true, Ordering::Relaxed);
         }
-        if let Some(tx) = self.tx.lock().unwrap().take()
+        if let Some(tx) = self
+            .tx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
             && !abort
             && tx.send(SidecarWriterCommand::Finish).is_err()
         {
-            let mut failure = self.failure.lock().unwrap();
+            let mut failure = self
+                .failure
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if failure.is_none() {
                 *failure = Some("queue sidecar writer finish command".to_string());
             }
         }
-        let worker = self.worker.lock().unwrap().take();
+        let worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if let Some(worker) = worker {
             let joined = tokio::task::spawn_blocking(move || worker.join()).await;
             if joined.is_err() || joined.is_ok_and(|result| result.is_err()) {
-                let mut failure = self.failure.lock().unwrap();
+                let mut failure = self
+                    .failure
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if failure.is_none() {
                     *failure = Some("join sidecar writer worker".to_string());
                 }

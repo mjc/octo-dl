@@ -53,9 +53,9 @@ pub use self::types::{
     SharedStateChannels, TransientRow, VisibleFileContext,
 };
 pub use self::types::{
-    ConfigField, ConfigState, ConfirmAction, FileEntry, FileStatus, LoginState,
-    NoCredentialsFallback, Popup, QuitPolicy, SharedAppState, SortDirection, SortKey, SortState,
-    UiAction,
+    ConfigField, ConfigState, ConfirmAction, FileEntry, FileStatus, LoginField, LoginState,
+    NoCredentialsFallback, Popup, QuitPolicy, SharedAppState, SortDirection, SortField, SortKey,
+    SortState, UiAction,
 };
 
 use super::event::DownloadRequest;

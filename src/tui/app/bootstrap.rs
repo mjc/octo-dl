@@ -22,9 +22,11 @@ use ratatui::widgets::ListState;
 use rustc_hash::FxHashSet;
 use tokio::sync::{mpsc, watch};
 
+#[cfg(test)]
+use crate::DownloadConfig;
 use crate::config::{ApiKey, CredentialKey, prepare_download_root};
 use crate::{
-    DownloadConfig, ServiceConfig,
+    ServiceConfig,
     core::{DownloadState, SavedMegaSession, SessionMeta, SessionSnapshot},
 };
 
@@ -187,10 +189,7 @@ impl App {
             verification_targets: FileIdMap::default(),
             session_active: false,
             session_persistence: super::SessionPersistence::new(),
-            core_state: DownloadState::new(SessionMeta {
-                config: DownloadConfig::default(),
-                ..SessionMeta::default()
-            }),
+            core_state: DownloadState::new(SessionMeta::new()),
             api_port,
             api_key: None,
             persist_config_path: None,

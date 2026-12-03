@@ -290,7 +290,10 @@ impl App {
                 log::error!("Failed to persist login credentials: {error}");
                 self.status = format!("Login successful (config save failed: {error})");
             }
-            self.start_download_task();
+            if let Err(error) = self.start_download_task() {
+                log::error!("Login succeeded but the download task could not start: {error}");
+                self.status = format!("Login succeeded but downloads could not start: {error}");
+            }
         } else {
             if clear_saved_session
                 && let Err(persist_error) = self.persist_login_credentials_to_config()
@@ -307,22 +310,16 @@ impl App {
         }
     }
 
-    pub(crate) fn start_download_task(&mut self) {
+    pub(crate) fn start_download_task(&mut self) -> Result<(), &'static str> {
         let tx = self.event_tx.clone();
         let config = self.config.config.clone();
 
-        let url_rx = self
-            .url_rx
-            .take()
-            .expect("start_download_task called twice");
-        let pause_rx = self
-            .pause_rx
-            .take()
-            .expect("start_download_task called twice");
-        let token_tx = self
-            .token_tx
-            .take()
-            .expect("start_download_task called twice");
+        if self.url_rx.is_none() || self.pause_rx.is_none() || self.token_tx.is_none() {
+            return Err("download task channels are unavailable");
+        }
+        let url_rx = self.url_rx.take().ok_or("URL channel is unavailable")?;
+        let pause_rx = self.pause_rx.take().ok_or("pause channel is unavailable")?;
+        let token_tx = self.token_tx.take().ok_or("token channel is unavailable")?;
 
         self.ensure_download_session(&config);
         let task_cancellation = CancellationToken::new();
@@ -340,6 +337,7 @@ impl App {
             super::super::download::run_download(channels, config).await;
         });
         self.download_task = DownloadTaskLifecycle::running(task_cancellation, join);
+        Ok(())
     }
 
     fn ensure_download_session(&mut self, config: &DownloadConfig) {

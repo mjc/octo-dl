@@ -2,7 +2,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use tui_input::Input;
 use tui_input::backend::crossterm::to_input_request;
 
-use crate::tui::app::{App, ConfigField, ConfirmAction, LoginState, Popup, SortKey, UiAction};
+use crate::tui::app::{App, ConfigField, ConfirmAction, Popup, SortField, UiAction};
 
 pub(super) fn handle_popup_input(app: &mut App, key: KeyEvent) -> bool {
     if app.popup == Popup::None {
@@ -69,15 +69,11 @@ fn handle_login_input(app: &mut App, key: KeyEvent) {
 
     match key.code {
         KeyCode::Tab | KeyCode::Down => {
-            app.login.active_field = (app.login.active_field + 1) % LoginState::field_count();
+            app.login.active_field = app.login.active_field.next();
             app.login.error = None;
         }
         KeyCode::BackTab | KeyCode::Up => {
-            app.login.active_field = if app.login.active_field == 0 {
-                LoginState::field_count() - 1
-            } else {
-                app.login.active_field - 1
-            };
+            app.login.active_field = app.login.active_field.previous();
             app.login.error = None;
         }
         KeyCode::Enter => {
@@ -118,26 +114,22 @@ fn handle_login_input(app: &mut App, key: KeyEvent) {
 }
 
 fn handle_config_input(app: &mut App, key: KeyEvent) {
-    let field_count = ConfigField::ALL.len();
-
     match key.code {
         KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
-            app.config.active_field = if app.config.active_field == 0 {
-                field_count - 1
-            } else {
-                app.config.active_field - 1
-            };
+            app.config.active_field = app.config.active_field.previous();
         }
         KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
-            app.config.active_field = (app.config.active_field + 1) % field_count;
+            app.config.active_field = app.config.active_field.next();
         }
         KeyCode::Char('+' | '=') | KeyCode::Right => {
-            update_active_config_field(app, true);
+            update_active_config_field(app, app.config.active_field, true);
         }
-        KeyCode::Char('-') | KeyCode::Left => update_active_config_field(app, false),
-        KeyCode::Char(' ') => match ConfigField::ALL[app.config.active_field] {
+        KeyCode::Char('-') | KeyCode::Left => {
+            update_active_config_field(app, app.config.active_field, false);
+        }
+        KeyCode::Char(' ') => match app.config.active_field {
             ConfigField::ForceOverwrite | ConfigField::CleanupOnError => {
-                update_active_config_field(app, true);
+                update_active_config_field(app, app.config.active_field, true);
             }
             _ => {}
         },
@@ -148,8 +140,8 @@ fn handle_config_input(app: &mut App, key: KeyEvent) {
     }
 }
 
-fn update_active_config_field(app: &mut App, increment: bool) {
-    let action = match ConfigField::ALL[app.config.active_field] {
+fn update_active_config_field(app: &mut App, field: ConfigField, increment: bool) {
+    let action = match field {
         ConfigField::ChunksPerFile => UiAction::UpdateConfig {
             chunks_per_file: Some(if increment {
                 app.config.config.chunks_per_file.saturating_add(1)
@@ -242,31 +234,26 @@ fn handle_sort_input(app: &mut App, key: KeyEvent) {
 
     match key.code {
         KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
-            app.sort.active_field = if app.sort.active_field == 0 {
-                SortKey::ALL.len()
-            } else {
-                app.sort.active_field - 1
-            };
+            app.sort.active_field = app.sort.active_field.previous();
         }
         KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
-            app.sort.active_field = (app.sort.active_field + 1) % (SortKey::ALL.len() + 1);
+            app.sort.active_field = app.sort.active_field.next();
         }
         KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
-            if app.sort.active_field == SortKey::ALL.len() {
-                app.sort.direction = app.sort.direction.toggled();
-            } else {
-                app.sort.key = SortKey::ALL[app.sort.active_field];
+            match app.sort.active_field {
+                SortField::Direction => app.sort.direction = app.sort.direction.toggled(),
+                SortField::Key(key) => app.sort.key = key,
             }
             sort_changed = true;
         }
-        KeyCode::Enter if app.sort.active_field == SortKey::ALL.len() => {
+        KeyCode::Enter if app.sort.active_field == SortField::Direction => {
             app.sort.direction = app.sort.direction.toggled();
             sort_changed = true;
             app.popup = Popup::None;
         }
         KeyCode::Enter => {
-            if app.sort.active_field < SortKey::ALL.len() {
-                app.sort.key = SortKey::ALL[app.sort.active_field];
+            if let SortField::Key(key) = app.sort.active_field {
+                app.sort.key = key;
                 sort_changed = true;
             }
             app.popup = Popup::None;

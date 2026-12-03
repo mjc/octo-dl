@@ -272,7 +272,7 @@ impl Drop for TerminalInput {
     }
 }
 
-fn spawn_terminal_input_worker<F>(stop: Arc<AtomicBool>, mut read: F) -> TerminalInput
+fn spawn_terminal_input_worker<F>(stop: Arc<AtomicBool>, mut read: F) -> io::Result<TerminalInput>
 where
     F: FnMut() -> io::Result<Option<Event>> + Send + 'static,
 {
@@ -295,17 +295,16 @@ where
                     }
                 }
             }
-        })
-        .expect("terminal input worker should spawn");
+        })?;
 
-    TerminalInput {
+    Ok(TerminalInput {
         receiver,
         stop,
         worker: Some(worker),
-    }
+    })
 }
 
-pub fn terminal_input_channel() -> TerminalInput {
+pub fn terminal_input_channel() -> io::Result<TerminalInput> {
     let stop = Arc::new(AtomicBool::new(false));
     spawn_terminal_input_worker(stop, || {
         if crossterm::event::poll(INPUT_POLL_INTERVAL)? {
@@ -327,7 +326,8 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let mut input = spawn_terminal_input_worker(Arc::clone(&stop), || {
             Err(io::Error::new(io::ErrorKind::BrokenPipe, "reader failed"))
-        });
+        })
+        .expect("test input worker should spawn");
 
         let error = input
             .recv_result()
@@ -351,7 +351,8 @@ mod tests {
             }
             worker_exited.store(true, Ordering::Release);
             Ok(None)
-        });
+        })
+        .expect("test input worker should spawn");
 
         while !started.load(Ordering::Acquire) {
             std::thread::yield_now();

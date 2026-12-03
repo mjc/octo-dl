@@ -105,13 +105,27 @@ fn mark_verification_inflight(app: &mut App, id: &str) -> crate::core::FileId {
 #[test]
 fn login_state_field_cycling() {
     let mut login = LoginState::new();
-    assert_eq!(login.active_field, 0);
-    login.active_field = (login.active_field + 1) % LoginState::field_count();
-    assert_eq!(login.active_field, 1);
-    login.active_field = (login.active_field + 1) % LoginState::field_count();
-    assert_eq!(login.active_field, 2);
-    login.active_field = (login.active_field + 1) % LoginState::field_count();
-    assert_eq!(login.active_field, 0);
+    assert_eq!(login.active_field, LoginField::Email);
+    login.active_field = login.active_field.next();
+    assert_eq!(login.active_field, LoginField::Password);
+    login.active_field = login.active_field.next();
+    assert_eq!(login.active_field, LoginField::Mfa);
+    login.active_field = login.active_field.next();
+    assert_eq!(login.active_field, LoginField::Email);
+}
+
+#[test]
+fn login_action_debug_redacts_credentials() {
+    let action = UiAction::Login {
+        email: "private-email".into(),
+        password: "private-password".into(),
+        mfa: "private-mfa".into(),
+    };
+    let debug = format!("{action:?}");
+    for secret in ["private-email", "private-password", "private-mfa"] {
+        assert!(!debug.contains(secret));
+    }
+    assert!(debug.contains("[REDACTED]"));
 }
 
 #[test]
@@ -226,19 +240,19 @@ fn app_initial_state() {
 fn login_state_tracks_each_field_cursor() {
     let mut login = LoginState::new();
 
-    login.active_field = 0;
+    login.active_field = LoginField::Email;
     let (value, cursor) = login.active_value_and_cursor_mut();
     value.push_str("test@example.com");
     *cursor = value.chars().count();
     assert_eq!(login.email(), "test@example.com");
 
-    login.active_field = 1;
+    login.active_field = LoginField::Password;
     let (value, cursor) = login.active_value_and_cursor_mut();
     value.push_str("password123");
     *cursor = value.chars().count();
     assert_eq!(login.password(), "password123");
 
-    login.active_field = 2;
+    login.active_field = LoginField::Mfa;
     let (value, cursor) = login.active_value_and_cursor_mut();
     value.push_str("123456");
     *cursor = value.chars().count();

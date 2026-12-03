@@ -196,8 +196,10 @@ pub struct BenchOptions {
     pub mega_chunks_per_request: usize,
 }
 
-impl Default for BenchOptions {
-    fn default() -> Self {
+impl BenchOptions {
+    #[allow(clippy::new_without_default)] // A default output directory must be unique.
+    #[must_use]
+    pub fn new() -> Self {
         Self {
             root_dir: std::env::temp_dir().join(format!("octo-fake-mega-{}", Uuid::new_v4())),
             file_name: DEFAULT_FILE_NAME.to_string(),

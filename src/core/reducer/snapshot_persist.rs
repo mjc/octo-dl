@@ -216,7 +216,7 @@ mod tests {
     #[test]
     fn snapshot_from_state_preserves_package_file_order() {
         let pkg_id = package_id("pkg", "pkg");
-        let mut state = DownloadState::new(crate::core::SessionMeta::default());
+        let mut state = DownloadState::new(crate::core::SessionMeta::new());
         state.packages.insert(
             pkg_id,
             PackageState {
@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn snapshot_keeps_durable_completion_during_reverification() {
         let pkg_id = package_id("pkg", "pkg");
-        let mut state = DownloadState::new(crate::core::SessionMeta::default());
+        let mut state = DownloadState::new(crate::core::SessionMeta::new());
         state.url_order = vec!["pkg".to_string()];
         state.packages.insert(
             pkg_id,
@@ -337,7 +337,7 @@ mod tests {
 
     #[test]
     fn empty_session_snapshot_remains_in_progress() {
-        let state = DownloadState::new(crate::core::SessionMeta::default());
+        let state = DownloadState::new(crate::core::SessionMeta::new());
 
         let snapshot = snapshot_from_state(&state);
 
@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn snapshot_from_state_projects_package_errors_onto_url_rows() {
         let pkg_id = package_id("pkg", "https://mega.nz/folder/pkg");
-        let mut state = DownloadState::new(crate::core::SessionMeta::default());
+        let mut state = DownloadState::new(crate::core::SessionMeta::new());
         state.url_order = vec!["https://mega.nz/folder/pkg".to_string()];
         state.packages.insert(
             pkg_id,
@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn snapshot_from_state_handles_distinct_equal_file_ids() {
         let pkg_id = package_id("pkg", "pkg");
-        let mut state = DownloadState::new(crate::core::SessionMeta::default());
+        let mut state = DownloadState::new(crate::core::SessionMeta::new());
         let state_file_id = FileId::from(String::from("file.bin"));
         state.packages.insert(
             pkg_id,
@@ -431,7 +431,7 @@ mod tests {
         reset_snapshot_from_state_call_count();
         assert_eq!(snapshot_from_state_call_count(), 0);
 
-        let state = DownloadState::new(crate::core::SessionMeta::default());
+        let state = DownloadState::new(crate::core::SessionMeta::new());
         let _ = snapshot_from_state(&state);
 
         assert_eq!(snapshot_from_state_call_count(), 1);

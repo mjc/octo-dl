@@ -873,7 +873,7 @@ mod tests {
 
     fn sample_state() -> DownloadState {
         let pkg_id = package_id("pkg", "pkg");
-        let mut state = DownloadState::new(crate::core::SessionMeta::default());
+        let mut state = DownloadState::new(crate::core::SessionMeta::new());
         state.packages.insert(
             pkg_id,
             PackageState {
@@ -1446,7 +1446,7 @@ mod tests {
         let pkg_a = package_id("pkg-a", "url-a");
         let pkg_b = package_id("pkg-b", "url-b");
         let pkg_c = package_id("pkg-c", "url-c");
-        let mut state = DownloadState::new(crate::core::SessionMeta::default());
+        let mut state = DownloadState::new(crate::core::SessionMeta::new());
         state.url_order = vec![
             "url-a".to_string(),
             "url-b".to_string(),
@@ -1516,7 +1516,7 @@ mod tests {
         let pkg_a = package_id("pkg-a", "url-a");
         let pkg_b = package_id("pkg-b", "url-b");
         let pkg_c = package_id("pkg-c", "url-c");
-        let mut state = DownloadState::new(crate::core::SessionMeta::default());
+        let mut state = DownloadState::new(crate::core::SessionMeta::new());
         for (pkg_id, label) in [(pkg_a, "url-a"), (pkg_b, "url-b"), (pkg_c, "url-c")] {
             state.packages.insert(
                 pkg_id,
@@ -1597,7 +1597,7 @@ mod tests {
     fn package_move_round_trip_updates_url_order_to_match_package_order() {
         let pkg_a = package_id("pkg-a", "url-a");
         let pkg_b = package_id("pkg-b", "url-b");
-        let mut state = DownloadState::new(crate::core::SessionMeta::default());
+        let mut state = DownloadState::new(crate::core::SessionMeta::new());
         state.url_order = vec!["url-a".to_string(), "url-b".to_string()];
         insert_package(&mut state, pkg_a, "url-a", &[("a.bin", 10)]);
         insert_package(&mut state, pkg_b, "url-b", &[("b.bin", 20)]);
@@ -1654,7 +1654,7 @@ mod tests {
     #[test]
     fn file_move_round_trip_preserves_package_file_order() {
         let pkg_id = package_id("pkg", "url");
-        let mut state = DownloadState::new(crate::core::SessionMeta::default());
+        let mut state = DownloadState::new(crate::core::SessionMeta::new());
         state.url_order = vec!["url".to_string()];
         insert_package(
             &mut state,
@@ -1704,7 +1704,7 @@ mod tests {
         let pkg_a = package_id("pkg-a", "url-a");
         let pkg_b = package_id("pkg-b", "url-b");
         let pkg_c = package_id("pkg-c", "url-c");
-        let mut state = DownloadState::new(crate::core::SessionMeta::default());
+        let mut state = DownloadState::new(crate::core::SessionMeta::new());
         state.url_order = vec![
             "url-a".to_string(),
             "url-b".to_string(),
@@ -1769,7 +1769,7 @@ mod tests {
         let pkg_a = package_id("pkg-a", "url-a");
         let pkg_b = package_id("pkg-b", "url-b");
         let pkg_c = package_id("pkg-c", "url-c");
-        let mut state = DownloadState::new(crate::core::SessionMeta::default());
+        let mut state = DownloadState::new(crate::core::SessionMeta::new());
         state.url_order = vec![
             "url-a".to_string(),
             "url-b".to_string(),

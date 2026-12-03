@@ -87,6 +87,7 @@ impl std::fmt::Display for SessionFlushError {
 impl std::error::Error for SessionFlushError {}
 
 pub enum SessionPersistenceError {
+    WorkerStart(std::io::Error),
     Save {
         id: String,
         error: std::io::Error,
@@ -119,7 +120,8 @@ impl SessionPersistence {
         #[cfg(test)]
         let save_event_rx = Arc::new(Mutex::new(save_event_rx));
 
-        thread::Builder::new()
+        let startup_error_tx = error_tx.clone();
+        let worker = thread::Builder::new()
             .name("octo-session-persistence".to_string())
             .spawn(move || {
                 session_persistence_worker(
@@ -134,8 +136,10 @@ impl SessionPersistence {
                     #[cfg(not(test))]
                     (),
                 );
-            })
-            .expect("session persistence worker should start");
+            });
+        if let Err(error) = worker {
+            let _ = startup_error_tx.send(SessionPersistenceError::WorkerStart(error));
+        }
 
         Self {
             request_tx,
@@ -204,12 +208,6 @@ impl SessionPersistence {
     #[cfg(test)]
     fn save_event_listener(&self) -> SaveEventRx {
         self.save_event_rx.clone()
-    }
-}
-
-impl Default for SessionPersistence {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -411,7 +409,11 @@ fn save_snapshot(
 #[cfg(test)]
 fn wait_for_save_event(events: &SaveEventRx) -> Option<PathBuf> {
     let timeout = SESSION_SAVE_MAX_DELAY + SESSION_SAVE_DEBOUNCE + Duration::from_millis(50);
-    events.lock().unwrap().recv_timeout(timeout).ok()
+    events
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .recv_timeout(timeout)
+        .ok()
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Row, Table, Wrap};
 
-use crate::tui::app::{App, ConfigField, ConfirmAction, SortKey};
+use crate::tui::app::{App, ConfigField, ConfirmAction, LoginField, SortField, SortKey};
 
 use super::truncate_end;
 
@@ -35,8 +35,8 @@ pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
         ("MFA (optional)", app.login.mfa(), false),
     ];
 
-    for (i, (label, value, masked)) in fields.iter().enumerate() {
-        let is_active = app.login.active_field == i;
+    for (index, (label, value, masked)) in fields.iter().enumerate() {
+        let is_active = app.login.active_field == LoginField::ALL[index];
         let style = if is_active {
             Style::default().fg(Color::Yellow)
         } else {
@@ -54,7 +54,7 @@ pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
         } else {
             0
         };
-        let visible_width = usize::from(chunks[i].width.saturating_sub(2)).max(1);
+        let visible_width = usize::from(chunks[index].width.saturating_sub(2)).max(1);
         let horizontal_offset = cursor.saturating_sub(visible_width.saturating_sub(1));
         let input = Paragraph::new(display_value)
             .block(
@@ -65,7 +65,7 @@ pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
             )
             .style(Style::default().fg(Color::White))
             .scroll((0, u16::try_from(horizontal_offset).unwrap_or(u16::MAX)));
-        frame.render_widget(input, chunks[i]);
+        frame.render_widget(input, chunks[index]);
     }
 
     if app.login.logging_in {
@@ -144,9 +144,8 @@ pub(super) fn draw_config_popup(frame: &mut ratatui::Frame, app: &App) {
 
     let rows: Vec<Row> = ConfigField::ALL
         .iter()
-        .enumerate()
-        .map(|(i, field)| {
-            let is_active = app.config.active_field == i;
+        .map(|field| {
+            let is_active = app.config.active_field == *field;
             let style = if is_active {
                 Style::default()
                     .fg(Color::Yellow)
@@ -219,9 +218,8 @@ pub(super) fn draw_sort_popup(frame: &mut ratatui::Frame, app: &App) {
 
     let mut rows: Vec<Row> = SortKey::ALL
         .iter()
-        .enumerate()
-        .map(|(index, key)| {
-            let active = app.sort.active_field == index;
+        .map(|key| {
+            let active = app.sort.active_field == SortField::Key(*key);
             let selected = app.sort.key == *key;
             let style = if active {
                 Style::default()
@@ -238,7 +236,7 @@ pub(super) fn draw_sort_popup(frame: &mut ratatui::Frame, app: &App) {
             .style(style)
         })
         .collect();
-    let direction_active = app.sort.active_field == SortKey::ALL.len();
+    let direction_active = app.sort.active_field == SortField::Direction;
     rows.push(
         Row::new(vec![
             if direction_active { ">" } else { " " }.to_string(),

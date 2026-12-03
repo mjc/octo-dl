@@ -99,12 +99,6 @@ impl PackageId {
     }
 }
 
-impl Default for PackageId {
-    fn default() -> Self {
-        Self::new_v4()
-    }
-}
-
 impl fmt::Display for PackageId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
@@ -277,7 +271,7 @@ mod tests {
 
     #[test]
     fn download_state_files_support_borrowed_str_lookups() {
-        let mut state = DownloadState::new(SessionMeta::default());
+        let mut state = DownloadState::new(SessionMeta::new());
         let package_id = PackageId::new_v4();
         let file_id = FileId::from("file.bin");
         state.files.insert(
@@ -489,8 +483,9 @@ pub struct SessionMeta {
     pub credentials: SavedCredentials,
 }
 
-impl Default for SessionMeta {
-    fn default() -> Self {
+impl SessionMeta {
+    #[must_use]
+    pub fn new() -> Self {
         Self {
             session_id: uuid::Uuid::new_v4().to_string(),
             created: Utc::now(),
@@ -502,6 +497,22 @@ impl Default for SessionMeta {
                 None,
                 &crate::config::CredentialKey::generate(),
             ),
+        }
+    }
+}
+
+impl Default for SessionMeta {
+    fn default() -> Self {
+        Self {
+            session_id: String::new(),
+            created: DateTime::UNIX_EPOCH,
+            status: SessionRunStatus::InProgress,
+            config: DownloadConfig::default(),
+            credentials: SavedCredentials {
+                email: String::new(),
+                password: String::new(),
+                mfa: None,
+            },
         }
     }
 }

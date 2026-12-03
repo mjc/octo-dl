@@ -1,5 +1,6 @@
 //! Configuration types for download operations.
 
+use std::fmt;
 use std::path::Path;
 #[cfg(any(feature = "cli", feature = "tui", test))]
 use std::path::PathBuf;
@@ -223,6 +224,41 @@ impl DownloadConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_redacts_credential_material() {
+        let credentials = ServiceCredentials {
+            email: "private-email".into(),
+            password: "private-password".into(),
+            mfa: "private-mfa".into(),
+            saved_session: Some(crate::core::SavedMegaSession {
+                email: "private-session-email".into(),
+                session: "private-session".into(),
+            }),
+            encrypted: false,
+        };
+        let credential_debug = format!("{credentials:?}");
+        for secret in [
+            "private-email",
+            "private-password",
+            "private-mfa",
+            "private-session-email",
+            "private-session",
+        ] {
+            assert!(!credential_debug.contains(secret));
+        }
+        assert!(credential_debug.contains("[REDACTED]"));
+
+        let config = ServiceConfig {
+            credential_key: Some("private-key".into()),
+            credentials,
+            api: ApiConfig::default(),
+            download: DownloadConfig::new(),
+        };
+        let config_debug = format!("{config:?}");
+        assert!(!config_debug.contains("private-key"));
+        assert!(!config_debug.contains("private-password"));
+    }
     use proptest::{option, prelude::*, string::string_regex};
 
     fn optional_path() -> impl Strategy<Value = Option<String>> {
@@ -387,7 +423,7 @@ const fn default_api_port() -> u16 {
 }
 
 /// Credentials section of the service config file.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ServiceCredentials {
     #[serde(default)]
     pub encrypted: bool,
@@ -397,6 +433,22 @@ pub struct ServiceCredentials {
     pub mfa: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_session: Option<crate::core::SavedMegaSession>,
+}
+
+impl fmt::Debug for ServiceCredentials {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ServiceCredentials")
+            .field("encrypted", &self.encrypted)
+            .field("email", &"[REDACTED]")
+            .field("password", &"[REDACTED]")
+            .field("mfa", &"[REDACTED]")
+            .field(
+                "saved_session",
+                &self.saved_session.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl ServiceCredentials {
@@ -539,7 +591,7 @@ impl Default for ApiConfig {
 }
 
 /// Top-level service configuration loaded from a TOML file.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ServiceConfig {
     pub credentials: ServiceCredentials,
     /// Random per-config key used for service credentials.
@@ -549,6 +601,21 @@ pub struct ServiceConfig {
     pub api: ApiConfig,
     #[serde(default)]
     pub download: DownloadConfig,
+}
+
+impl fmt::Debug for ServiceConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ServiceConfig")
+            .field("credentials", &self.credentials)
+            .field(
+                "credential_key",
+                &self.credential_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("api", &self.api)
+            .field("download", &self.download)
+            .finish()
+    }
 }
 
 impl ServiceConfig {

@@ -817,7 +817,7 @@ mod tests {
             &SortState {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
-                active_field: 0,
+                active_field: crate::tui::app::SortField::Key(SortKey::Queue),
             },
         );
         let descending = visible_rows_for(
@@ -829,7 +829,7 @@ mod tests {
             &SortState {
                 key: SortKey::Name,
                 direction: SortDirection::Desc,
-                active_field: 0,
+                active_field: crate::tui::app::SortField::Key(SortKey::Queue),
             },
         );
 
@@ -885,7 +885,7 @@ mod tests {
             &SortState {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
-                active_field: 0,
+                active_field: crate::tui::app::SortField::Key(SortKey::Queue),
             },
         );
 
@@ -943,7 +943,7 @@ mod tests {
             &SortState {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
-                active_field: 0,
+                active_field: crate::tui::app::SortField::Key(SortKey::Queue),
             },
         );
         assert_eq!(file_ids(&by_name), vec!["f2", "f02", "f10"]);
@@ -957,7 +957,7 @@ mod tests {
             &SortState {
                 key: SortKey::Queue,
                 direction: SortDirection::Desc,
-                active_field: 0,
+                active_field: crate::tui::app::SortField::Key(SortKey::Queue),
             },
         );
         assert_eq!(file_ids(&by_queue_desc), vec!["f02", "f2", "f10"]);
