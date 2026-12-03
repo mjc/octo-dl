@@ -47,6 +47,7 @@ use crate::tui::dashboard::DashboardUiMode;
 pub use self::actions::RetryTarget;
 use self::persistence::SessionPersistence;
 pub use self::progress::FileUiState;
+pub use self::state::{VisibleFileRef, VisibleFileStatusRef};
 pub use self::types::{
     ConfigActivation, ConfigPersistence, ConfigUpdateOutcome, ConfigUpdateRejection,
     SharedStateChannels, TransientRow, VisibleFileContext,
@@ -62,7 +63,6 @@ use super::event::{DownloadEvent, QueuedFile, TokenMessage};
 use super::session::SessionAdapter;
 use super::visible;
 
-pub type VisibleFilePositions = FxHashMap<FileId, usize>;
 pub type FileUiMap = FxHashMap<FileId, FileUiState>;
 pub type FileIdSet = FxHashSet<FileId>;
 pub type ExpandedPackages = FxHashSet<PackageId>;
@@ -83,7 +83,10 @@ struct DashboardCacheKey {
 }
 
 pub(super) enum PendingSessionPersistence {
-    SaveCurrent { queued_at: Instant },
+    SaveCurrent {
+        queued_at: Instant,
+        snapshot: Option<Box<SessionSnapshot>>,
+    },
     Remove(PathBuf),
 }
 
@@ -104,14 +107,12 @@ pub struct App {
     pub url_input_cursor: usize,
     pub url_input_active: bool,
     // File queue (main content)
-    pub(crate) files: Vec<FileEntry>,
     cached_visible_rows: Vec<visible::TuiRow>,
     cached_visible_rows_key: Option<VisibleRowsCacheKey>,
     visible_rows_revision: u64,
     dashboard_revision: u64,
     dashboard_binary_cache_key: Option<DashboardCacheKey>,
     dashboard_binary_cache: Bytes,
-    pub(crate) visible_file_positions: VisibleFilePositions,
     pub(crate) overlay_files: IndexMap<FileId, TransientRow>,
     /// URL submissions removed by the user; late resolver events must not
     /// recreate their transient rows.
@@ -176,7 +177,7 @@ pub struct App {
     pub(crate) verification_operation_ids: FxHashMap<FileId, super::event::VerificationOperationId>,
     pub(crate) verification_targets: FileIdMap<VerificationTarget>,
     // Session
-    pub session: Option<SessionSnapshot>,
+    session_active: bool,
     pub(crate) session_persistence: SessionPersistence,
     pub(crate) core_state: DownloadState,
     // API port for display
@@ -306,12 +307,6 @@ impl App {
     pub(crate) fn ensure_visible_rows_cache(&mut self) {
         if self.cached_visible_rows_key != Some(self.visible_rows_cache_key()) {
             let visible_rows = visible::visible_rows(self);
-            self.visible_file_positions = self
-                .files
-                .iter()
-                .enumerate()
-                .map(|(index, file)| (file.id.clone(), index))
-                .collect();
             self.cached_visible_rows_key = Some(self.visible_rows_cache_key());
             self.cached_visible_rows = visible_rows;
         }
@@ -485,8 +480,6 @@ impl App {
         selected_row_identity: Option<visible::TuiRow>,
     ) {
         let visible_rows = visible::sync_visible_files(
-            &mut self.files,
-            &mut self.visible_file_positions,
             &mut self.overlay_files,
             &mut self.file_ui,
             &mut self.file_list_state,
@@ -501,6 +494,24 @@ impl App {
         }
         self.cached_visible_rows_key = Some(self.visible_rows_cache_key());
         self.cached_visible_rows = visible_rows;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_file(&mut self, file: FileEntry) {
+        let source_url = file.id.to_string();
+        let file_id = file.id.clone();
+        self.overlay_files
+            .insert(file_id, TransientRow::PendingUrl { file, source_url });
+        self.invalidate_visible_rows_cache();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_test_files(&mut self, files: Vec<FileEntry>) {
+        self.overlay_files.clear();
+        for file in files {
+            self.insert_test_file(file);
+        }
+        self.invalidate_visible_rows_cache();
     }
 
     #[cfg(test)]

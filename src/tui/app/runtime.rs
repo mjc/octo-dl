@@ -158,10 +158,9 @@ impl App {
     fn active_shutdown_file_ids(&self) -> Vec<FileId> {
         let mut pending = FileIdSet::default();
         pending.extend(
-            self.files
-                .iter()
-                .filter(|file| file.status.is_downloading())
-                .map(|file| file.id.clone()),
+            self.iter_visible_files()
+                .filter(super::state::VisibleFileRef::is_downloading)
+                .map(|file| file.id().clone()),
         );
         pending.extend(self.shutdown_blocking_verifications.iter().cloned());
         pending.extend(self.cancellation_tokens.keys().cloned());
@@ -351,14 +350,13 @@ impl App {
                 return;
             }
         };
-        if self.session.is_some() {
+        if self.has_active_session() {
             let _ = self.mutate_session_and_save(|session| {
                 session.credentials = credentials;
             });
             return;
         }
         if self.core_state.url_order.is_empty()
-            && self.files.is_empty()
             && self.overlay_files.is_empty()
             && self.core_state.files.is_empty()
         {
@@ -721,7 +719,7 @@ impl App {
     }
 
     pub(crate) fn has_active_dashboard_transfer(&self) -> bool {
-        self.files.iter().any(|file| file.status.is_downloading())
+        self.iter_visible_files().any(|file| file.is_downloading())
             || !self.verification_targets.is_empty()
     }
 
@@ -1115,7 +1113,7 @@ mod tests {
             url: "https://mega.nz/folder/root".to_string(),
             error: None,
         });
-        app.session = Some(session);
+        app.install_session(&session);
         assert!(app.login.set_credentials(
             "fresh@example.com".to_string(),
             "fresh-pass".to_string(),
@@ -1125,8 +1123,7 @@ mod tests {
         app.ensure_download_session(&DownloadConfig::default());
 
         let (email, password, mfa) = app
-            .session
-            .as_ref()
+            .session_snapshot()
             .expect("session should remain installed")
             .credentials
             .decrypt_with_key(&app.persisted_credential_key().unwrap())
@@ -1552,7 +1549,7 @@ mod tests {
 
         app.ensure_download_session(&DownloadConfig::default());
 
-        assert!(app.session.is_none());
+        assert!(!app.has_active_session());
         assert!(SessionSnapshot::latest().is_none());
     }
 
@@ -1799,7 +1796,7 @@ mod tests {
         let (_action_tx, mut action_rx) = mpsc::channel(64);
         let mut sys = System::new();
 
-        app.files.push(FileEntry {
+        app.insert_test_file(FileEntry {
             id: "file.bin".into(),
             name: "file.bin".to_string(),
             size: 100,
@@ -1825,7 +1822,7 @@ mod tests {
         let (_action_tx, mut action_rx) = mpsc::channel(64);
         let mut sys = System::new();
 
-        app.files.push(FileEntry {
+        app.insert_test_file(FileEntry {
             id: "file.bin".into(),
             name: "file.bin".to_string(),
             size: 100,

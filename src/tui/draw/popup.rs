@@ -231,10 +231,8 @@ pub(super) fn draw_confirm_popup(frame: &mut ratatui::Frame, app: &App) {
         Some(ConfirmAction::DeleteFile(id)) => (
             "Delete",
             "file",
-            app.files
-                .iter()
-                .find(|file| file.id == *id)
-                .map_or_else(|| id.to_string(), |file| file.name.clone()),
+            app.visible_file_ref(id)
+                .map_or_else(|| id.to_string(), |file| file.name().to_string()),
         ),
         Some(ConfirmAction::DeletePackage(id)) => (
             "Delete",
@@ -247,10 +245,8 @@ pub(super) fn draw_confirm_popup(frame: &mut ratatui::Frame, app: &App) {
         Some(ConfirmAction::ResetFile(id)) => (
             "Reset",
             "file",
-            app.files
-                .iter()
-                .find(|file| file.id == *id)
-                .map_or_else(|| id.to_string(), |file| file.name.clone()),
+            app.visible_file_ref(id)
+                .map_or_else(|| id.to_string(), |file| file.name().to_string()),
         ),
         Some(ConfirmAction::ResetPackage(id)) => (
             "Reset",

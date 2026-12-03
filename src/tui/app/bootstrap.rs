@@ -32,7 +32,7 @@ use crate::tui::dashboard::DashboardUiMode;
 
 use super::{
     App, DownloadEvent, ExpandedPackages, FileIdMap, FileIdSet, FileUiMap, NoCredentialsFallback,
-    Popup, SharedAppState, SharedStateChannels, UiAction, VisibleFilePositions,
+    Popup, SharedAppState, SharedStateChannels, UiAction,
 };
 use crate::tui::event::DownloadEventSender;
 use crate::tui::event::DownloadRequest;
@@ -136,14 +136,12 @@ impl App {
             url_input: String::new(),
             url_input_cursor: 0,
             url_input_active: false,
-            files: Vec::new(),
             cached_visible_rows: Vec::new(),
             cached_visible_rows_key: None,
             visible_rows_revision: 0,
             dashboard_revision: 0,
             dashboard_binary_cache_key: None,
             dashboard_binary_cache: bytes::Bytes::new(),
-            visible_file_positions: VisibleFilePositions::default(),
             overlay_files: IndexMap::new(),
             deleted_url_tombstones: FxHashSet::default(),
             file_ui: FileUiMap::default(),
@@ -187,7 +185,7 @@ impl App {
             verification_inflight_files: FileIdSet::default(),
             verification_operation_ids: FileIdMap::default(),
             verification_targets: FileIdMap::default(),
-            session: None,
+            session_active: false,
             session_persistence: super::SessionPersistence::new(),
             core_state: DownloadState::new(SessionMeta {
                 config: DownloadConfig::default(),
@@ -784,7 +782,7 @@ mod credential_tests {
         assert_eq!(app.login.email(), "original@example.com");
         assert_eq!(app.login.password(), "original-password");
         assert!(app.login.mfa().is_empty());
-        let saved = &app.session.as_ref().unwrap().credentials;
+        let saved = &app.core_state.session_meta.credentials;
         assert_eq!(app.session_credential_key(saved).unwrap(), key);
         assert!(saved.decrypt_with_key(&key).is_some());
         // Lookup also works with no current config to read or create.

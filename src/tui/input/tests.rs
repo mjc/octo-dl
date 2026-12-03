@@ -33,7 +33,10 @@ fn assert_verification_state(
         app.verification_inflight_files.contains(file_id),
         verification_inflight
     );
-    assert_eq!(app.files[0].downloaded, downloaded);
+    assert_eq!(
+        app.visible_file(&file_id.into()).unwrap().downloaded,
+        downloaded
+    );
 }
 
 fn key(code: KeyCode) -> KeyEvent {
@@ -75,7 +78,7 @@ fn mouse(kind: MouseEventKind, column: u16, row: u16) -> Event {
 fn app_with_files(count: usize) -> App {
     let mut app = test_app();
     for i in 0..count {
-        app.files.push(FileEntry {
+        app.insert_test_file(FileEntry {
             id: format!("file-{i}").into(),
             name: format!("file-{i}"),
             size: 1,
@@ -320,7 +323,7 @@ fn handle_main_input_config_popup() {
 fn handle_main_input_navigation_keys_move_selection() {
     let mut app = test_app();
     for i in 0..12 {
-        app.files.push(FileEntry {
+        app.insert_test_file(FileEntry {
             id: format!("file-{i}").into(),
             name: format!("file-{i}"),
             size: 1,
@@ -398,7 +401,7 @@ fn mouse_input_is_ignored_outside_list_and_while_popup_is_open() {
 fn handle_main_input_delete_cancels_downloading() {
     let mut app = test_app();
     let token = tokio_util::sync::CancellationToken::new();
-    app.files.push(FileEntry {
+    app.insert_test_file(FileEntry {
         id: "test.zip".to_string().into(),
         name: "test.zip".to_string(),
         size: 1000,
@@ -417,13 +420,13 @@ fn handle_main_input_delete_cancels_downloading() {
     assert!(!token.is_cancelled());
     confirm(&mut app);
     assert!(token.is_cancelled());
-    assert!(app.files.is_empty());
+    assert!(!app.has_visible_files());
 }
 
 #[test]
 fn handle_confirm_cancel_leaves_destructive_action_unapplied() {
     let mut app = test_app();
-    app.files.push(FileEntry {
+    app.insert_test_file(FileEntry {
         id: "keep.bin".to_string().into(),
         name: "keep.bin".to_string(),
         size: 10,
@@ -442,8 +445,8 @@ fn handle_confirm_cancel_leaves_destructive_action_unapplied() {
 
     assert_eq!(app.popup, Popup::None);
     assert_eq!(app.pending_confirmation, None);
-    assert_eq!(app.files.len(), 1);
-    assert_eq!(app.files[0].id, "keep.bin");
+    assert_eq!(app.visible_file_count(), 1);
+    assert!(app.visible_file_ref(&"keep.bin".into()).is_some());
 }
 
 #[test]
@@ -478,7 +481,7 @@ fn handle_main_input_delete_core_backed_entry() {
     );
     confirm(&mut app);
 
-    assert!(app.files.is_empty());
+    assert!(!app.has_visible_files());
 }
 
 #[test]
@@ -648,21 +651,12 @@ fn handle_main_input_delete_removes_session_entry_and_keeps_selection() {
     app.recompute_totals();
     app.file_list_state.select(Some(1));
 
-    let mut session = session_snapshot(vec![(
-        "https://mega.nz/folder/root",
-        UrlFixtureStatus::Fetched,
-    )]);
-    push_file(&mut session, 0, "first.bin", 10, FileFixtureStatus::Pending);
-    push_file(
-        &mut session,
-        0,
-        "second.bin",
-        20,
-        FileFixtureStatus::Pending,
-    );
-    let session_path = session.state_path();
-    session.save().unwrap();
-    app.session = Some(session);
+    app.flush_session_persistence();
+    let session_path = app
+        .session_snapshot()
+        .expect("session should be active")
+        .state_path();
+    assert!(session_path.exists());
 
     handle_input(&mut app, key(KeyCode::Delete));
     assert_eq!(
@@ -672,13 +666,13 @@ fn handle_main_input_delete_removes_session_entry_and_keeps_selection() {
     confirm(&mut app);
     app.flush_session_persistence();
 
-    assert_eq!(app.files.len(), 1);
-    assert_eq!(app.files[0].id, "second.bin");
+    assert_eq!(app.visible_file_count(), 1);
+    assert!(app.visible_file_ref(&"second.bin".into()).is_some());
     assert_eq!(app.file_list_state.selected(), Some(0));
     assert_eq!(app.total_size, 20);
     assert!(session_path.exists());
 
-    let session = app.session.as_ref().expect("session should remain");
+    let session = app.session_snapshot().expect("session should remain");
     let statuses: Vec<_> = session
         .iter_files()
         .map(|file| (file.path.as_str(), &file.lifecycle))
@@ -723,11 +717,11 @@ fn handle_main_input_delete_transient_row_forgets_it_without_session_state() {
     );
     confirm(&mut app);
 
-    assert_eq!(app.files.len(), 1);
-    assert_eq!(app.files[0].id, "second.bin");
+    assert_eq!(app.visible_file_count(), 1);
+    assert!(app.visible_file_ref(&"second.bin".into()).is_some());
     assert_eq!(app.file_list_state.selected(), Some(0));
     assert_eq!(app.total_size, 0);
-    assert!(app.session.is_none());
+    assert!(!app.has_active_session());
 }
 
 #[test]
@@ -735,15 +729,6 @@ fn handle_main_input_delete_last_file_removes_empty_session_file() {
     let dir = tempdir().unwrap();
     let _guard = StateDirectoryGuard::set(dir.path());
     let mut app = test_app();
-    app.files = vec![FileEntry {
-        id: "only.bin".to_string().into(),
-        name: "only.bin".to_string(),
-        size: 10,
-        downloaded: 0,
-        status: FileStatus::Queued,
-    }];
-    app.recompute_totals();
-    app.file_list_state.select(Some(0));
 
     let mut session = session_snapshot(vec![(
         "https://mega.nz/folder/root",
@@ -753,17 +738,17 @@ fn handle_main_input_delete_last_file_removes_empty_session_file() {
     let session_path = session.state_path();
     session.save().unwrap();
     assert!(session_path.exists());
-    app.session = Some(session);
+    app.install_session(&session);
+    app.file_list_state.select(Some(0));
 
     handle_input(&mut app, key(KeyCode::Delete));
     confirm(&mut app);
     app.flush_session_persistence();
 
-    assert!(app.files.is_empty());
+    assert!(!app.has_visible_files());
     assert!(!session_path.exists());
     let session = app
-        .session
-        .as_ref()
+        .session_snapshot()
         .expect("empty session should remain live");
     assert!(session.urls.is_empty());
     assert!(session.packages.is_empty());
@@ -801,15 +786,15 @@ fn handle_main_input_delete_uses_visible_sorted_row() {
     );
     confirm(&mut app);
 
-    assert_eq!(app.files.len(), 1);
-    assert_eq!(app.files[0].id, "complete.bin");
+    assert_eq!(app.visible_file_count(), 1);
+    assert!(app.visible_file_ref(&"complete.bin".into()).is_some());
     assert_eq!(app.file_list_state.selected(), Some(0));
 }
 
 #[test]
 fn handle_main_input_delete_removes_failed_file() {
     let mut app = test_app();
-    app.files.push(FileEntry {
+    app.insert_test_file(FileEntry {
         id: "failed.bin".to_string().into(),
         name: "failed.bin".to_string(),
         size: 10,
@@ -825,7 +810,7 @@ fn handle_main_input_delete_removes_failed_file() {
     );
     confirm(&mut app);
 
-    assert!(app.files.is_empty());
+    assert!(!app.has_visible_files());
 }
 
 #[test]
@@ -857,7 +842,7 @@ fn handle_main_input_delete_does_not_surface_failed_package_without_files() {
 #[test]
 fn handle_main_input_shift_d_deletes_without_confirmation() {
     let mut app = test_app();
-    app.files.push(FileEntry {
+    app.insert_test_file(FileEntry {
         id: "remove.bin".to_string().into(),
         name: "remove.bin".to_string(),
         size: 10,
@@ -870,7 +855,7 @@ fn handle_main_input_shift_d_deletes_without_confirmation() {
 
     assert_eq!(app.popup, Popup::None);
     assert_eq!(app.pending_confirmation, None);
-    assert!(app.files.is_empty());
+    assert!(!app.has_visible_files());
 }
 
 #[test]
@@ -901,7 +886,7 @@ fn handle_main_input_shift_d_removes_completed_file_artifact() {
 
     assert_eq!(app.popup, Popup::None);
     assert_eq!(app.pending_confirmation, None);
-    assert!(app.files.is_empty());
+    assert!(!app.has_visible_files());
     assert!(!final_path.exists());
     assert!(!part_path.exists());
     assert!(!sidecar_path.exists());
@@ -984,8 +969,9 @@ fn handle_main_input_shift_r_resets_selected_file_from_scratch() {
     confirm(&mut app);
 
     assert!(token.is_cancelled());
-    assert_eq!(app.files[0].status, FileStatus::Queued);
-    assert_eq!(app.files[0].downloaded, 0);
+    let active = app.visible_file(&"active.bin".into()).unwrap();
+    assert_eq!(active.status, FileStatus::Queued);
+    assert_eq!(active.downloaded, 0);
     assert_eq!(app.file_speed(&"active.bin".into()), 0);
     assert_eq!(
         url_rx.try_recv().unwrap(),
@@ -1097,8 +1083,9 @@ fn handle_main_input_alt_r_clears_stale_verify_state_for_never_started_file() {
 
     assert!(!app.verifying_files.contains(&file_id));
     assert!(!app.verification_inflight_files.contains(&file_id));
-    assert_eq!(app.files[0].status, FileStatus::Queued);
-    assert_eq!(app.files[0].downloaded, 0);
+    let selected = app.visible_file(&file_id).unwrap();
+    assert_eq!(selected.status, FileStatus::Queued);
+    assert_eq!(selected.downloaded, 0);
     assert_eq!(app.status, "Reverify unavailable for selected file");
     assert!(url_rx.try_recv().is_err());
 }
@@ -1146,9 +1133,10 @@ fn handle_main_input_alt_r_pauses_active_file_for_reverify_without_retrying() {
         Some(&crate::tui::event::DownloadAttemptId::new(1)),
         "Alt-R should advance the attempt generation before stale cancel/progress events arrive"
     );
-    assert_eq!(app.files[0].status, FileStatus::Queued);
+    let active = app.visible_file(&"active.bin".into()).unwrap();
+    assert_eq!(active.status, FileStatus::Queued);
     assert_eq!(
-        app.files[0].downloaded, 0,
+        active.downloaded, 0,
         "verification should show its own progress from zero"
     );
     assert!(matches!(
@@ -1180,7 +1168,8 @@ fn handle_main_input_alt_r_pauses_active_file_for_reverify_without_retrying() {
     assert!(!app.verifying_files.contains("active.bin"));
     assert!(!app.verification_inflight_files.contains("active.bin"));
     assert_eq!(
-        app.files[0].downloaded, 70,
+        app.visible_file(&"active.bin".into()).unwrap().downloaded,
+        70,
         "Alt-R resume start should preserve the newly verified percent"
     );
 }
@@ -1214,7 +1203,8 @@ fn handle_main_input_alt_r_verifies_completed_file_instead_of_resume_sidecar() {
     assert!(app.verifying_files.contains("complete.bin"));
     assert!(app.verification_inflight_files.contains("complete.bin"));
     assert_eq!(
-        app.files[0].downloaded, 0,
+        app.visible_file(&"complete.bin".into()).unwrap().downloaded,
+        0,
         "completed-file verification should show verification progress from zero"
     );
     assert!(matches!(
@@ -1228,7 +1218,10 @@ fn handle_main_input_alt_r_verifies_completed_file_instead_of_resume_sidecar() {
         id: "complete.bin".to_string().into(),
         bytes_delta: 55,
     });
-    assert_eq!(app.files[0].downloaded, 55);
+    assert_eq!(
+        app.visible_file(&"complete.bin".into()).unwrap().downloaded,
+        55
+    );
 
     app.handle_download_event(crate::tui::event::DownloadEvent::CompletedFileVerified {
         id: "complete.bin".to_string().into(),
@@ -1236,7 +1229,10 @@ fn handle_main_input_alt_r_verifies_completed_file_instead_of_resume_sidecar() {
     });
     assert!(!app.verifying_files.contains("complete.bin"));
     assert!(!app.verification_inflight_files.contains("complete.bin"));
-    assert_eq!(app.files[0].status, FileStatus::Complete);
+    assert_eq!(
+        app.visible_file(&"complete.bin".into()).unwrap().status,
+        FileStatus::Complete
+    );
 }
 
 #[test]
@@ -1350,7 +1346,7 @@ fn handle_main_input_delete_removes_completed_file_artifact() {
     );
     confirm(&mut app);
 
-    assert!(app.files.is_empty());
+    assert!(!app.has_visible_files());
     assert!(!final_path.exists());
     assert!(!part_path.exists());
     assert!(!sidecar_path.exists());
@@ -1447,8 +1443,9 @@ fn retry_recomputes_totals_for_errored_file() {
 
     handle_input(&mut app, key(KeyCode::Char('r')));
 
-    assert_eq!(app.files[0].status, FileStatus::Queued);
-    assert_eq!(app.files[0].downloaded, 0);
+    let retried = app.visible_file(&"error.bin".into()).unwrap();
+    assert_eq!(retried.status, FileStatus::Queued);
+    assert_eq!(retried.downloaded, 0);
     assert_eq!(app.files_total, 0);
     assert_eq!(app.total_downloaded, 0);
     assert_eq!(

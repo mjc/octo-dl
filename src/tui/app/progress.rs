@@ -90,17 +90,8 @@ impl App {
 
     pub(crate) fn reset_file_ui_rate(&mut self, file_id: &crate::core::FileId) {
         let downloaded = self
-            .core_state
-            .files
-            .get(file_id)
-            .map(Self::core_file_network_downloaded)
-            .or_else(|| {
-                self.overlay_files
-                    .get(file_id)
-                    .map(|file| file.file().downloaded)
-            })
-            .or_else(|| self.visible_file(file_id).map(|file| file.downloaded))
-            .unwrap_or(0);
+            .visible_file_ref(file_id)
+            .map_or(0, |file| file.network_downloaded());
         self.ensure_file_ui(file_id, downloaded, true);
     }
 
@@ -123,11 +114,19 @@ impl App {
         self.last_tick = now;
 
         for file in self
+            .core_state
             .files
-            .iter()
-            .filter(|file| file.status.is_downloading())
+            .values()
+            .map(super::state::VisibleFileRef::Core)
+            .chain(
+                self.overlay_files
+                    .iter()
+                    .filter(|(id, _)| !self.core_state.files.contains_key(*id))
+                    .map(|(_, row)| super::state::VisibleFileRef::Overlay(row.file())),
+            )
+            .filter(super::state::VisibleFileRef::is_downloading)
         {
-            let state = self.file_ui.entry(file.id.clone()).or_default();
+            let state = self.file_ui.entry(file.id().clone()).or_default();
             state.speed = state.rate.bytes_per_sec(now);
         }
 

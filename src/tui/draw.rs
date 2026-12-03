@@ -32,7 +32,7 @@ use self::dashboard::{
     draw_dashboard_file_list, focused_url_input_view, package_status_style, status_line_policy,
     text_width, truncate_end,
 };
-use super::app::{App, FileEntry, FileStatus, Popup};
+use super::app::{App, Popup};
 use super::dashboard::{
     DashboardChrome, DashboardUiMode, DownloadDashboardState, clamp_selection, dashboard_layout,
 };
@@ -372,19 +372,15 @@ fn render_file_row_app(
     if content_width < 5 {
         return;
     }
-    let Some(file) = app
-        .visible_file_positions
-        .get(file_id)
-        .and_then(|index| app.files.get(*index))
-    else {
+    let Some(file) = app.visible_file_ref(file_id) else {
         return;
     };
     let status = file_status_for_draw(app, file);
     let (icon, color) = match &status {
-        FileStatus::Downloading => ("\u{25cf}", Color::Yellow),
-        FileStatus::Queued => ("\u{25cb}", Color::DarkGray),
-        FileStatus::Complete => ("\u{2713}", Color::Green),
-        FileStatus::Error(_) => ("\u{2717}", Color::Red),
+        super::app::VisibleFileStatusRef::Downloading => ("\u{25cf}", Color::Yellow),
+        super::app::VisibleFileStatusRef::Queued => ("\u{25cb}", Color::DarkGray),
+        super::app::VisibleFileStatusRef::Complete => ("\u{2713}", Color::Green),
+        super::app::VisibleFileStatusRef::Error(_) => ("\u{2717}", Color::Red),
     };
     let detail_color = if app.is_verification_active(file_id) {
         Color::Blue
@@ -406,10 +402,10 @@ fn render_file_row_app(
         .min(content_width.saturating_sub(prefix_width));
     let owned_display_name;
     let display_name = if let Some(prefix_label) = prefix_label {
-        owned_display_name = prefixed_file_label(&prefix_label, &file.name);
+        owned_display_name = prefixed_file_label(&prefix_label, file.name());
         owned_display_name.as_str()
     } else {
-        file.name.as_str()
+        file.name()
     };
     let slots = RowSlots::new(
         content_width,
@@ -616,11 +612,14 @@ fn render_clipped_text(
     *remaining = 0;
 }
 
-fn file_status_for_draw(app: &App, file: &FileEntry) -> FileStatus {
-    if app.is_verification_active(&file.id) {
-        FileStatus::Downloading
+fn file_status_for_draw<'a>(
+    app: &App,
+    file: super::app::VisibleFileRef<'a>,
+) -> super::app::VisibleFileStatusRef<'a> {
+    if app.is_verification_active(file.id()) {
+        super::app::VisibleFileStatusRef::Downloading
     } else {
-        file.status.clone()
+        file.status_ref()
     }
 }
 
@@ -644,20 +643,26 @@ enum ActiveDetailSuffix {
 }
 
 impl<'a> FileDetail<'a> {
-    fn new(app: &App, file: &'a FileEntry, status: &'a FileStatus) -> Self {
-        let verifying = app.is_verification_active(&file.id);
+    fn new(
+        app: &App,
+        file: super::app::VisibleFileRef<'a>,
+        status: &super::app::VisibleFileStatusRef<'a>,
+    ) -> Self {
+        let verifying = app.is_verification_active(file.id());
+        let size = file.size();
+        let downloaded = file.downloaded();
         if verifying || status.is_downloading() {
             #[allow(
                 clippy::cast_precision_loss,
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss
             )]
-            let pct = if file.size > 0 {
-                ((file.downloaded as f64 / file.size as f64 * 100.0) as u64).min(100)
+            let pct = if size > 0 {
+                ((downloaded as f64 / size as f64 * 100.0) as u64).min(100)
             } else {
                 0
             };
-            let file_speed = app.file_speed(&file.id);
+            let file_speed = app.file_speed(file.id());
             let suffix = if verifying {
                 ActiveDetailSuffix::Verify
             } else if file_speed > 0 {
@@ -668,17 +673,19 @@ impl<'a> FileDetail<'a> {
                 ActiveDetailSuffix::Active
             };
             return Self::Active {
-                downloaded: file.downloaded,
-                size: file.size,
+                downloaded,
+                size,
                 pct,
                 suffix,
             };
         }
-        match status {
-            FileStatus::Queued => Self::Borrowed("queued"),
-            FileStatus::Complete => Self::Complete { size: file.size },
-            FileStatus::Error(message) => Self::Borrowed(message),
-            FileStatus::Downloading => unreachable!("downloading handled above"),
+        match *status {
+            super::app::VisibleFileStatusRef::Queued => Self::Borrowed("queued"),
+            super::app::VisibleFileStatusRef::Complete => Self::Complete { size },
+            super::app::VisibleFileStatusRef::Error(message) => Self::Borrowed(message),
+            super::app::VisibleFileStatusRef::Downloading => {
+                unreachable!("downloading handled above")
+            }
         }
     }
 
@@ -1128,16 +1135,14 @@ fn aggregate_transfer_label_app(app: &App) -> String {
 fn aggregate_activity_label_app(app: &App) -> String {
     if app.current_speed > 0
         || app
-            .files
-            .iter()
-            .any(|file| file.status.is_downloading() || app.is_verification_active(&file.id))
+            .iter_visible_files()
+            .any(|file| file.is_downloading() || app.is_verification_active(file.id()))
     {
         return "active".to_string();
     }
     let queued = app
-        .files
-        .iter()
-        .filter(|file| file.status == FileStatus::Queued)
+        .iter_visible_files()
+        .filter(super::app::VisibleFileRef::is_queued)
         .count();
     if queued > 0 {
         let mut label = String::with_capacity(16);
@@ -1148,29 +1153,28 @@ fn aggregate_activity_label_app(app: &App) -> String {
 }
 
 fn dashboard_status_line_app(app: &App, width: u16, selected: Option<usize>) -> Vec<Span<'static>> {
-    let error_count = app
-        .files
-        .iter()
-        .filter(|file| file.status.is_error())
-        .count();
-    let downloading = app
-        .files
-        .iter()
-        .filter(|file| file.status.is_downloading())
-        .count();
-    let queued = app
-        .files
-        .iter()
-        .filter(|file| file.status == FileStatus::Queued)
-        .count();
+    let mut error_count = 0_usize;
+    let mut downloading = 0_usize;
+    let mut queued = 0_usize;
+    let mut total_visible = 0_usize;
+    for file in app.iter_visible_files() {
+        total_visible += 1;
+        if file.is_error() {
+            error_count += 1;
+        } else if file.is_downloading() {
+            downloading += 1;
+        } else if file.is_queued() {
+            queued += 1;
+        }
+    }
     let selected_error = selected.and_then(|index| selected_error_message_app(app, index));
     status_line_policy(
         width,
         app.authenticated,
         app.login.logging_in,
         &app.status,
-        app.files.is_empty(),
-        app.files.len(),
+        total_visible == 0,
+        total_visible,
         app.files_total,
         app.files_completed,
         error_count,
@@ -1183,13 +1187,8 @@ fn dashboard_status_line_app(app: &App, width: u16, selected: Option<usize>) -> 
 fn selected_error_message_app(app: &App, index: usize) -> Option<String> {
     match app.cached_visible_rows().get(index)? {
         TuiRow::File { file_id, .. } => app
-            .visible_file_positions
-            .get(file_id)
-            .and_then(|position| app.files.get(*position))
-            .and_then(|file| match &file.status {
-                FileStatus::Error(message) => Some(message.clone()),
-                _ => None,
-            }),
+            .visible_file_ref(file_id)
+            .and_then(|file| file.error_message().map(str::to_owned)),
         TuiRow::Package(package_id) => app
             .core_state
             .packages
@@ -1485,21 +1484,21 @@ mod tests {
     fn compact_local_status_fits_width_and_keeps_failure_visible() {
         let mut app = test_app();
         for index in 0..10 {
-            app.files.push(FileEntry {
+            app.insert_test_file(FileEntry {
                 id: crate::core::FileId::from(format!("downloading-{index}")),
                 name: format!("downloading-{index}"),
                 size: 1,
                 downloaded: 0,
                 status: FileStatus::Downloading,
             });
-            app.files.push(FileEntry {
+            app.insert_test_file(FileEntry {
                 id: crate::core::FileId::from(format!("queued-{index}")),
                 name: format!("queued-{index}"),
                 size: 1,
                 downloaded: 0,
                 status: FileStatus::Queued,
             });
-            app.files.push(FileEntry {
+            app.insert_test_file(FileEntry {
                 id: crate::core::FileId::from(format!("failed-{index}")),
                 name: format!("failed-{index}"),
                 size: 1,
@@ -1531,14 +1530,13 @@ mod tests {
     fn narrow_local_rows_preserve_the_right_border() {
         let mut app = test_app();
         let file_id = crate::core::FileId::from("file");
-        app.files.push(FileEntry {
+        app.insert_test_file(FileEntry {
             id: file_id.clone(),
             name: "file".to_string(),
             size: 1,
             downloaded: 0,
             status: FileStatus::Queued,
         });
-        app.visible_file_positions.insert(file_id.clone(), 0);
         for content_width in 5..=8 {
             let backend = TestBackend::new((content_width + 2) as u16, 3);
             let mut terminal = Terminal::new(backend).expect("terminal should initialize");
@@ -1814,7 +1812,7 @@ mod tests {
     #[test]
     fn draw_main_shows_command_mode_navigation() {
         let mut app = test_app();
-        app.files.push(FileEntry {
+        app.insert_test_file(FileEntry {
             id: "queued.bin".to_string().into(),
             name: "queued.bin".to_string(),
             size: 10,
@@ -1871,7 +1869,7 @@ mod tests {
     fn draw_main_narrow_width_keeps_quit_visible() {
         let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
         let mut app = App::new(9723, tx, true);
-        app.files.push(FileEntry {
+        app.insert_test_file(FileEntry {
             id: "queued.bin".to_string().into(),
             name: "queued.bin".to_string(),
             size: 10,
@@ -1908,7 +1906,7 @@ mod tests {
         let mut app = App::new(9723, tx, true);
         app.authenticated = true;
         app.status = "Processing 3 URL(s)...".to_string();
-        app.files = vec![
+        app.replace_test_files(vec![
             FileEntry {
                 id: "active.bin".to_string().into(),
                 name: "active.bin".to_string(),
@@ -1930,7 +1928,7 @@ mod tests {
                 downloaded: 0,
                 status: FileStatus::Error("boom".to_string()),
             },
-        ];
+        ]);
 
         let rendered = render_text_with_size(&mut app, 28, 16);
 
@@ -1945,7 +1943,7 @@ mod tests {
         let mut app = App::new(9723, tx, true);
         app.authenticated = true;
         app.status = "Processing 2 URL(s)...".to_string();
-        app.files = vec![
+        app.replace_test_files(vec![
             FileEntry {
                 id: "active.bin".to_string().into(),
                 name: "active.bin".to_string(),
@@ -1960,7 +1958,7 @@ mod tests {
                 downloaded: 0,
                 status: FileStatus::Error("boom".to_string()),
             },
-        ];
+        ]);
 
         let rendered = render_text_with_size(&mut app, 14, 16);
 
@@ -2015,7 +2013,7 @@ mod tests {
     #[test]
     fn draw_confirm_popup_shows_destructive_action_prompt() {
         let mut app = test_app();
-        app.files.push(FileEntry {
+        app.insert_test_file(FileEntry {
             id: "danger.bin".to_string().into(),
             name: "danger.bin".to_string(),
             size: 10,
@@ -2183,7 +2181,7 @@ mod tests {
     fn draw_main_colors_active_file_progress_yellow() {
         let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
         let mut app = App::new(9723, tx, true);
-        app.files.push(FileEntry {
+        app.insert_test_file(FileEntry {
             id: "active.bin".to_string().into(),
             name: "active.bin".to_string(),
             size: 100,
@@ -2218,7 +2216,7 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
         let mut app = App::new(9723, tx, true);
         let file_id: crate::core::FileId = "verify.bin".to_string().into();
-        app.files.push(FileEntry {
+        app.insert_test_file(FileEntry {
             id: file_id.clone(),
             name: "verify.bin".to_string(),
             size: 100,
@@ -2257,7 +2255,7 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
         let mut app = App::new(9723, tx, true);
         let file_id: crate::core::FileId = "queued.bin".to_string().into();
-        app.files.push(FileEntry {
+        app.insert_test_file(FileEntry {
             id: file_id.clone(),
             name: "queued.bin".to_string(),
             size: 100,
@@ -2400,14 +2398,14 @@ mod tests {
         let mut app = test_app();
         app.status = "Processing 13 URL(s)...".to_string();
         app.files_total = 2;
-        app.files.push(FileEntry {
+        app.insert_test_file(FileEntry {
             id: "active.bin".to_string().into(),
             name: "active.bin".to_string(),
             size: 100,
             downloaded: 20,
             status: FileStatus::Downloading,
         });
-        app.files.push(FileEntry {
+        app.insert_test_file(FileEntry {
             id: "queued.bin".to_string().into(),
             name: "queued.bin".to_string(),
             size: 100,
@@ -2428,7 +2426,7 @@ mod tests {
         app.total_size = 100;
         app.total_downloaded = 20;
         app.current_speed = 0;
-        app.files.push(FileEntry {
+        app.insert_test_file(FileEntry {
             id: "active.bin".to_string().into(),
             name: "active.bin".to_string(),
             size: 100,
@@ -2450,7 +2448,7 @@ mod tests {
         app.total_size = 100;
         app.total_downloaded = 20;
         app.current_speed = 20;
-        app.files.push(FileEntry {
+        app.insert_test_file(FileEntry {
             id: "active.bin".to_string().into(),
             name: "active.bin".to_string(),
             size: 100,

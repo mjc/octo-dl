@@ -2,8 +2,8 @@ use super::*;
 use crate::tui::event::DownloadEventSender;
 use crate::{
     core::{
-        CoreEvent, FileLifecycle, PackageSnapshot, PackageState, ResolvedFile, ResolvedPackage,
-        SessionRunStatus, SessionSnapshot,
+        CoreEvent, FileLifecycle, PackageSnapshot, ResolvedFile, ResolvedPackage, SessionRunStatus,
+        SessionSnapshot,
     },
     test_support::{
         CurrentDirGuard, FileFixtureStatus, StateDirectoryGuard, UrlFixtureStatus, package_id,
@@ -121,7 +121,7 @@ fn resume_session_requeues_urls() {
     );
     assert!(url_rx.try_recv().is_err());
 
-    let session_state = app.session.as_ref().expect("session should be present");
+    let session_state = app.session_snapshot().expect("session should be present");
     assert!(session_state.packages.is_empty());
     assert!(session_state.urls.iter().all(|entry| entry.error.is_none()));
 }
@@ -294,20 +294,16 @@ fn resume_session_restores_files_and_only_requeues_remaining_urls() {
         app.tracked_urls(),
         ["https://mega.nz/file/pending".to_string()].as_slice()
     );
-    assert_eq!(app.files.len(), 2);
+    assert_eq!(app.visible_file_count(), 2);
 
     let completed = app
-        .files
-        .iter()
-        .find(|file| file.id == "completed.mkv")
+        .visible_file(&"completed.mkv".into())
         .expect("completed file should be restored");
     assert_eq!(completed.status, FileStatus::Complete);
     assert_eq!(completed.downloaded, completed.size);
 
     let pending = app
-        .files
-        .iter()
-        .find(|file| file.id == "pending.mkv")
+        .visible_file(&"pending.mkv".into())
         .expect("pending file should be restored");
     assert_eq!(pending.status, FileStatus::Queued);
     assert_eq!(pending.downloaded, 0);
@@ -323,7 +319,7 @@ fn resume_session_restores_files_and_only_requeues_remaining_urls() {
     );
     assert!(url_rx.try_recv().is_err());
 
-    let session_state = app.session.as_ref().expect("session should be present");
+    let session_state = app.session_snapshot().expect("session should be present");
     assert!(session_state.packages[0].error.is_none());
     assert!(!session_state.packages[0].files.is_empty());
     assert!(session_state.packages[1].error.is_none());
@@ -495,9 +491,7 @@ fn resume_session_restores_retryable_errors_as_queued() {
     app.resume_latest_session();
 
     let restored = app
-        .files
-        .iter()
-        .find(|file| file.id == "retry.mkv")
+        .visible_file(&"retry.mkv".into())
         .expect("retryable error should be restored");
     assert_eq!(restored.status, FileStatus::Queued);
     assert_eq!(restored.downloaded, 0);
@@ -534,27 +528,11 @@ fn sync_session_on_shutdown_keeps_completed_files_in_incomplete_sessions() {
 
     let (event_tx, _event_rx) = DownloadEventSender::channel();
     let mut app = App::new(0, event_tx, true);
-    app.files = vec![
-        app::FileEntry {
-            id: "completed.mkv".to_string().into(),
-            name: "completed.mkv".to_string(),
-            size: 128,
-            downloaded: 128,
-            status: FileStatus::Complete,
-        },
-        app::FileEntry {
-            id: "pending.mkv".to_string().into(),
-            name: "pending.mkv".to_string(),
-            size: 256,
-            downloaded: 0,
-            status: FileStatus::Queued,
-        },
-    ];
-    app.session = Some(session);
+    app.install_session(&session);
 
     app.sync_session_for_shutdown();
 
-    let session = app.session.as_ref().expect("session should remain");
+    let session = app.session_snapshot().expect("session should remain");
     assert_eq!(session.status, SessionRunStatus::Paused);
     assert_eq!(session.file_count(), 2);
     assert!(
@@ -651,9 +629,7 @@ fn resume_session_missing_completed_file_stays_complete_and_is_not_requeued() {
     app.resume_latest_session();
 
     let completed = app
-        .files
-        .iter()
-        .find(|file| file.id == "completed.mkv")
+        .visible_file(&"completed.mkv".into())
         .expect("completed file should stay visible");
     assert_eq!(completed.status, FileStatus::Complete);
     assert_eq!(completed.downloaded, 128);
@@ -717,9 +693,7 @@ fn resume_session_partial_without_sidecar_surfaces_existing_bytes_on_startup() {
     app.resume_latest_session();
 
     let partial = app
-        .files
-        .iter()
-        .find(|file| file.id == "partial.bin")
+        .visible_file(&"partial.bin".into())
         .expect("partial file should stay visible");
     assert_eq!(partial.status, FileStatus::Queued);
     assert_eq!(partial.downloaded, 80);
@@ -772,9 +746,7 @@ fn ui_retry_file_recomputes_totals() {
     app.handle_ui_action(UiAction::RetryFile("error.bin".to_string().into()));
 
     let file = app
-        .files
-        .iter()
-        .find(|file| file.id == "error.bin")
+        .visible_file(&"error.bin".into())
         .expect("retried file should remain visible");
     assert_eq!(file.status, FileStatus::Queued);
     assert_eq!(file.downloaded, 0);
@@ -804,28 +776,14 @@ fn ui_retry_empty_failed_package_requeues_source_url() {
 
     let source_url = "https://mega.nz/folder/retry".to_string();
     let package_id = package_id("batch-folder", &source_url);
-    app.session = Some(session_snapshot(vec![(
+    let initial_session = session_snapshot(vec![(
         source_url.as_str(),
-        UrlFixtureStatus::Pending,
-    )]));
-    let _ = app.mutate_session_and_save(|session| {
-        crate::tui::session::SessionAdapter::mark_url_error(session, &source_url, "boom");
-    });
-    app.session
-        .as_mut()
-        .expect("session should be installed")
-        .packages
-        .push(PackageSnapshot {
-            id: package_id,
-            key: crate::core::PackageKey::new(source_url.clone()),
-            display_name: "Retry Folder".to_string(),
-            files: Vec::new(),
-            error: Some("boom".to_string()),
-        });
-    app.core_state.url_order.push(source_url.clone());
+        UrlFixtureStatus::Error("boom".to_string()),
+    )]);
+    app.install_session(&initial_session);
     app.core_state.packages.insert(
         package_id,
-        PackageState {
+        crate::core::PackageState {
             id: package_id,
             key: crate::core::PackageKey::new(source_url.clone()),
             display_name: "Retry Folder".to_string(),
@@ -847,7 +805,7 @@ fn ui_retry_empty_failed_package_requeues_source_url() {
             attempt_ids: std::collections::HashMap::new(),
         }
     );
-    let session = app.session.as_ref().expect("session should remain");
+    let session = app.session_snapshot().expect("session should remain");
     let tracked_url = session
         .urls
         .iter()
@@ -890,7 +848,7 @@ fn ui_delete_file_removes_completed_artifacts_from_disk() {
         file_path.to_string_lossy().into_owned().into(),
     ));
 
-    assert!(app.files.is_empty());
+    assert!(!app.has_visible_files());
     assert!(!file_path.exists());
     assert!(!part_path.exists());
     assert!(!sidecar_path.exists());
@@ -977,7 +935,7 @@ fn ui_delete_completed_package_leaves_filesystem_artifacts() {
     assert!(file_path.exists());
     assert!(part_path.exists());
     assert!(sidecar_path.exists());
-    assert!(app.files.is_empty());
+    assert!(!app.has_visible_files());
 }
 
 #[test]
@@ -1024,7 +982,7 @@ fn deleted_file_completion_event_is_ignored_and_leaves_artifacts() {
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     });
 
-    assert!(app.files.is_empty());
+    assert!(!app.has_visible_files());
     assert!(app.core_state.files.is_empty());
     assert!(file_path.exists());
     assert!(part_path.exists());
@@ -1081,7 +1039,7 @@ fn deleted_file_stays_deleted_after_cancel_then_completion_events() {
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     });
 
-    assert!(app.files.is_empty());
+    assert!(!app.has_visible_files());
     assert!(app.core_state.files.is_empty());
     assert!(file_path.exists());
     assert!(part_path.exists());
@@ -1133,7 +1091,7 @@ fn deleted_file_error_event_is_ignored_and_leaves_artifacts() {
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     });
 
-    assert!(app.files.is_empty());
+    assert!(!app.has_visible_files());
     assert!(app.core_state.files.is_empty());
     assert!(file_path.exists());
     assert!(part_path.exists());
@@ -1164,8 +1122,9 @@ fn ui_reset_file_resets_progress_and_requeues_url() {
 
     app.handle_ui_action(UiAction::ResetFile("active.bin".to_string().into()));
 
-    assert_eq!(app.files[0].status, FileStatus::Queued);
-    assert_eq!(app.files[0].downloaded, 0);
+    let active = app.visible_file(&"active.bin".into()).unwrap();
+    assert_eq!(active.status, FileStatus::Queued);
+    assert_eq!(active.downloaded, 0);
     assert_eq!(
         url_rx.try_recv().unwrap(),
         DownloadRequest::ResumeFileIds {
@@ -1199,8 +1158,9 @@ fn reset_file_ignores_late_completion_until_new_attempt_starts() {
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     });
 
-    assert_eq!(app.files[0].status, FileStatus::Queued);
-    assert_eq!(app.files[0].downloaded, 0);
+    let active = app.visible_file(&"active.bin".into()).unwrap();
+    assert_eq!(active.status, FileStatus::Queued);
+    assert_eq!(active.downloaded, 0);
 }
 
 #[test]
@@ -1221,8 +1181,9 @@ fn reset_file_ignores_late_error_until_new_attempt_starts() {
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     });
 
-    assert_eq!(app.files[0].status, FileStatus::Queued);
-    assert_eq!(app.files[0].downloaded, 0);
+    let active = app.visible_file(&"active.bin".into()).unwrap();
+    assert_eq!(active.status, FileStatus::Queued);
+    assert_eq!(active.downloaded, 0);
 }
 
 #[test]
@@ -1247,15 +1208,19 @@ fn reset_file_accepts_new_terminal_events_after_restart() {
         size: 100,
         attempt_id: restarted_attempt_id,
     });
-    assert_eq!(app.files[0].status, FileStatus::Downloading);
+    assert_eq!(
+        app.visible_file(&"active.bin".into()).unwrap().status,
+        FileStatus::Downloading
+    );
     app.handle_download_event(DownloadEvent::FileError {
         id: "active.bin".to_string().into(),
         error: "boom".to_string(),
         attempt_id: restarted_attempt_id,
     });
 
-    assert_eq!(app.files[0].downloaded, 0);
-    assert_eq!(app.files[0].status, FileStatus::Error("boom".to_string()));
+    let active = app.visible_file(&"active.bin".into()).unwrap();
+    assert_eq!(active.downloaded, 0);
+    assert_eq!(active.status, FileStatus::Error("boom".to_string()));
 }
 
 #[test]
@@ -1537,9 +1502,7 @@ fn scenario_reset_ignores_late_completion_until_restarted_attempt_emits_start() 
 
     let file = harness
         .app
-        .files
-        .iter()
-        .find(|file| file.id == "active.bin")
+        .visible_file(&"active.bin".into())
         .expect("reset file should remain visible");
     assert_eq!(file.status, FileStatus::Queued);
     assert_eq!(file.downloaded, 0);
@@ -1552,9 +1515,7 @@ fn scenario_reset_ignores_late_completion_until_restarted_attempt_emits_start() 
     harness.tick();
     let file = harness
         .app
-        .files
-        .iter()
-        .find(|file| file.id == "active.bin")
+        .visible_file(&"active.bin".into())
         .expect("restarted file should remain visible");
     assert_eq!(file.status, FileStatus::Downloading);
     harness.inject_download(DownloadEvent::FileComplete {
@@ -1565,9 +1526,7 @@ fn scenario_reset_ignores_late_completion_until_restarted_attempt_emits_start() 
 
     let file = harness
         .app
-        .files
-        .iter()
-        .find(|file| file.id == "active.bin")
+        .visible_file(&"active.bin".into())
         .expect("stale completion should not hide the restarted file");
     assert_eq!(file.status, FileStatus::Downloading);
     assert_eq!(file.downloaded, 0);
@@ -1580,9 +1539,7 @@ fn scenario_reset_ignores_late_completion_until_restarted_attempt_emits_start() 
 
     let file = harness
         .app
-        .files
-        .iter()
-        .find(|file| file.id == "active.bin")
+        .visible_file(&"active.bin".into())
         .expect("restarted file should remain visible");
     assert_eq!(file.status, FileStatus::Complete);
     assert_eq!(file.downloaded, 128);

@@ -71,8 +71,8 @@ impl Serialize for BinaryDashboardPackagesRef<'_> {
     {
         let app = self.0;
         if app.core_state.packages.is_empty() {
-            let mut seq = serializer.serialize_seq(Some(app.files.len()))?;
-            for file in &app.files {
+            let mut seq = serializer.serialize_seq(Some(app.visible_file_count()))?;
+            for file in app.iter_visible_files() {
                 seq.serialize_element(&BinaryLegacyPackageRowRef { app, file })?;
             }
             seq.end()
@@ -161,51 +161,45 @@ impl Serialize for BinaryLegacyPackageRowRef<'_> {
     where
         S: serde::Serializer,
     {
-        let status = if self.file.status.is_error() {
+        let file = self.file;
+        let status = if file.is_error() {
             PackageStatus::Failed
-        } else if self.file.status.is_downloading() {
+        } else if file.is_downloading() {
             PackageStatus::Downloading
-        } else if self.file.status.is_complete() {
+        } else if file.is_complete() {
             PackageStatus::Complete
         } else {
             PackageStatus::Queued
         };
-        let downloaded = if self.file.status.is_complete() {
-            self.file.size
-        } else if self.file.size > 0 && self.file.downloaded >= self.file.size {
-            self.file.size.saturating_sub(1)
+        let size = file.size();
+        let file_downloaded = file.downloaded();
+        let downloaded = if file.is_complete() {
+            size
+        } else if size > 0 && file_downloaded >= size {
+            size.saturating_sub(1)
         } else {
-            self.file.downloaded.min(self.file.size)
+            file_downloaded.min(size)
         };
         let source_url = self
             .app
             .overlay_files
-            .get(&self.file.id)
+            .get(file.id())
             .and_then(|overlay| overlay.source_url())
-            .unwrap_or_else(|| self.file.id.as_str());
+            .unwrap_or_else(|| file.id().as_str());
         let mut row = serializer.serialize_struct("BinaryDashboardPackageRow", 13)?;
-        row.serialize_field(
-            "id",
-            &BinaryDashboardPackageIdRef::Text(self.file.id.as_str()),
-        )?;
+        row.serialize_field("id", &BinaryDashboardPackageIdRef::Text(file.id().as_str()))?;
         row.serialize_field("source_url", source_url)?;
-        row.serialize_field("display_name", &self.file.name)?;
+        row.serialize_field("display_name", file.name())?;
         row.serialize_field("status", &status)?;
-        row.serialize_field("file_ids", &SingleFileIdRef(&self.file.id))?;
+        row.serialize_field("file_ids", &SingleFileIdRef(file.id()))?;
         row.serialize_field("present_files", &1_usize)?;
-        row.serialize_field(
-            "completed_files",
-            &usize::from(self.file.status.is_complete()),
-        )?;
+        row.serialize_field("completed_files", &usize::from(file.is_complete()))?;
         row.serialize_field("downloaded_bytes", &downloaded)?;
-        row.serialize_field("total_bytes", &self.file.size)?;
-        row.serialize_field("percent", &percent(downloaded, self.file.size))?;
+        row.serialize_field("total_bytes", &size)?;
+        row.serialize_field("percent", &percent(downloaded, size))?;
         row.serialize_field("expanded", &false)?;
         row.serialize_field("folder_label", &Option::<&str>::None)?;
-        let error = match &self.file.status {
-            FileStatus::Error(message) => Some(message.as_str()),
-            _ => None,
-        };
+        let error = file.error_message();
         row.serialize_field("error", &error)?;
         row.end()
     }
@@ -920,7 +914,7 @@ struct BinaryDashboardRowsRef<'a> {
 
 #[derive(Clone, Copy)]
 struct BinaryDashboardFileProjection<'a> {
-    file: &'a super::app::FileEntry,
+    file: super::app::VisibleFileRef<'a>,
     package_id: BinaryDashboardPackageIdRef<'a>,
     status: BinaryDashboardFileStatusRef<'a>,
     speed: u64,
@@ -957,7 +951,7 @@ struct BinaryCorePackageRowBuilder<'a> {
 
 struct BinaryLegacyPackageRowRef<'a> {
     app: &'a App,
-    file: &'a super::app::FileEntry,
+    file: super::app::VisibleFileRef<'a>,
 }
 
 #[cfg(test)]
@@ -970,13 +964,13 @@ struct CorePackageRowRef<'a> {
 #[cfg(test)]
 struct LegacyPackageRowRef<'a> {
     app: &'a App,
-    file: &'a super::app::FileEntry,
+    file: super::app::VisibleFileRef<'a>,
 }
 
 #[cfg(test)]
 struct DashboardFileRowRef<'a> {
     app: &'a App,
-    file: &'a super::app::FileEntry,
+    file: super::app::VisibleFileRef<'a>,
 }
 
 struct PackageFileIdsRef<'a>(&'a [&'a FileId]);
@@ -1077,8 +1071,8 @@ impl Serialize for DashboardPackagesRef<'_> {
     {
         let app = self.0;
         if app.core_state.packages.is_empty() {
-            let mut seq = serializer.serialize_seq(Some(app.files.len()))?;
-            for file in &app.files {
+            let mut seq = serializer.serialize_seq(Some(app.visible_file_count()))?;
+            for file in app.iter_visible_files() {
                 seq.serialize_element(&LegacyPackageRowRef { app, file })?;
             }
             seq.end()
@@ -1111,8 +1105,8 @@ impl Serialize for DashboardFilesRef<'_> {
     where
         S: serde::Serializer,
     {
-        let mut seq = serializer.serialize_seq(Some(self.0.files.len()))?;
-        for file in &self.0.files {
+        let mut seq = serializer.serialize_seq(Some(self.0.visible_file_count()))?;
+        for file in self.0.iter_visible_files() {
             seq.serialize_element(&DashboardFileRowRef { app: self.0, file })?;
         }
         seq.end()
@@ -1124,8 +1118,8 @@ impl Serialize for BinaryDashboardFilesRef<'_> {
     where
         S: serde::Serializer,
     {
-        let mut seq = serializer.serialize_seq(Some(self.0.files.len()))?;
-        for file in &self.0.files {
+        let mut seq = serializer.serialize_seq(Some(self.0.visible_file_count()))?;
+        for file in self.0.iter_visible_files() {
             seq.serialize_element(&BinaryDashboardFileRowRef {
                 projection: BinaryDashboardFileProjection::new(self.0, file),
             })?;
@@ -1212,48 +1206,45 @@ impl Serialize for LegacyPackageRowRef<'_> {
     where
         S: serde::Serializer,
     {
-        let status = if self.file.status.is_error() {
+        let file = self.file;
+        let status = if file.is_error() {
             PackageStatus::Failed
-        } else if self.file.status.is_downloading() {
+        } else if file.is_downloading() {
             PackageStatus::Downloading
-        } else if self.file.status.is_complete() {
+        } else if file.is_complete() {
             PackageStatus::Complete
         } else {
             PackageStatus::Queued
         };
-        let downloaded = if self.file.status.is_complete() {
-            self.file.size
-        } else if self.file.size > 0 && self.file.downloaded >= self.file.size {
-            self.file.size.saturating_sub(1)
+        let size = file.size();
+        let file_downloaded = file.downloaded();
+        let downloaded = if file.is_complete() {
+            size
+        } else if size > 0 && file_downloaded >= size {
+            size.saturating_sub(1)
         } else {
-            self.file.downloaded.min(self.file.size)
+            file_downloaded.min(size)
         };
         let source_url = self
             .app
             .overlay_files
-            .get(&self.file.id)
+            .get(file.id())
             .and_then(|overlay| overlay.source_url())
-            .unwrap_or_else(|| self.file.id.as_str());
+            .unwrap_or_else(|| file.id().as_str());
         let mut row = serializer.serialize_struct("DashboardPackageRow", 13)?;
-        row.serialize_field("id", self.file.id.as_str())?;
+        row.serialize_field("id", file.id().as_str())?;
         row.serialize_field("source_url", source_url)?;
-        row.serialize_field("display_name", &self.file.name)?;
+        row.serialize_field("display_name", file.name())?;
         row.serialize_field("status", &status)?;
-        row.serialize_field("file_ids", &SingleFileIdRef(&self.file.id))?;
+        row.serialize_field("file_ids", &SingleFileIdRef(file.id()))?;
         row.serialize_field("present_files", &1_usize)?;
-        row.serialize_field(
-            "completed_files",
-            &usize::from(self.file.status.is_complete()),
-        )?;
+        row.serialize_field("completed_files", &usize::from(file.is_complete()))?;
         row.serialize_field("downloaded_bytes", &downloaded)?;
-        row.serialize_field("total_bytes", &self.file.size)?;
-        row.serialize_field("percent", &percent(downloaded, self.file.size))?;
+        row.serialize_field("total_bytes", &size)?;
+        row.serialize_field("percent", &percent(downloaded, size))?;
         row.serialize_field("expanded", &false)?;
         row.serialize_field("folder_label", &Option::<&str>::None)?;
-        let error = match &self.file.status {
-            FileStatus::Error(message) => Some(message.as_str()),
-            _ => None,
-        };
+        let error = file.error_message();
         row.serialize_field("error", &error)?;
         row.end()
     }
@@ -1265,28 +1256,29 @@ impl Serialize for DashboardFileRowRef<'_> {
     where
         S: serde::Serializer,
     {
+        let file = self.file;
         let package_id = self
             .app
             .core_state
             .files
-            .get(&self.file.id)
+            .get(file.id())
             .map(|core_file| PackageIdRef::Core(core_file.package_id))
             .or_else(|| {
                 self.app
                     .overlay_files
-                    .get(&self.file.id)
+                    .get(file.id())
                     .and_then(|overlay| overlay.source_url().map(PackageIdRef::Overlay))
             })
             .unwrap_or(PackageIdRef::Empty);
-        let status = file_status_ref(self.app, self.file);
-        let package_label = package_label_for_file_ref(self.app, &self.file.id);
+        let status = file_status_ref(self.app, file);
+        let package_label = package_label_for_file_ref(self.app, file.id());
         let mut row = serializer.serialize_struct("DashboardFileRow", 8)?;
-        row.serialize_field("id", self.file.id.as_str())?;
+        row.serialize_field("id", file.id().as_str())?;
         row.serialize_field("package_id", &package_id)?;
-        row.serialize_field("name", &self.file.name)?;
-        row.serialize_field("size", &self.file.size)?;
-        row.serialize_field("downloaded", &self.file.downloaded)?;
-        row.serialize_field("speed", &self.app.file_speed(&self.file.id))?;
+        row.serialize_field("name", file.name())?;
+        row.serialize_field("size", &file.size())?;
+        row.serialize_field("downloaded", &file.downloaded())?;
+        row.serialize_field("speed", &self.app.file_speed(file.id()))?;
         row.serialize_field("status", &status)?;
         row.serialize_field("package_label", &package_label)?;
         row.end()
@@ -1300,11 +1292,11 @@ impl Serialize for BinaryDashboardFileRowRef<'_> {
     {
         let file = self.projection.file;
         let mut row = serializer.serialize_struct("BinaryDashboardFileRow", 8)?;
-        row.serialize_field("id", file.id.as_str())?;
+        row.serialize_field("id", file.id().as_str())?;
         row.serialize_field("package_id", &self.projection.package_id)?;
-        row.serialize_field("name", &file.name)?;
-        row.serialize_field("size", &file.size)?;
-        row.serialize_field("downloaded", &file.downloaded)?;
+        row.serialize_field("name", file.name())?;
+        row.serialize_field("size", &file.size())?;
+        row.serialize_field("downloaded", &file.downloaded())?;
         row.serialize_field("speed", &self.projection.speed)?;
         row.serialize_field("status", &self.projection.status)?;
         row.serialize_field("package_label", &self.projection.package_label)?;
@@ -1546,25 +1538,33 @@ impl Serialize for PackageLabelRef<'_> {
 }
 
 #[cfg(test)]
-fn file_status_ref<'a>(app: &App, file: &'a super::app::FileEntry) -> DashboardFileStatusRef<'a> {
-    if app.is_verification_active(&file.id) {
+fn file_status_ref<'a>(
+    app: &App,
+    file: super::app::VisibleFileRef<'a>,
+) -> DashboardFileStatusRef<'a> {
+    if app.is_verification_active(file.id()) {
         return DashboardFileStatusRef::Verifying;
     }
-    match &file.status {
-        FileStatus::Queued => DashboardFileStatusRef::Queued,
-        FileStatus::Downloading => DashboardFileStatusRef::Downloading,
-        FileStatus::Complete => DashboardFileStatusRef::Complete,
-        FileStatus::Error(message) => DashboardFileStatusRef::Error { message },
+    match file.status_ref() {
+        super::app::VisibleFileStatusRef::Queued => DashboardFileStatusRef::Queued,
+        super::app::VisibleFileStatusRef::Downloading => DashboardFileStatusRef::Downloading,
+        super::app::VisibleFileStatusRef::Complete => DashboardFileStatusRef::Complete,
+        super::app::VisibleFileStatusRef::Error(message) => {
+            DashboardFileStatusRef::Error { message }
+        }
     }
 }
 
 impl<'a> BinaryDashboardFileProjection<'a> {
-    fn new(app: &'a App, file: &'a super::app::FileEntry) -> Self {
-        let core_file = app.core_state.files.get(&file.id);
-        let overlay_file = core_file
-            .is_none()
-            .then(|| app.overlay_files.get(&file.id))
-            .flatten();
+    fn new(app: &'a App, file: super::app::VisibleFileRef<'a>) -> Self {
+        let core_file = match file {
+            super::app::VisibleFileRef::Core(core_file) => Some(core_file),
+            super::app::VisibleFileRef::Overlay(_) => None,
+        };
+        let overlay_file = match file {
+            super::app::VisibleFileRef::Core(_) => None,
+            super::app::VisibleFileRef::Overlay(_) => app.overlay_files.get(file.id()),
+        };
         let package_id = core_file
             .map(|core_file| BinaryDashboardPackageIdRef::Core(core_file.package_id))
             .or_else(|| {
@@ -1593,14 +1593,20 @@ impl<'a> BinaryDashboardFileProjection<'a> {
                     .or_else(|| Some(folder_label_from_path_ref(&overlay.file().name)))
             })
         };
-        let status = if app.is_verification_active(&file.id) {
+        let status = if app.is_verification_active(file.id()) {
             BinaryDashboardFileStatusRef::Verifying
         } else {
-            match &file.status {
-                FileStatus::Queued => BinaryDashboardFileStatusRef::Queued,
-                FileStatus::Downloading => BinaryDashboardFileStatusRef::Downloading,
-                FileStatus::Complete => BinaryDashboardFileStatusRef::Complete,
-                FileStatus::Error(message) => BinaryDashboardFileStatusRef::Error { message },
+            match file.status_ref() {
+                super::app::VisibleFileStatusRef::Queued => BinaryDashboardFileStatusRef::Queued,
+                super::app::VisibleFileStatusRef::Downloading => {
+                    BinaryDashboardFileStatusRef::Downloading
+                }
+                super::app::VisibleFileStatusRef::Complete => {
+                    BinaryDashboardFileStatusRef::Complete
+                }
+                super::app::VisibleFileStatusRef::Error(message) => {
+                    BinaryDashboardFileStatusRef::Error { message }
+                }
             }
         };
 
@@ -1608,7 +1614,7 @@ impl<'a> BinaryDashboardFileProjection<'a> {
             file,
             package_id,
             status,
-            speed: app.file_ui.get(&file.id).map_or(0, |state| state.speed),
+            speed: app.file_ui.get(file.id()).map_or(0, |state| state.speed),
             package_label,
         }
     }
@@ -1703,33 +1709,44 @@ impl App {
     ) -> DownloadDashboardState {
         let packages = self.dashboard_packages();
         let files = self
-            .files
-            .iter()
+            .iter_visible_files()
             .map(|file| {
                 let package_id = self
                     .core_state
                     .files
-                    .get(&file.id)
+                    .get(file.id())
                     .map(|core_file| core_file.package_id.to_string())
                     .or_else(|| {
                         self.overlay_files
-                            .get(&file.id)
+                            .get(file.id())
                             .and_then(|overlay| overlay.source_url().map(str::to_string))
                     })
                     .unwrap_or_default();
+                let status = if self.is_verification_active(file.id()) {
+                    DashboardFileStatus::Verifying
+                } else {
+                    match file.status_ref() {
+                        super::app::VisibleFileStatusRef::Queued => DashboardFileStatus::Queued,
+                        super::app::VisibleFileStatusRef::Downloading => {
+                            DashboardFileStatus::Downloading
+                        }
+                        super::app::VisibleFileStatusRef::Complete => DashboardFileStatus::Complete,
+                        super::app::VisibleFileStatusRef::Error(message) => {
+                            DashboardFileStatus::Error {
+                                message: message.to_string(),
+                            }
+                        }
+                    }
+                };
                 DashboardFileRow {
-                    id: file.id.to_string(),
+                    id: file.id().to_string(),
                     package_id,
-                    name: file.name.clone(),
-                    size: file.size,
-                    downloaded: file.downloaded,
-                    speed: self.file_speed(&file.id),
-                    status: if self.is_verification_active(&file.id) {
-                        DashboardFileStatus::Verifying
-                    } else {
-                        DashboardFileStatus::from(&file.status)
-                    },
-                    package_label: self.package_label_for_file(&file.id),
+                    name: file.name().to_string(),
+                    size: file.size(),
+                    downloaded: file.downloaded(),
+                    speed: self.file_speed(file.id()),
+                    status,
+                    package_label: self.package_label_for_file(file.id()),
                 }
             })
             .collect();
@@ -1880,46 +1897,44 @@ impl App {
                 .collect();
         }
 
-        self.files
-            .iter()
+        self.iter_visible_files()
             .map(|file| {
-                let status = if file.status.is_error() {
+                let status = if file.is_error() {
                     PackageStatus::Failed
-                } else if file.status.is_downloading() {
+                } else if file.is_downloading() {
                     PackageStatus::Downloading
-                } else if file.status.is_complete() {
+                } else if file.is_complete() {
                     PackageStatus::Complete
                 } else {
                     PackageStatus::Queued
                 };
-                let downloaded = if file.status.is_complete() {
-                    file.size
-                } else if file.size > 0 && file.downloaded >= file.size {
-                    file.size.saturating_sub(1)
+                let size = file.size();
+                let file_downloaded = file.downloaded();
+                let downloaded = if file.is_complete() {
+                    size
+                } else if size > 0 && file_downloaded >= size {
+                    size.saturating_sub(1)
                 } else {
-                    file.downloaded.min(file.size)
+                    file_downloaded.min(size)
                 };
                 DashboardPackageRow {
-                    id: file.id.to_string(),
+                    id: file.id().to_string(),
                     source_url: self
                         .overlay_files
-                        .get(&file.id)
+                        .get(file.id())
                         .and_then(|overlay| overlay.source_url().map(str::to_string))
-                        .unwrap_or_else(|| file.id.to_string()),
-                    display_name: file.name.clone(),
+                        .unwrap_or_else(|| file.id().to_string()),
+                    display_name: file.name().to_string(),
                     status,
-                    file_ids: vec![file.id.to_string()],
+                    file_ids: vec![file.id().to_string()],
                     present_files: 1,
-                    completed_files: usize::from(file.status.is_complete()),
+                    completed_files: usize::from(file.is_complete()),
                     downloaded_bytes: downloaded,
-                    total_bytes: file.size,
-                    percent: percent(downloaded, file.size),
+                    total_bytes: size,
+                    percent: percent(downloaded, size),
                     expanded: false,
                     folder_label: None,
-                    error: match &file.status {
-                        FileStatus::Error(message) => Some(message.clone()),
-                        _ => None,
-                    },
+                    error: file.error_message().map(str::to_string),
                 }
             })
             .collect()
@@ -2351,7 +2366,7 @@ mod tests {
     fn borrowed_dashboard_json_matches_owned_without_visible_row_cache() {
         let (tx, _rx) = mpsc::channel(64);
         let mut app = App::new(9723, tx, true);
-        app.files.push(super::super::app::FileEntry {
+        app.insert_test_file(super::super::app::FileEntry {
             id: "loose.bin".into(),
             name: "loose.bin".to_string(),
             size: 42,
@@ -2444,7 +2459,7 @@ mod tests {
     fn dashboard_projection_uses_inflight_verification_for_verify_status() {
         let (tx, _rx) = mpsc::channel(64);
         let mut app = App::new(9723, tx, true);
-        app.files.push(super::super::app::FileEntry {
+        app.insert_test_file(super::super::app::FileEntry {
             id: "file.bin".to_string().into(),
             name: "file.bin".to_string(),
             size: 100,
@@ -2526,7 +2541,7 @@ mod tests {
     fn dashboard_snapshot_serializes_error_file_status() {
         let (tx, _rx) = mpsc::channel(64);
         let mut app = App::new(9723, tx, true);
-        app.files.push(super::super::app::FileEntry {
+        app.insert_test_file(super::super::app::FileEntry {
             id: "file.bin".to_string().into(),
             name: "file.bin".to_string(),
             size: 100,

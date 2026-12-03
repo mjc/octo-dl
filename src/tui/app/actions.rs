@@ -117,13 +117,6 @@ impl App {
 
     pub(crate) fn forget_visible_file(&mut self, id: &FileId) {
         self.overlay_files.shift_remove(id);
-        self.files.retain(|file| file.id != *id);
-        self.visible_file_positions = self
-            .files
-            .iter()
-            .enumerate()
-            .map(|(index, file)| (file.id.clone(), index))
-            .collect();
         self.file_ui.remove(id);
         self.invalidate_visible_rows_cache();
     }
@@ -191,10 +184,9 @@ impl App {
             return;
         }
         let downloading_ids: Vec<_> = self
-            .files
-            .iter()
-            .filter(|file| file.status.is_downloading())
-            .map(|file| file.id.clone())
+            .iter_visible_files()
+            .filter(super::state::VisibleFileRef::is_downloading)
+            .map(|file| file.id().clone())
             .collect();
         self.set_paused(true);
         for file_id in downloading_ids {
@@ -531,7 +523,7 @@ impl App {
             total_bytes_delta: delta.total_bytes_delta,
             network_bytes_delta: delta.network_bytes_delta,
         });
-        let _ = self.refresh_visible_progress_file(&id, Instant::now());
+        self.refresh_visible_progress_file(&id, Instant::now());
     }
 
     pub(crate) fn handle_verification_progress_event(&mut self, id: FileId, bytes_delta: u64) {
@@ -555,7 +547,7 @@ impl App {
             file_id: id.clone(),
             bytes_delta,
         });
-        let _ = self.refresh_visible_progress_file(&id, Instant::now());
+        self.refresh_visible_progress_file(&id, Instant::now());
     }
 
     pub(crate) fn handle_verification_progress_for_operation(
@@ -927,12 +919,11 @@ impl App {
 
         if !retried_file && package_failed {
             if source_urls.is_empty()
-                && self.session.as_ref().is_some_and(|session| {
-                    session
-                        .urls
-                        .iter()
-                        .any(|url| url.url == package_key.as_str())
-                })
+                && self
+                    .core_state
+                    .url_order
+                    .iter()
+                    .any(|url| url == package_key.as_str())
             {
                 source_urls.insert(package_key.to_string());
             }
@@ -1205,7 +1196,7 @@ impl App {
 
         let config = self.config.config.clone();
         self.core_state.session_meta.config = config.clone();
-        if self.session.is_some() {
+        if self.has_active_session() {
             let _ = self.mutate_session_and_save(|session| session.config = config.clone());
         }
 

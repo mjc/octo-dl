@@ -1203,7 +1203,7 @@ mod property_tests {
             }
 
             let expected_downloaded = deltas.iter().copied().sum::<u64>().min(file_size);
-            let file = app.files.iter().find(|f| f.id == "test.bin").unwrap();
+            let file = app.visible_file(&"test.bin".into()).unwrap();
             prop_assert_eq!(file.downloaded, expected_downloaded);
             prop_assert!(file.downloaded <= file.size);
             prop_assert_eq!(app.total_downloaded, expected_downloaded);
@@ -1362,7 +1362,7 @@ fn file_queued_clears_stale_error_state() {
     app.apply_core_event(CoreEvent::UrlSubmitted {
         url: "https://mega.nz/folder/root".to_string(),
     });
-    app.files.push(FileEntry {
+    app.insert_test_file(FileEntry {
         id: "file-id".to_string().into(),
         name: "old-name.mkv".to_string(),
         size: 64,
@@ -1384,7 +1384,7 @@ fn file_queued_clears_stale_error_state() {
         },
     }));
 
-    let file = app.files.iter().find(|file| file.id == "file-id").unwrap();
+    let file = app.visible_file(&"file-id".into()).unwrap();
     assert_eq!(file.name, "file-id");
     assert_eq!(file.size, 128);
     assert_eq!(
@@ -1468,11 +1468,10 @@ fn file_queued_after_package_delete_is_ignored_when_source_is_untracked() {
     }));
 
     assert!(
-        app.files.is_empty(),
+        !app.has_visible_files(),
         "visible files after stale queue: {:?}",
-        app.files
-            .iter()
-            .map(|file| file.id.to_string())
+        app.iter_visible_files()
+            .map(|file| file.id().to_string())
             .collect::<Vec<_>>()
     );
     assert!(app.core_state.files.is_empty());
@@ -1486,11 +1485,11 @@ fn url_placeholder_lives_in_overlay_until_resolved() {
 
     app.handle_download_event(DownloadEvent::UrlQueued { url: url.clone() });
     assert!(app.overlay_files.contains_key(url.as_str()));
-    assert!(app.files.iter().any(|file| file.id == url));
+    assert!(app.visible_file_ref(&url.as_str().into()).is_some());
 
     app.handle_download_event(DownloadEvent::UrlResolved { url: url.clone() });
     assert!(!app.overlay_files.contains_key(url.as_str()));
-    assert!(!app.files.iter().any(|file| file.id == url));
+    assert!(app.visible_file_ref(&url.as_str().into()).is_none());
 }
 
 #[test]
@@ -1512,7 +1511,7 @@ fn url_level_error_replaces_placeholder_in_overlay() {
         .get(url.as_str())
         .expect("url-level errors should remain in overlay");
     assert!(matches!(overlay.file().status, FileStatus::Error(ref msg) if msg == "bad folder"));
-    let session = app.session.as_ref().expect("session should remain");
+    let session = app.session_snapshot().expect("session should remain");
     assert_eq!(session.urls[0].url, url);
     assert_eq!(session.urls[0].error.as_deref(), Some("bad folder"));
 }
@@ -1553,12 +1552,8 @@ fn completed_file_cannot_be_duplicated_by_startup_queue_events() {
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     });
 
-    assert_eq!(app.files.len(), 1);
-    let file = app
-        .files
-        .iter()
-        .find(|file| file.id == "episode.mkv")
-        .unwrap();
+    assert_eq!(app.visible_file_count(), 1);
+    let file = app.visible_file(&"episode.mkv".into()).unwrap();
     assert_eq!(file.status, FileStatus::Complete);
     assert_eq!(file.downloaded, 128);
     assert_eq!(app.files_completed, 1);
@@ -1691,7 +1686,7 @@ fn cumulative_values_as_deltas_are_capped_at_file_size() {
         });
     }
 
-    let file = app.files.iter().find(|f| f.id == "test.bin").unwrap();
+    let file = app.visible_file(&"test.bin".into()).unwrap();
     assert_eq!(file.downloaded, file_size);
     assert_eq!(app.total_downloaded, file_size);
 }

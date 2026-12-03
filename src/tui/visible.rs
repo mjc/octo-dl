@@ -8,9 +8,9 @@ use ratatui::widgets::ListState;
 
 use super::app::App;
 use crate::core::{DownloadState, FileId, PackageId};
-use crate::tui::app::{
-    ExpandedPackages, FileEntry, FileUiMap, SortState, TransientRow, VisibleFilePositions,
-};
+#[cfg(test)]
+use crate::tui::app::FileEntry;
+use crate::tui::app::{ExpandedPackages, FileUiMap, SortState, TransientRow};
 
 pub use rows::CachedFileSortKey;
 #[cfg(test)]
@@ -30,7 +30,6 @@ pub enum TuiRow {
 
 pub(super) fn visible_rows(app: &App) -> Vec<TuiRow> {
     rows::visible_rows_for(
-        &app.files,
         &app.file_ui,
         &app.core_state,
         &app.overlay_files,
@@ -49,8 +48,6 @@ pub(super) fn sorted_file_indices(
 }
 
 pub(super) fn sync_visible_files(
-    files: &mut Vec<FileEntry>,
-    visible_file_positions: &mut VisibleFilePositions,
     overlay_files: &mut IndexMap<FileId, TransientRow>,
     file_ui: &mut FileUiMap,
     file_list_state: &mut ListState,
@@ -60,8 +57,6 @@ pub(super) fn sync_visible_files(
     selected_row_identity: Option<TuiRow>,
 ) -> Vec<TuiRow> {
     sync::sync_visible_files(
-        files,
-        visible_file_positions,
         overlay_files,
         file_ui,
         file_list_state,

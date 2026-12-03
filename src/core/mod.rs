@@ -14,7 +14,7 @@ pub use model::{
 pub use progress::{DownloadProgressSink, ProgressDelta, RateEstimator};
 pub use reducer::{
     CoreEffect, CoreEffects, CoreEvent, PackageCollision, ResolvedFile, ResolvedPackage, reduce,
-    snapshot_from_state,
+    snapshot_from_state, state_from_snapshot,
 };
 pub use restart::{
     FilesystemFile, FilesystemSnapshot, PartialFileSnapshot, RestartSnapshot,

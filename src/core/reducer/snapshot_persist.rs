@@ -5,16 +5,15 @@ use std::cell::Cell;
 
 use super::CoreEvent;
 use super::derived::normalize_completed_file_progress;
-use crate::core::model::{DownloadState, FileLifecycle};
+use crate::core::model::{
+    DownloadState, FileLifecycle, FileState, PackageProgressState, PackageState, SessionMeta,
+};
 use crate::core::session::{
     FileSnapshot, PackageSnapshot, SessionCompletionFacts, SessionSnapshot, SessionUrlSnapshot,
 };
 
 #[cfg(test)]
-use crate::core::model::{
-    FileAccounting, FileId, FileProgressState, FileState, PackageId, PackageKey,
-    PackageProgressState, PackageState,
-};
+use crate::core::model::{FileAccounting, FileId, FileProgressState, PackageId, PackageKey};
 
 #[cfg(test)]
 thread_local! {
@@ -148,6 +147,62 @@ pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
         config: state.session_meta.config.clone(),
         credentials: state.session_meta.credentials.clone(),
     }
+}
+
+/// Reconstructs a [`DownloadState`] from a persisted [`SessionSnapshot`].
+#[must_use]
+pub fn state_from_snapshot(snapshot: &SessionSnapshot) -> DownloadState {
+    let mut state = DownloadState::new(SessionMeta {
+        session_id: snapshot.id.clone(),
+        created: snapshot.created,
+        status: snapshot.status,
+        config: snapshot.config.clone(),
+        credentials: snapshot.credentials.clone(),
+    });
+
+    for entry in &snapshot.urls {
+        if !state
+            .url_order
+            .iter()
+            .any(|existing| existing == &entry.url)
+        {
+            state.url_order.push(entry.url.clone());
+        }
+        if let Some(error) = &entry.error {
+            state.url_errors.insert(entry.url.clone(), error.clone());
+        }
+    }
+
+    for package in &snapshot.packages {
+        state.packages.insert(
+            package.id,
+            PackageState {
+                id: package.id,
+                key: package.key.clone(),
+                display_name: package.display_name.clone(),
+                progress: PackageProgressState::default(),
+                error: package.error.clone(),
+            },
+        );
+        for file in &package.files {
+            state.files.insert(
+                file.id.clone(),
+                FileState {
+                    id: file.id.clone(),
+                    package_id: package.id,
+                    source_url: file.source_url.clone(),
+                    path: file.path.clone(),
+                    size: file.size,
+                    lifecycle: file.lifecycle.clone(),
+                    progress: file.progress.clone(),
+                    accounting: file.accounting,
+                },
+            );
+        }
+    }
+
+    super::derived::recompute_derived(&mut state);
+    state
 }
 
 #[cfg(test)]

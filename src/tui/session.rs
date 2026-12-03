@@ -16,11 +16,6 @@ impl SessionAdapter {
         *session = next;
     }
 
-    #[cfg(test)]
-    pub(super) fn mark_url_error(session: &mut SessionSnapshot, url: &str, error: &str) {
-        Self::ensure_url(session, url).error = Some(error.to_string());
-    }
-
     pub(super) fn remove_url(session: &mut SessionSnapshot, url: &str) {
         session.urls.retain(|entry| entry.url != url);
         for package in &mut session.packages {

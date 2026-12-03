@@ -8,14 +8,174 @@ use indexmap::IndexMap;
 
 use crate::core::reducer::{reduce_without_session_persist, should_persist_session};
 use crate::core::{
-    CoreCommand, CoreEffect, CoreEffects, CoreEvent, FileAccounting, FileId, PackageId,
-    ResolvedFile, ResolvedPackage, RestartSnapshot, SavedCredentials, SessionSnapshot,
-    build_restart_snapshot, reduce, snapshot_from_state, validate_snapshot,
+    CoreCommand, CoreEffect, CoreEffects, CoreEvent, FileAccounting, FileId, FileLifecycle,
+    FileState, PackageId, ResolvedFile, ResolvedPackage, RestartSnapshot, SavedCredentials,
+    SessionSnapshot, build_restart_snapshot, reduce, snapshot_from_state, state_from_snapshot,
+    validate_snapshot, visible_completed_bytes_for_display,
 };
 
 use super::persistence::{SESSION_SAVE_DEBOUNCE, SessionPersistenceError};
-use super::{App, FileStatus, SessionAdapter};
+use super::{App, FileEntry, FileStatus, SessionAdapter};
 use crate::tui::event::DownloadRequest;
+
+#[derive(Clone, Copy)]
+pub enum VisibleFileStatusRef<'a> {
+    Queued,
+    Downloading,
+    Complete,
+    Error(&'a str),
+}
+
+impl VisibleFileStatusRef<'_> {
+    pub(crate) const fn is_downloading(&self) -> bool {
+        match self {
+            Self::Downloading => true,
+            Self::Queued | Self::Complete | Self::Error(_) => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum VisibleFileRef<'a> {
+    Core(&'a FileState),
+    Overlay(&'a FileEntry),
+}
+
+impl<'a> VisibleFileRef<'a> {
+    pub(crate) const fn id(&self) -> &'a FileId {
+        match self {
+            Self::Core(file) => &file.id,
+            Self::Overlay(file) => &file.id,
+        }
+    }
+
+    pub(crate) fn name(&self) -> &'a str {
+        match self {
+            Self::Core(file) => &file.path,
+            Self::Overlay(file) => &file.name,
+        }
+    }
+
+    pub(crate) const fn size(&self) -> u64 {
+        match self {
+            Self::Core(file) => file.size,
+            Self::Overlay(file) => file.size,
+        }
+    }
+
+    pub(crate) fn downloaded(&self) -> u64 {
+        match self {
+            Self::Core(file) => match &file.lifecycle {
+                FileLifecycle::Complete => file.size,
+                _ => visible_completed_bytes_for_display(file),
+            },
+            Self::Overlay(file) => file.downloaded,
+        }
+    }
+
+    pub(crate) fn network_downloaded(&self) -> u64 {
+        match self {
+            Self::Core(file) => App::core_file_network_downloaded(file),
+            Self::Overlay(file) => file.downloaded,
+        }
+    }
+
+    pub(crate) fn status_ref(&self) -> VisibleFileStatusRef<'a> {
+        match self {
+            Self::Core(file) => match &file.lifecycle {
+                FileLifecycle::Planned | FileLifecycle::Queued => VisibleFileStatusRef::Queued,
+                FileLifecycle::Downloading => VisibleFileStatusRef::Downloading,
+                FileLifecycle::Complete => VisibleFileStatusRef::Complete,
+                FileLifecycle::Failed { message } => VisibleFileStatusRef::Error(message),
+            },
+            Self::Overlay(file) => match &file.status {
+                FileStatus::Queued => VisibleFileStatusRef::Queued,
+                FileStatus::Downloading => VisibleFileStatusRef::Downloading,
+                FileStatus::Complete => VisibleFileStatusRef::Complete,
+                FileStatus::Error(message) => VisibleFileStatusRef::Error(message),
+            },
+        }
+    }
+
+    pub(crate) const fn is_downloading(&self) -> bool {
+        match self {
+            Self::Core(file) => file.lifecycle.is_downloading(),
+            Self::Overlay(file) => file.status.is_downloading(),
+        }
+    }
+
+    pub(crate) const fn is_queued(&self) -> bool {
+        match self {
+            Self::Core(file) => match file.lifecycle {
+                FileLifecycle::Planned | FileLifecycle::Queued => true,
+                FileLifecycle::Downloading
+                | FileLifecycle::Complete
+                | FileLifecycle::Failed { .. } => false,
+            },
+            Self::Overlay(file) => match file.status {
+                FileStatus::Queued => true,
+                FileStatus::Downloading | FileStatus::Complete | FileStatus::Error(_) => false,
+            },
+        }
+    }
+
+    pub(crate) const fn is_complete(&self) -> bool {
+        match self {
+            Self::Core(file) => file.lifecycle.is_complete(),
+            Self::Overlay(file) => file.status.is_complete(),
+        }
+    }
+
+    pub(crate) const fn is_error(&self) -> bool {
+        match self {
+            Self::Core(file) => match file.lifecycle {
+                FileLifecycle::Failed { .. } => true,
+                FileLifecycle::Planned
+                | FileLifecycle::Queued
+                | FileLifecycle::Downloading
+                | FileLifecycle::Complete => false,
+            },
+            Self::Overlay(file) => file.status.is_error(),
+        }
+    }
+
+    pub(crate) fn error_message(&self) -> Option<&'a str> {
+        match self {
+            Self::Core(file) => file.lifecycle.failure_message(),
+            Self::Overlay(file) => match &file.status {
+                FileStatus::Error(message) => Some(message.as_str()),
+                FileStatus::Queued | FileStatus::Downloading | FileStatus::Complete => None,
+            },
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn status(&self) -> FileStatus {
+        match self {
+            Self::Core(file) => match &file.lifecycle {
+                FileLifecycle::Planned | FileLifecycle::Queued => FileStatus::Queued,
+                FileLifecycle::Downloading => FileStatus::Downloading,
+                FileLifecycle::Complete => FileStatus::Complete,
+                FileLifecycle::Failed { message } => FileStatus::Error(message.clone()),
+            },
+            Self::Overlay(file) => file.status.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn to_entry(self) -> FileEntry {
+        match self {
+            Self::Core(file) => FileEntry {
+                id: file.id.clone(),
+                name: file.path.clone(),
+                size: file.size,
+                downloaded: self.downloaded(),
+                status: self.status(),
+            },
+            Self::Overlay(file) => file.clone(),
+        }
+    }
+}
 
 // File IDs are filesystem-derived and cannot contain NUL, so this remains an
 // internal-only marker in the existing pending-effect map. It is removed
@@ -164,17 +324,75 @@ impl App {
         };
     }
 
-    pub(crate) fn visible_file(&self, file_id: &FileId) -> Option<&crate::tui::app::FileEntry> {
-        let &visible_index = self.visible_file_positions.get(file_id)?;
-        self.files.get(visible_index)
+    pub(crate) const fn has_active_session(&self) -> bool {
+        self.session_active
+    }
+
+    pub(crate) fn session_snapshot(&self) -> Option<SessionSnapshot> {
+        if !self.session_active {
+            return None;
+        }
+        if let Some(super::PendingSessionPersistence::SaveCurrent {
+            snapshot: Some(snapshot),
+            ..
+        }) = &self.pending_session_persistence
+            && !self.pending_core_state_session_persistence
+        {
+            return Some(snapshot.as_ref().clone());
+        }
+        Some(snapshot_from_state(&self.core_state))
+    }
+
+    pub(crate) fn visible_file_ref(&self, file_id: &FileId) -> Option<VisibleFileRef<'_>> {
+        if let Some(core_file) = self.core_state.files.get(file_id) {
+            return Some(VisibleFileRef::Core(core_file));
+        }
+        self.overlay_files
+            .get(file_id)
+            .map(|row| VisibleFileRef::Overlay(row.file()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn visible_file(&self, file_id: &FileId) -> Option<FileEntry> {
+        self.visible_file_ref(file_id).map(VisibleFileRef::to_entry)
+    }
+
+    pub(crate) fn iter_visible_files(&self) -> impl Iterator<Item = VisibleFileRef<'_>> {
+        self.core_state
+            .files
+            .values()
+            .map(VisibleFileRef::Core)
+            .chain(
+                self.overlay_files
+                    .iter()
+                    .filter(|(id, _)| !self.core_state.files.contains_key(*id))
+                    .map(|(_, row)| VisibleFileRef::Overlay(row.file())),
+            )
+    }
+
+    pub(crate) fn visible_file_count(&self) -> usize {
+        let overlay_only = self
+            .overlay_files
+            .keys()
+            .filter(|id| !self.core_state.files.contains_key(*id))
+            .count();
+        self.core_state.files.len().saturating_add(overlay_only)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_visible_files(&self) -> bool {
+        !self.core_state.files.is_empty()
+            || self
+                .overlay_files
+                .keys()
+                .any(|id| !self.core_state.files.contains_key(id))
     }
 
     pub(crate) fn seed_core_session_from_session(&mut self) {
-        if let Some(meta) = self.read_session(SessionAdapter::meta) {
-            self.core_state.session_meta = meta;
-        } else {
-            self.core_state.session_meta.config = self.config.config.clone();
-        }
+        self.core_state
+            .session_meta
+            .config
+            .clone_from(&self.config.config);
     }
 
     pub(crate) fn apply_core_event(&mut self, event: CoreEvent) {
@@ -186,86 +404,34 @@ impl App {
         self.apply_core_event_with_policy(event, CoreApplyPolicy::for_progress());
     }
 
-    pub(crate) fn refresh_visible_core_file(&mut self, file_id: &FileId) -> Option<(u64, u64)> {
-        let core_file = self.core_state.files.get(file_id)?;
-        let &visible_index = self.visible_file_positions.get(file_id)?;
-        let visible_file = self.files.get_mut(visible_index)?;
-
-        let previous_downloaded = visible_file.downloaded;
-        let previous_name = visible_file.name.clone();
-        let previous_size = visible_file.size;
-        let previous_status = visible_file.status.clone();
-        visible_file.name.clone_from(&core_file.path);
-        visible_file.size = core_file.size;
-        visible_file.downloaded = match &core_file.lifecycle {
-            crate::core::FileLifecycle::Complete => core_file.size,
-            _ => crate::core::visible_completed_bytes_for_display(core_file),
+    pub(crate) fn refresh_visible_core_file(&mut self, file_id: &FileId) {
+        let Some(core_file) = self.core_state.files.get(file_id) else {
+            return;
         };
-        visible_file.status = match &core_file.lifecycle {
-            crate::core::FileLifecycle::Planned | crate::core::FileLifecycle::Queued => {
-                FileStatus::Queued
-            }
-            crate::core::FileLifecycle::Downloading => FileStatus::Downloading,
-            crate::core::FileLifecycle::Complete => FileStatus::Complete,
-            crate::core::FileLifecycle::Failed { message } => FileStatus::Error(message.clone()),
-        };
-        let row_shape_changed = previous_name != visible_file.name
-            || previous_status != visible_file.status
-            || (self.sort.key == super::SortKey::Percent
-                && (previous_downloaded != visible_file.downloaded
-                    || previous_size != visible_file.size));
-        if !visible_file.status.is_downloading()
+        if !core_file.lifecycle.is_downloading()
             && let Some(state) = self.file_ui.get_mut(file_id)
         {
             state.speed = 0;
         }
-        let result = (previous_downloaded, visible_file.downloaded);
-        if row_shape_changed {
-            self.invalidate_visible_rows_cache();
-        }
-        Some(result)
+        self.invalidate_visible_rows_cache();
     }
 
-    pub(crate) fn refresh_visible_progress_file(
-        &mut self,
-        file_id: &FileId,
-        now: std::time::Instant,
-    ) -> Option<u64> {
-        let core_file = self.core_state.files.get(file_id)?;
-        let downloaded = match &core_file.lifecycle {
-            crate::core::FileLifecycle::Complete => core_file.size,
-            _ => crate::core::visible_completed_bytes_for_display(core_file),
+    pub(crate) fn refresh_visible_progress_file(&mut self, file_id: &FileId, now: Instant) {
+        let Some(core_file) = self.core_state.files.get(file_id) else {
+            return;
         };
         let network_downloaded = Self::core_file_network_downloaded(core_file);
-        let complete = core_file.lifecycle.is_complete();
-        let failure_message = core_file.lifecycle.failure_message().map(str::to_owned);
-
-        let &visible_index = self.visible_file_positions.get(file_id)?;
-        let visible_file = self.files.get_mut(visible_index)?;
-        let previous_downloaded = visible_file.downloaded;
-        let previous_status = visible_file.status.clone();
-        visible_file.downloaded = downloaded;
-        visible_file.status = if complete {
-            FileStatus::Complete
-        } else if let Some(message) = failure_message {
-            FileStatus::Error(message)
-        } else {
-            FileStatus::Downloading
-        };
-
-        let accepted = downloaded.saturating_sub(previous_downloaded);
-        let status_changed = previous_status != visible_file.status;
+        let downloading = core_file.lifecycle.is_downloading();
         let state = self.file_ui.entry(file_id.clone()).or_default();
-        if visible_file.status.is_downloading() {
+        if downloading {
             state.rate.record(network_downloaded, now);
             state.speed = state.rate.bytes_per_sec(now);
         } else {
             state.speed = 0;
         }
-        if status_changed || (self.sort.key == super::SortKey::Percent && accepted > 0) {
+        if self.sort.key == super::SortKey::Percent {
             self.invalidate_visible_rows_cache();
         }
-        Some(accepted)
     }
 
     pub(crate) fn apply_core_command(&mut self, command: CoreCommand) {
@@ -297,6 +463,7 @@ impl App {
             reduce(&mut self.core_state, event)
         };
         self.pending_core_state_session_persistence |= defer_core_session_persistence;
+        self.session_active |= defer_core_session_persistence;
         self.apply_core_effects(effects, policy.sync_pending);
         if policy.sync_visible {
             self.sync_visible_files_preserving(selected_row_identity);
@@ -455,7 +622,7 @@ impl App {
     }
 
     pub(crate) fn ensure_session_for_pending_urls(&mut self) {
-        if self.session.is_some() {
+        if self.session_active {
             return;
         }
 
@@ -474,12 +641,22 @@ impl App {
             None,
             &key,
         );
-        let session = SessionSnapshot::new(self.config.config.clone(), credentials);
+        self.core_state.session_meta.credentials = credentials;
+        self.core_state
+            .session_meta
+            .config
+            .clone_from(&self.config.config);
+        self.session_active = true;
+        let session = SessionSnapshot::new(
+            self.core_state.session_meta.config.clone(),
+            self.core_state.session_meta.credentials.clone(),
+        );
+        self.core_state.session_meta = SessionAdapter::meta(&session);
         self.save_session(session);
     }
 
     fn refresh_session_from_core_state(&mut self) {
-        if self.session.is_none() {
+        if !self.session_active {
             return;
         }
         if self.core_state.url_order.is_empty()
@@ -550,29 +727,64 @@ impl App {
         }
         crate::core::reducer::rebuild_derived_state(&mut self.core_state);
         self.invalidate_visible_rows_cache();
-        let _ = self.refresh_visible_core_file(file_id);
+        self.refresh_visible_core_file(file_id);
         self.apply_cached_totals();
+    }
+
+    fn take_buffered_or_build_session_snapshot(&mut self) -> SessionSnapshot {
+        if self.pending_core_state_session_persistence {
+            self.pending_core_state_session_persistence = false;
+            self.pending_session_persistence = None;
+            return snapshot_from_state(&self.core_state);
+        }
+        if let Some(super::PendingSessionPersistence::SaveCurrent {
+            snapshot: Some(snapshot),
+            ..
+        }) = self.pending_session_persistence.take()
+        {
+            return *snapshot;
+        }
+        snapshot_from_state(&self.core_state)
     }
 
     pub(crate) fn mutate_session_and_save<R>(
         &mut self,
         f: impl FnOnce(&mut SessionSnapshot) -> R,
     ) -> Option<R> {
-        self.materialize_deferred_core_session();
-        self.session.clone().map(|mut session| {
-            let result = f(&mut session);
+        if !self.session_active {
+            return None;
+        }
+        let mut session = self.take_buffered_or_build_session_snapshot();
+        let result = f(&mut session);
+        if session.urls.is_empty() && session.packages.is_empty() {
+            self.core_state = state_from_snapshot(&session);
+            self.invalidate_visible_rows_cache();
             let _ = self.persist_session(session);
-            result
-        })
+            return Some(result);
+        }
+        if let Err(error) = validate_snapshot(&session)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+        {
+            log::error!("Failed to save session {}: {error}", session.id);
+            self.status = format!("Failed to save session: {error}");
+            return Some(result);
+        }
+        self.core_state = state_from_snapshot(&session);
+        self.invalidate_visible_rows_cache();
+        let _ = self.persist_session(session);
+        Some(result)
     }
 
-    pub(crate) fn read_session<R>(&self, f: impl FnOnce(&SessionSnapshot) -> R) -> Option<R> {
-        self.session.as_ref().map(f)
-    }
-
-    pub(crate) fn install_session(&mut self, session: SessionSnapshot) {
-        self.session = Some(session);
-        self.seed_core_session_from_session();
+    #[cfg(test)]
+    #[cfg(test)]
+    pub(crate) fn install_session(&mut self, session: &SessionSnapshot) {
+        self.core_state = state_from_snapshot(session);
+        self.core_state
+            .session_meta
+            .config
+            .clone_from(&self.config.config);
+        self.session_active = true;
+        self.invalidate_visible_rows_cache();
     }
 
     pub(crate) fn save_session(&mut self, session: SessionSnapshot) {
@@ -624,7 +836,8 @@ impl App {
         self.restore_restart_snapshot(restart);
 
         let resumed_urls = SessionAdapter::apply_restart(&mut session, restart);
-        for url in resumed_urls {
+        for url in &resumed_urls {
+            self.core_state.url_errors.remove(url);
             let has_files_for_url = restart
                 .state
                 .files
@@ -647,7 +860,10 @@ impl App {
 
     pub(crate) fn sync_session_for_shutdown(&mut self) {
         self.refresh_session_from_core_state();
-        let visible: HashSet<String> = self.files.iter().map(|file| file.id.to_string()).collect();
+        let visible: HashSet<String> = self
+            .iter_visible_files()
+            .map(|file| file.id().to_string())
+            .collect();
         let _ = self.mutate_session_and_save(|session| {
             SessionAdapter::sync_for_shutdown(session, &visible);
         });
@@ -701,11 +917,15 @@ impl App {
             return;
         };
         match pending {
-            super::PendingSessionPersistence::SaveCurrent { queued_at }
-                if !force && queued_at.elapsed() < SESSION_SAVE_DEBOUNCE =>
-            {
+            super::PendingSessionPersistence::SaveCurrent {
+                queued_at,
+                snapshot,
+            } if !force && queued_at.elapsed() < SESSION_SAVE_DEBOUNCE => {
                 self.pending_session_persistence =
-                    Some(super::PendingSessionPersistence::SaveCurrent { queued_at });
+                    Some(super::PendingSessionPersistence::SaveCurrent {
+                        queued_at,
+                        snapshot,
+                    });
             }
             pending => self.flush_deferred_session_persistence(pending),
         }
@@ -713,8 +933,11 @@ impl App {
 
     fn flush_deferred_session_persistence(&mut self, pending: super::PendingSessionPersistence) {
         match pending {
-            super::PendingSessionPersistence::SaveCurrent { .. } => {
-                if let Some(session) = self.session.clone() {
+            super::PendingSessionPersistence::SaveCurrent { snapshot, .. } => {
+                let snapshot = snapshot
+                    .map(|boxed| *boxed)
+                    .or_else(|| self.session_snapshot());
+                if let Some(session) = snapshot {
                     self.persist_session_now(session);
                 }
             }
@@ -733,17 +956,19 @@ impl App {
         {
             self.session_persist_count += 1;
         }
-        self.session_persistence
-            .save(session.clone(), session.state_path());
-        self.install_session(session);
+        self.core_state.session_meta = SessionAdapter::meta(&session);
+        self.session_active = true;
+        let path = session.state_path();
+        self.session_persistence.save(session, path);
     }
 
     pub(super) fn persist_session_deferred(&mut self, session: SessionSnapshot) -> bool {
         let path = session.state_path();
         if session.urls.is_empty() && session.packages.is_empty() {
+            self.core_state.session_meta = SessionAdapter::meta(&session);
+            self.session_active = true;
             self.pending_core_state_session_persistence = false;
             self.pending_session_persistence = Some(super::PendingSessionPersistence::Remove(path));
-            self.install_session(session);
             return true;
         }
 
@@ -756,24 +981,17 @@ impl App {
         }
 
         let queued_at = match self.pending_session_persistence.take() {
-            Some(super::PendingSessionPersistence::SaveCurrent { queued_at }) => queued_at,
+            Some(super::PendingSessionPersistence::SaveCurrent { queued_at, .. }) => queued_at,
             _ => Instant::now(),
         };
+        self.core_state.session_meta = SessionAdapter::meta(&session);
+        self.session_active = true;
         self.pending_core_state_session_persistence = false;
-        self.pending_session_persistence =
-            Some(super::PendingSessionPersistence::SaveCurrent { queued_at });
-        self.install_session(session);
+        self.pending_session_persistence = Some(super::PendingSessionPersistence::SaveCurrent {
+            queued_at,
+            snapshot: Some(Box::new(session)),
+        });
         true
-    }
-
-    fn materialize_deferred_core_session(&mut self) {
-        if !self.pending_core_state_session_persistence {
-            return;
-        }
-        self.pending_core_state_session_persistence = false;
-        self.pending_session_persistence = None;
-        let session = snapshot_from_state(&self.core_state);
-        self.install_session(session);
     }
 
     pub(super) fn persist_core_session_snapshot(&mut self, session: SessionSnapshot) -> bool {
@@ -788,7 +1006,8 @@ impl App {
         self.pending_core_state_session_persistence = false;
         if session.urls.is_empty() && session.packages.is_empty() {
             let path = session.state_path();
-            self.install_session(session);
+            self.core_state.session_meta = SessionAdapter::meta(&session);
+            self.session_active = true;
             #[cfg(test)]
             {
                 self.session_persist_count += 1;

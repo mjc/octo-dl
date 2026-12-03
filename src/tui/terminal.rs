@@ -344,7 +344,7 @@ mod tests {
     fn tick_draw_continues_for_active_transfer_without_dashboard_publish() {
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut app = App::new(9723, tx, true);
-        app.files.push(FileEntry {
+        app.insert_test_file(FileEntry {
             id: "file.bin".into(),
             name: "file.bin".to_string(),
             size: 100,

@@ -5,12 +5,12 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::cmp::Ordering;
 
-use crate::core::{DownloadState, FileId, PackageId, PackageStatus};
+use crate::core::{DownloadState, FileId, FileLifecycle, FileState, PackageId, PackageStatus};
 
 use super::TuiRow;
 use crate::tui::app::{
     ExpandedPackages, FileEntry, FileStatus, FileUiMap, SortDirection, SortKey, SortState,
-    TransientRow,
+    TransientRow, VisibleFileRef,
 };
 
 #[cfg(test)]
@@ -45,14 +45,10 @@ pub fn build_file_sort_key_call_count() -> usize {
 struct PackageProjection<'a> {
     order: usize,
     display_name: &'a str,
-    files: Vec<&'a FileEntry>,
+    files: Vec<&'a FileState>,
 }
 
-fn package_projections<'a>(
-    files: &'a [FileEntry],
-    file_ui: &'a FileUiMap,
-    core_state: &'a DownloadState,
-) -> IndexMap<PackageId, PackageProjection<'a>> {
+fn package_projections(core_state: &DownloadState) -> IndexMap<PackageId, PackageProjection<'_>> {
     let mut projections = core_state
         .packages
         .iter()
@@ -69,11 +65,8 @@ fn package_projections<'a>(
         })
         .collect::<IndexMap<_, _>>();
 
-    for file in files {
-        let Some(package_id) = file_ui.get(&file.id).and_then(|state| state.package_id) else {
-            continue;
-        };
-        if let Some(package) = projections.get_mut(&package_id) {
+    for file in core_state.files.values() {
+        if let Some(package) = projections.get_mut(&file.package_id) {
             package.files.push(file);
         }
     }
@@ -81,12 +74,28 @@ fn package_projections<'a>(
     projections
 }
 
-const fn file_status_rank(status: &FileStatus) -> u8 {
+pub(super) const fn file_status_rank(status: &FileStatus) -> u8 {
     match status {
         FileStatus::Error(_) => 0,
         FileStatus::Downloading => 1,
         FileStatus::Queued => 2,
         FileStatus::Complete => 3,
+    }
+}
+
+pub(super) const fn file_lifecycle_rank(lifecycle: &FileLifecycle) -> u8 {
+    match lifecycle {
+        FileLifecycle::Failed { .. } => 0,
+        FileLifecycle::Downloading => 1,
+        FileLifecycle::Planned | FileLifecycle::Queued => 2,
+        FileLifecycle::Complete => 3,
+    }
+}
+
+const fn visible_file_status_rank(file: VisibleFileRef<'_>) -> u8 {
+    match file {
+        VisibleFileRef::Core(file) => file_lifecycle_rank(&file.lifecycle),
+        VisibleFileRef::Overlay(file) => file_status_rank(&file.status),
     }
 }
 
@@ -176,6 +185,7 @@ pub struct CachedFileSortKey {
     pub(super) package_order: usize,
     pub(super) package_display_name: String,
     pub(super) status_rank: u8,
+    name: String,
     natural_name: NaturalSortKey,
 }
 
@@ -183,8 +193,13 @@ pub(super) fn cached_file_sort_key_matches(
     cached: &CachedFileSortKey,
     package_order: usize,
     package_display_name: &str,
+    name: &str,
+    status_rank: u8,
 ) -> bool {
-    cached.package_order == package_order && cached.package_display_name == package_display_name
+    cached.package_order == package_order
+        && cached.package_display_name == package_display_name
+        && cached.status_rank == status_rank
+        && cached.name == name
 }
 
 pub fn build_file_sort_key(
@@ -199,6 +214,24 @@ pub fn build_file_sort_key(
         package_order,
         package_display_name: package_display_name.to_string(),
         status_rank: file_status_rank(status),
+        name: name.to_string(),
+        natural_name: NaturalSortKey::new(name),
+    }
+}
+
+pub(super) fn build_file_sort_key_for_lifecycle(
+    name: &str,
+    lifecycle: &FileLifecycle,
+    package_order: usize,
+    package_display_name: &str,
+) -> CachedFileSortKey {
+    #[cfg(test)]
+    BUILD_FILE_SORT_KEY_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+    CachedFileSortKey {
+        package_order,
+        package_display_name: package_display_name.to_string(),
+        status_rank: file_lifecycle_rank(lifecycle),
+        name: name.to_string(),
         natural_name: NaturalSortKey::new(name),
     }
 }
@@ -276,14 +309,15 @@ fn sorted_file_indices_with_keys(
     indices
 }
 
-fn file_percent(file: &FileEntry) -> u64 {
-    if file.size == 0 {
+fn file_percent(file: VisibleFileRef<'_>) -> u64 {
+    let size = file.size();
+    if size == 0 {
         0
     } else {
-        file.downloaded
-            .min(file.size)
+        file.downloaded()
+            .min(size)
             .saturating_mul(100)
-            .saturating_div(file.size)
+            .saturating_div(size)
     }
 }
 
@@ -303,7 +337,7 @@ impl NaturalNameRef<'_> {
 
 struct SortableFileEntry<'a> {
     queue_index: usize,
-    file: &'a FileEntry,
+    file: VisibleFileRef<'a>,
     natural_name: Option<NaturalNameRef<'a>>,
 }
 
@@ -318,17 +352,17 @@ fn compare_sortable_entries(
                 cmp_natural_sort_keys(left_key.as_key(), right_key.as_key())
             }
             _ => cmp_natural_sort_keys(
-                &NaturalSortKey::new(&left.file.name),
-                &NaturalSortKey::new(&right.file.name),
+                &NaturalSortKey::new(left.file.name()),
+                &NaturalSortKey::new(right.file.name()),
             ),
         }
-        .then_with(|| left.file.id.cmp(&right.file.id))
+        .then_with(|| left.file.id().cmp(right.file.id()))
     };
 
     let ordering = match sort.key {
         SortKey::Queue => left.queue_index.cmp(&right.queue_index),
         SortKey::Status => {
-            file_status_rank(&left.file.status).cmp(&file_status_rank(&right.file.status))
+            visible_file_status_rank(left.file).cmp(&visible_file_status_rank(right.file))
         }
         SortKey::Name => cmp_names(),
         SortKey::Percent => file_percent(left.file)
@@ -342,20 +376,20 @@ fn compare_sortable_entries(
 }
 
 fn sort_file_entries<'a>(
-    files: impl Iterator<Item = &'a FileEntry>,
+    files: impl Iterator<Item = VisibleFileRef<'a>>,
     file_ui: &'a FileUiMap,
     sort: &SortState,
-) -> Vec<&'a FileEntry> {
+) -> Vec<VisibleFileRef<'a>> {
     let needs_natural_name = sort.key == SortKey::Name || sort.key == SortKey::Percent;
     let mut entries = files
         .enumerate()
         .map(|(queue_index, file)| {
             let natural_name = needs_natural_name.then(|| {
                 file_ui
-                    .get(&file.id)
+                    .get(file.id())
                     .and_then(|ui| ui.sort_key.as_ref())
                     .map_or_else(
-                        || NaturalNameRef::Owned(Box::new(NaturalSortKey::new(&file.name))),
+                        || NaturalNameRef::Owned(Box::new(NaturalSortKey::new(file.name()))),
                         |cached| NaturalNameRef::Borrowed(&cached.natural_name),
                     )
             });
@@ -425,8 +459,9 @@ fn package_percent(package: &PackageProjection<'_>) -> u64 {
             .files
             .iter()
             .fold((0_u64, 0_u64), |(downloaded, size), file| {
+                let visible = VisibleFileRef::Core(file);
                 (
-                    downloaded.saturating_add(file.downloaded.min(file.size)),
+                    downloaded.saturating_add(visible.downloaded().min(file.size)),
                     size.saturating_add(file.size),
                 )
             });
@@ -477,8 +512,29 @@ fn package_has_visible_content(
         .is_some_and(|package_projection| !package_projection.files.is_empty())
 }
 
+fn visible_overlay_rows(
+    file_ui: &FileUiMap,
+    core_state: &DownloadState,
+    overlay_files: &IndexMap<FileId, TransientRow>,
+    sort: &SortState,
+) -> Vec<TuiRow> {
+    let visible_files = overlay_files
+        .iter()
+        .filter(|(id, overlay)| {
+            !core_state.files.contains_key(*id)
+                && !overlay_row_is_hidden_placeholder(overlay.file(), Some(overlay))
+        })
+        .map(|(_, overlay)| VisibleFileRef::Overlay(overlay.file()));
+    sort_file_entries(visible_files, file_ui, sort)
+        .into_iter()
+        .map(|file| TuiRow::File {
+            package_id: None,
+            file_id: file.id().clone(),
+        })
+        .collect()
+}
+
 pub(super) fn visible_rows_for(
-    files: &[FileEntry],
     file_ui: &FileUiMap,
     core_state: &DownloadState,
     overlay_files: &IndexMap<FileId, TransientRow>,
@@ -487,13 +543,22 @@ pub(super) fn visible_rows_for(
 ) -> Vec<TuiRow> {
     #[cfg(test)]
     VISIBLE_ROWS_FOR_CALLS.with(|count| count.set(count.get().saturating_add(1)));
-    let package_projections = package_projections(files, file_ui, core_state);
+    let package_projections = package_projections(core_state);
     if core_state.packages.is_empty() {
-        return sort_file_entries(files.iter(), file_ui, sort)
+        let visible_files = core_state.files.values().map(VisibleFileRef::Core).chain(
+            overlay_files
+                .iter()
+                .filter(|(id, overlay)| {
+                    !core_state.files.contains_key(*id)
+                        && !overlay_row_is_hidden_placeholder(overlay.file(), Some(overlay))
+                })
+                .map(|(_, overlay)| VisibleFileRef::Overlay(overlay.file())),
+        );
+        return sort_file_entries(visible_files, file_ui, sort)
             .into_iter()
             .map(|file| TuiRow::File {
                 package_id: None,
-                file_id: file.id.clone(),
+                file_id: file.id().clone(),
             })
             .collect();
     }
@@ -556,29 +621,24 @@ pub(super) fn visible_rows_for(
             let Some(package) = package_projections.get(&package_id) else {
                 continue;
             };
-            let sorted_files = sort_file_entries(package.files.iter().copied(), file_ui, sort);
+            let sorted_files = sort_file_entries(
+                package.files.iter().copied().map(VisibleFileRef::Core),
+                file_ui,
+                sort,
+            );
             rows.extend(sorted_files.into_iter().map(|file| TuiRow::File {
                 package_id: Some(package_id),
-                file_id: file.id.clone(),
+                file_id: file.id().clone(),
             }));
         }
     }
 
-    rows.extend(
-        sort_file_entries(
-            overlay_files
-                .values()
-                .filter(|overlay| !overlay_row_is_hidden_placeholder(overlay.file(), Some(overlay)))
-                .map(TransientRow::file),
-            file_ui,
-            sort,
-        )
-        .into_iter()
-        .map(|file| TuiRow::File {
-            package_id: None,
-            file_id: file.id.clone(),
-        }),
-    );
+    rows.extend(visible_overlay_rows(
+        file_ui,
+        core_state,
+        overlay_files,
+        sort,
+    ));
     rows
 }
 
@@ -698,18 +758,48 @@ mod tests {
             .collect()
     }
 
+    fn core_file_for_test(
+        package_id: PackageId,
+        id: &str,
+        name: &str,
+        size: u64,
+        lifecycle: FileLifecycle,
+    ) -> FileState {
+        let visible_completed_bytes = if lifecycle.is_complete() { size } else { 0 };
+        FileState {
+            id: id.into(),
+            package_id,
+            source_url: "https://example.test/package".to_string(),
+            path: name.to_string(),
+            size,
+            lifecycle,
+            progress: crate::core::FileProgressState {
+                visible_completed_bytes,
+                ..Default::default()
+            },
+            accounting: crate::core::FileAccounting::CurrentRun,
+        }
+    }
+
     #[test]
     fn ungrouped_files_honor_name_and_direction_sorting() {
-        let files = vec![
-            file("z", "z-complete", 100, 100, FileStatus::Complete),
-            file("a", "a-queued", 100, 0, FileStatus::Queued),
-        ];
         let core = DownloadState::default();
         let file_ui = FileUiMap::default();
-        let overlays = IndexMap::new();
+        let mut overlays = IndexMap::new();
+        for entry in [
+            file("z", "z-complete", 100, 100, FileStatus::Complete),
+            file("a", "a-queued", 100, 0, FileStatus::Queued),
+        ] {
+            overlays.insert(
+                entry.id.clone(),
+                TransientRow::PendingUrl {
+                    source_url: entry.id.to_string(),
+                    file: entry,
+                },
+            );
+        }
 
         let ascending = visible_rows_for(
-            &files,
             &file_ui,
             &core,
             &overlays,
@@ -721,7 +811,6 @@ mod tests {
             },
         );
         let descending = visible_rows_for(
-            &files,
             &file_ui,
             &core,
             &overlays,
@@ -749,15 +838,24 @@ mod tests {
             error: None,
         };
         core.packages.insert(package_id, package);
-        let files = vec![
-            file("complete", "a-complete", 100, 100, FileStatus::Complete),
-            file("queued", "z-queued", 100, 0, FileStatus::Queued),
-        ];
-        let file_ui = files
-            .iter()
-            .map(|entry| {
+        for core_file in [
+            core_file_for_test(
+                package_id,
+                "complete",
+                "a-complete",
+                100,
+                FileLifecycle::Complete,
+            ),
+            core_file_for_test(package_id, "queued", "z-queued", 100, FileLifecycle::Queued),
+        ] {
+            core.files.insert(core_file.id.clone(), core_file);
+        }
+        let file_ui = core
+            .files
+            .keys()
+            .map(|id| {
                 (
-                    entry.id.clone(),
+                    id.clone(),
                     crate::tui::app::FileUiState {
                         package_id: Some(package_id),
                         ..Default::default()
@@ -768,7 +866,6 @@ mod tests {
         let mut expanded = ExpandedPackages::default();
         expanded.insert(package_id);
         let rows = visible_rows_for(
-            &files,
             &file_ui,
             &core,
             &IndexMap::new(),
@@ -797,23 +894,24 @@ mod tests {
                 error: None,
             },
         );
-        let files = vec![
-            file("f10", "file-10.mkv", 100, 0, FileStatus::Queued),
-            file("f2", "file-2.mkv", 100, 0, FileStatus::Queued),
-            file("f02", "file-02.mkv", 100, 0, FileStatus::Queued),
-        ];
-        // Populate CachedFileSortKey up front with the exact natural-order keys; if sorting
-        // bypassed `file_ui`, overriding the cached natural key would not affect the result.
-        let file_ui = files
-            .iter()
+        for core_file in [
+            core_file_for_test(package_id, "f10", "file-10.mkv", 100, FileLifecycle::Queued),
+            core_file_for_test(package_id, "f2", "file-2.mkv", 100, FileLifecycle::Queued),
+            core_file_for_test(package_id, "f02", "file-02.mkv", 100, FileLifecycle::Queued),
+        ] {
+            core.files.insert(core_file.id.clone(), core_file);
+        }
+        let file_ui = core
+            .files
+            .values()
             .map(|entry| {
                 (
                     entry.id.clone(),
                     crate::tui::app::FileUiState {
                         package_id: Some(package_id),
-                        sort_key: Some(build_file_sort_key(
-                            &entry.name,
-                            &entry.status,
+                        sort_key: Some(build_file_sort_key_for_lifecycle(
+                            &entry.path,
+                            &entry.lifecycle,
                             0,
                             "Package",
                         )),
@@ -825,7 +923,6 @@ mod tests {
         let mut expanded = ExpandedPackages::default();
         expanded.insert(package_id);
         let by_name = visible_rows_for(
-            &files,
             &file_ui,
             &core,
             &IndexMap::new(),
@@ -839,7 +936,6 @@ mod tests {
         assert_eq!(file_ids(&by_name), vec!["f2", "f02", "f10"]);
 
         let by_queue_desc = visible_rows_for(
-            &files,
             &file_ui,
             &core,
             &IndexMap::new(),

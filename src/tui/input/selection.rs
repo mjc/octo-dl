@@ -10,10 +10,8 @@ pub(super) fn retry_selected(app: &mut App) {
         }
         Some(TuiRow::File { file_id, .. })
             if app
-                .files
-                .iter()
-                .find(|file| file.id == file_id)
-                .is_some_and(|file| file.status.is_error()) =>
+                .visible_file_ref(&file_id)
+                .is_some_and(|file| file.is_error()) =>
         {
             match app.retry_target(&file_id) {
                 Some(super::super::app::RetryTarget::Url(url)) => {
