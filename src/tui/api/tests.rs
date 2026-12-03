@@ -108,7 +108,7 @@ fn state_with_dashboard(
     state.files = files;
     state.packages = packages;
     let snapshot_bytes = bytes::Bytes::from(
-        super::super::dashboard::dashboard_state_to_postcard(state)
+        super::super::dashboard::dashboard_state_to_postcard(&state)
             .expect("test snapshot should serialize"),
     );
     let (_state_tx, state_rx) = watch::channel(snapshot_bytes);
@@ -241,7 +241,7 @@ fn snapshot_bytes_from_json(snapshot: &str) -> bytes::Bytes {
         })
         .collect();
     bytes::Bytes::from(
-        super::super::dashboard::dashboard_state_to_postcard(state)
+        super::super::dashboard::dashboard_state_to_postcard(&state)
             .expect("test snapshot should serialize"),
     )
 }

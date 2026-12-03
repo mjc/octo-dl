@@ -257,13 +257,6 @@ impl FileStatus {
         }
     }
 
-    pub(crate) const fn is_complete(&self) -> bool {
-        match self {
-            Self::Complete => true,
-            Self::Queued | Self::Downloading | Self::Error(_) => false,
-        }
-    }
-
     pub(crate) const fn is_error(&self) -> bool {
         match self {
             Self::Error(_) => true,

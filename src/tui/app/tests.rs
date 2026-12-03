@@ -328,11 +328,8 @@ fn dashboard_json_contains_visible_file_state_without_internal_fields() {
     let file = &snapshot["files"][0];
 
     assert_eq!(file["id"], "stable/file.bin");
-    assert_eq!(file["status"]["kind"], "downloading");
-    assert_eq!(
-        snapshot["packages"][0]["source_url"],
-        "https://mega.nz/file/abc"
-    );
+    assert_eq!(file["status"], "downloading");
+    assert!(snapshot["packages"].as_array().is_some_and(Vec::is_empty));
     assert_eq!(snapshot["totals"]["total_downloaded"], 0);
     assert_eq!(snapshot["totals"]["total_size"], 0);
     assert_eq!(snapshot["totals"]["run_total_bytes"], 0);

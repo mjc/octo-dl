@@ -8,10 +8,7 @@
 )]
 
 use std::collections::HashSet;
-use std::fmt::Write as _;
-use std::time::Duration;
 
-use indexmap::IndexMap;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::widgets::{Block, Borders, ListState};
 use serde::ser::{SerializeSeq, SerializeStruct, SerializeStructVariant};
@@ -20,8 +17,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::cell::Cell;
 
+use crate::DownloadConfig;
 use crate::core::{FileId, PackageId, PackageStatus};
-use crate::{DownloadConfig, format_bytes, format_duration};
 
 use super::app::{App, FileStatus, Popup};
 use super::package_stats::PackageDisplayStats;
@@ -31,9 +28,9 @@ use super::visible::TuiRow;
 pub(super) struct DashboardLayout {
     pub(super) progress: Rect,
     pub(super) list: Rect,
+    pub(super) list_inner: Rect,
     pub(super) status: Rect,
     pub(super) controls: Rect,
-    pub(super) list_inner: Rect,
 }
 
 pub(super) fn dashboard_layout(area: Rect) -> DashboardLayout {
@@ -50,9 +47,9 @@ pub(super) fn dashboard_layout(area: Rect) -> DashboardLayout {
     DashboardLayout {
         progress: panels[0],
         list: panels[1],
+        list_inner: Block::default().borders(Borders::ALL).inner(panels[1]),
         status: panels[2],
         controls: panels[3],
-        list_inner: Block::default().borders(Borders::ALL).inner(panels[1]),
     }
 }
 
@@ -64,31 +61,8 @@ pub enum DashboardUiMode {
     Attached,
 }
 
-impl Serialize for BinaryDashboardPackagesRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let app = self.0;
-        if app.core_state.packages.is_empty() {
-            let mut seq = serializer.serialize_seq(Some(app.visible_file_count()))?;
-            for file in app.iter_visible_files() {
-                seq.serialize_element(&BinaryLegacyPackageRowRef { app, file })?;
-            }
-            seq.end()
-        } else {
-            let package_rows = binary_core_package_rows(app);
-            let mut seq = serializer.serialize_seq(Some(package_rows.len()))?;
-            for row in package_rows {
-                seq.serialize_element(&row)?;
-            }
-            seq.end()
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "kind")]
+#[serde(rename_all = "snake_case")]
 pub enum DashboardRow {
     Package { package_id: String },
     File { package_id: String, file_id: String },
@@ -110,99 +84,14 @@ impl DashboardRow {
     }
 }
 
-impl Serialize for BinaryCorePackageRowRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let status = if self.stats.downloading || self.stats.verifying {
-            PackageStatus::Downloading
-        } else {
-            self.package.status()
-        };
-        let expanded = self.app.expanded_packages().contains(&self.package.id)
-            || self.package.status().is_failed();
-        let folder_label = (!self.stats.folder_conflict)
-            .then_some(self.stats.folder_label)
-            .flatten();
-        let mut row = serializer.serialize_struct("BinaryDashboardPackageRow", 13)?;
-        row.serialize_field("id", &BinaryDashboardPackageIdRef::Core(self.package.id))?;
-        row.serialize_field("source_url", self.stats.source_url)?;
-        row.serialize_field("display_name", &self.package.display_name)?;
-        row.serialize_field("status", &status)?;
-        row.serialize_field("file_ids", &PackageFileIdsRef(&self.file_ids))?;
-        row.serialize_field("present_files", &self.stats.present_files)?;
-        row.serialize_field("completed_files", &self.stats.completed_files)?;
-        row.serialize_field("downloaded_bytes", &self.stats.downloaded_bytes)?;
-        row.serialize_field("total_bytes", &self.stats.total_bytes)?;
-        row.serialize_field(
-            "percent",
-            &percent(self.stats.downloaded_bytes, self.stats.total_bytes),
-        )?;
-        row.serialize_field("expanded", &expanded)?;
-        row.serialize_field("folder_label", &folder_label)?;
-        row.serialize_field("error", &self.package.error.as_deref())?;
-        row.end()
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "kind")]
+#[serde(rename_all = "snake_case")]
 pub enum DashboardFileStatus {
     Queued,
     Downloading,
     Verifying,
     Complete,
     Error { message: String },
-}
-
-impl Serialize for BinaryLegacyPackageRowRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let file = self.file;
-        let status = if file.is_error() {
-            PackageStatus::Failed
-        } else if file.is_downloading() {
-            PackageStatus::Downloading
-        } else if file.is_complete() {
-            PackageStatus::Complete
-        } else {
-            PackageStatus::Queued
-        };
-        let size = file.size();
-        let file_downloaded = file.downloaded();
-        let downloaded = if file.is_complete() {
-            size
-        } else if size > 0 && file_downloaded >= size {
-            size.saturating_sub(1)
-        } else {
-            file_downloaded.min(size)
-        };
-        let source_url = self
-            .app
-            .overlay_files
-            .get(file.id())
-            .and_then(|overlay| overlay.source_url())
-            .unwrap_or_else(|| file.id().as_str());
-        let mut row = serializer.serialize_struct("BinaryDashboardPackageRow", 13)?;
-        row.serialize_field("id", &BinaryDashboardPackageIdRef::Text(file.id().as_str()))?;
-        row.serialize_field("source_url", source_url)?;
-        row.serialize_field("display_name", file.name())?;
-        row.serialize_field("status", &status)?;
-        row.serialize_field("file_ids", &SingleFileIdRef(file.id()))?;
-        row.serialize_field("present_files", &1_usize)?;
-        row.serialize_field("completed_files", &usize::from(file.is_complete()))?;
-        row.serialize_field("downloaded_bytes", &downloaded)?;
-        row.serialize_field("total_bytes", &size)?;
-        row.serialize_field("percent", &percent(downloaded, size))?;
-        row.serialize_field("expanded", &false)?;
-        row.serialize_field("folder_label", &Option::<&str>::None)?;
-        let error = file.error_message();
-        row.serialize_field("error", &error)?;
-        row.end()
-    }
 }
 
 impl DashboardFileStatus {
@@ -370,283 +259,17 @@ impl DownloadDashboardState {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct BinaryDownloadDashboardState {
-    authenticated: bool,
-    paused: bool,
-    logging_in: bool,
-    login_error: Option<String>,
-    popup: Popup,
-    ui_mode: DashboardUiMode,
-    read_only: bool,
-    status: String,
-    packages: Vec<BinaryDashboardPackageRow>,
-    files: Vec<BinaryDashboardFileRow>,
-    rows: Vec<BinaryDashboardRow>,
-    totals: DashboardTotals,
-    metrics: DashboardMetrics,
-    config: DownloadConfig,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-enum BinaryDashboardPackageId {
-    Core(PackageId),
-    Text(String),
-    Empty,
-}
-
-impl BinaryDashboardPackageId {
-    fn from_dashboard_string(value: String) -> Self {
-        if value.is_empty() {
-            Self::Empty
-        } else if let Ok(package_id) = value.parse() {
-            Self::Core(package_id)
-        } else {
-            Self::Text(value)
-        }
-    }
-
-    fn into_dashboard_string(self) -> String {
-        match self {
-            Self::Core(package_id) => package_id.to_string(),
-            Self::Text(value) => value,
-            Self::Empty => String::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct BinaryDashboardPackageRow {
-    id: BinaryDashboardPackageId,
-    source_url: String,
-    display_name: String,
-    status: PackageStatus,
-    file_ids: Vec<String>,
-    present_files: usize,
-    completed_files: usize,
-    downloaded_bytes: u64,
-    total_bytes: u64,
-    percent: u64,
-    expanded: bool,
-    #[serde(default)]
-    folder_label: Option<String>,
-    #[serde(default)]
-    error: Option<String>,
-}
-
-impl From<BinaryDashboardPackageRow> for DashboardPackageRow {
-    fn from(row: BinaryDashboardPackageRow) -> Self {
-        Self {
-            id: row.id.into_dashboard_string(),
-            source_url: row.source_url,
-            display_name: row.display_name,
-            status: row.status,
-            file_ids: row.file_ids,
-            present_files: row.present_files,
-            completed_files: row.completed_files,
-            downloaded_bytes: row.downloaded_bytes,
-            total_bytes: row.total_bytes,
-            percent: row.percent,
-            expanded: row.expanded,
-            folder_label: row.folder_label,
-            error: row.error,
-        }
-    }
-}
-
-impl From<DashboardPackageRow> for BinaryDashboardPackageRow {
-    fn from(row: DashboardPackageRow) -> Self {
-        Self {
-            id: BinaryDashboardPackageId::from_dashboard_string(row.id),
-            source_url: row.source_url,
-            display_name: row.display_name,
-            status: row.status,
-            file_ids: row.file_ids,
-            present_files: row.present_files,
-            completed_files: row.completed_files,
-            downloaded_bytes: row.downloaded_bytes,
-            total_bytes: row.total_bytes,
-            percent: row.percent,
-            expanded: row.expanded,
-            folder_label: row.folder_label,
-            error: row.error,
-        }
-    }
-}
-
-impl From<BinaryDownloadDashboardState> for DownloadDashboardState {
-    fn from(state: BinaryDownloadDashboardState) -> Self {
-        Self {
-            authenticated: state.authenticated,
-            paused: state.paused,
-            logging_in: state.logging_in,
-            login_error: state.login_error,
-            popup: state.popup,
-            ui_mode: state.ui_mode,
-            read_only: state.read_only,
-            status: state.status,
-            packages: state.packages.into_iter().map(Into::into).collect(),
-            files: state.files.into_iter().map(Into::into).collect(),
-            rows: state.rows.into_iter().map(Into::into).collect(),
-            totals: state.totals,
-            metrics: state.metrics,
-            config: state.config,
-        }
-    }
-}
-
-impl From<DownloadDashboardState> for BinaryDownloadDashboardState {
-    fn from(state: DownloadDashboardState) -> Self {
-        Self {
-            authenticated: state.authenticated,
-            paused: state.paused,
-            logging_in: state.logging_in,
-            login_error: state.login_error,
-            popup: state.popup,
-            ui_mode: state.ui_mode,
-            read_only: state.read_only,
-            status: state.status,
-            packages: state.packages.into_iter().map(Into::into).collect(),
-            files: state.files.into_iter().map(Into::into).collect(),
-            rows: state.rows.into_iter().map(Into::into).collect(),
-            totals: state.totals,
-            metrics: state.metrics,
-            config: state.config,
-        }
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-enum BinaryDashboardRow {
-    Package {
-        package_id: BinaryDashboardPackageId,
-    },
-    File {
-        package_id: BinaryDashboardPackageId,
-        file_id: String,
-    },
-}
-
-impl From<BinaryDashboardRow> for DashboardRow {
-    fn from(row: BinaryDashboardRow) -> Self {
-        match row {
-            BinaryDashboardRow::Package { package_id } => Self::Package {
-                package_id: package_id.into_dashboard_string(),
-            },
-            BinaryDashboardRow::File {
-                package_id,
-                file_id,
-            } => Self::File {
-                package_id: package_id.into_dashboard_string(),
-                file_id,
-            },
-        }
-    }
-}
-
-impl From<DashboardRow> for BinaryDashboardRow {
-    fn from(row: DashboardRow) -> Self {
-        match row {
-            DashboardRow::Package { package_id } => Self::Package {
-                package_id: BinaryDashboardPackageId::from_dashboard_string(package_id),
-            },
-            DashboardRow::File {
-                package_id,
-                file_id,
-            } => Self::File {
-                package_id: BinaryDashboardPackageId::from_dashboard_string(package_id),
-                file_id,
-            },
-        }
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-enum BinaryDashboardFileStatus {
-    Queued,
-    Downloading,
-    Verifying,
-    Complete,
-    Error { message: String },
-}
-
-impl From<BinaryDashboardFileStatus> for DashboardFileStatus {
-    fn from(status: BinaryDashboardFileStatus) -> Self {
-        match status {
-            BinaryDashboardFileStatus::Queued => Self::Queued,
-            BinaryDashboardFileStatus::Downloading => Self::Downloading,
-            BinaryDashboardFileStatus::Verifying => Self::Verifying,
-            BinaryDashboardFileStatus::Complete => Self::Complete,
-            BinaryDashboardFileStatus::Error { message } => Self::Error { message },
-        }
-    }
-}
-
-impl From<DashboardFileStatus> for BinaryDashboardFileStatus {
-    fn from(status: DashboardFileStatus) -> Self {
-        match status {
-            DashboardFileStatus::Queued => Self::Queued,
-            DashboardFileStatus::Downloading => Self::Downloading,
-            DashboardFileStatus::Verifying => Self::Verifying,
-            DashboardFileStatus::Complete => Self::Complete,
-            DashboardFileStatus::Error { message } => Self::Error { message },
-        }
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct BinaryDashboardFileRow {
-    id: String,
-    package_id: BinaryDashboardPackageId,
-    name: String,
-    size: u64,
-    downloaded: u64,
-    speed: u64,
-    status: BinaryDashboardFileStatus,
-    package_label: Option<String>,
-}
-
-impl From<BinaryDashboardFileRow> for DashboardFileRow {
-    fn from(row: BinaryDashboardFileRow) -> Self {
-        Self {
-            id: row.id,
-            package_id: row.package_id.into_dashboard_string(),
-            name: row.name,
-            size: row.size,
-            downloaded: row.downloaded,
-            speed: row.speed,
-            status: row.status.into(),
-            package_label: row.package_label,
-        }
-    }
-}
-
-impl From<DashboardFileRow> for BinaryDashboardFileRow {
-    fn from(row: DashboardFileRow) -> Self {
-        Self {
-            id: row.id,
-            package_id: BinaryDashboardPackageId::from_dashboard_string(row.package_id),
-            name: row.name,
-            size: row.size,
-            downloaded: row.downloaded,
-            speed: row.speed,
-            status: row.status.into(),
-            package_label: row.package_label,
-        }
-    }
-}
-
 pub fn dashboard_state_from_postcard(
     bytes: &[u8],
 ) -> Result<DownloadDashboardState, postcard::Error> {
-    postcard::from_bytes::<BinaryDownloadDashboardState>(bytes).map(Into::into)
+    postcard::from_bytes(bytes)
 }
 
 #[cfg(test)]
 pub fn dashboard_state_to_postcard(
-    state: DownloadDashboardState,
+    state: &DownloadDashboardState,
 ) -> Result<Vec<u8>, postcard::Error> {
-    postcard::to_stdvec(&BinaryDownloadDashboardState::from(state))
+    postcard::to_stdvec(state)
 }
 
 pub struct DashboardChrome<'a> {
@@ -856,12 +479,10 @@ impl From<&FileStatus> for DashboardFileStatus {
 }
 
 #[derive(Serialize)]
-#[cfg(test)]
 struct DashboardStateRef<'a> {
     authenticated: bool,
     paused: bool,
     logging_in: bool,
-    #[serde(default)]
     login_error: Option<&'a str>,
     popup: Popup,
     ui_mode: DashboardUiMode,
@@ -875,107 +496,33 @@ struct DashboardStateRef<'a> {
     config: &'a DownloadConfig,
 }
 
-#[cfg(test)]
 struct DashboardPackagesRef<'a>(&'a App);
 
-struct BinaryDashboardPackagesRef<'a>(&'a App);
-
-#[cfg(test)]
 struct DashboardFilesRef<'a>(&'a App);
 
-#[cfg(test)]
 struct DashboardRowsRef<'a> {
     rows: super::app::VisibleRowsSnapshot<'a>,
 }
 
-#[derive(Serialize)]
-struct BinaryDashboardStateRef<'a> {
-    authenticated: bool,
-    paused: bool,
-    logging_in: bool,
-    login_error: Option<&'a str>,
-    popup: Popup,
-    ui_mode: DashboardUiMode,
-    read_only: bool,
-    status: &'a str,
-    packages: BinaryDashboardPackagesRef<'a>,
-    files: BinaryDashboardFilesRef<'a>,
-    rows: BinaryDashboardRowsRef<'a>,
-    totals: DashboardTotals,
-    metrics: DashboardMetrics,
-    config: &'a DownloadConfig,
-}
-
-struct BinaryDashboardFilesRef<'a>(&'a App);
-
-struct BinaryDashboardRowsRef<'a> {
-    rows: super::app::VisibleRowsSnapshot<'a>,
-}
-
-#[derive(Clone, Copy)]
-struct BinaryDashboardFileProjection<'a> {
-    file: super::app::VisibleFileRef<'a>,
-    package_id: BinaryDashboardPackageIdRef<'a>,
-    status: BinaryDashboardFileStatusRef<'a>,
-    speed: u64,
-    package_label: Option<&'a str>,
-}
-
-struct BinaryDashboardFileRowRef<'a> {
-    projection: BinaryDashboardFileProjection<'a>,
-}
-
-#[derive(Clone, Copy)]
-enum BinaryDashboardFileStatusRef<'a> {
-    Queued,
-    Downloading,
-    Verifying,
-    Complete,
-    Error { message: &'a str },
-}
-
-struct BinaryDashboardRowRef<'a>(&'a TuiRow);
-
-struct BinaryCorePackageRowRef<'a> {
-    app: &'a App,
-    package: &'a crate::core::PackageState,
-    file_ids: Vec<&'a FileId>,
-    stats: PackageDisplayStats<'a>,
-}
-
-struct BinaryCorePackageRowBuilder<'a> {
-    package: &'a crate::core::PackageState,
-    file_ids: Vec<&'a FileId>,
-    stats: PackageDisplayStats<'a>,
-}
-
-struct BinaryLegacyPackageRowRef<'a> {
-    app: &'a App,
-    file: super::app::VisibleFileRef<'a>,
-}
-
-#[cfg(test)]
-struct CorePackageRowRef<'a> {
-    app: &'a App,
-    package: &'a crate::core::PackageState,
-    stats: PackageDisplayStats<'a>,
-}
-
-#[cfg(test)]
-struct LegacyPackageRowRef<'a> {
-    app: &'a App,
-    file: super::app::VisibleFileRef<'a>,
-}
-
-#[cfg(test)]
 struct DashboardFileRowRef<'a> {
     app: &'a App,
     file: super::app::VisibleFileRef<'a>,
 }
 
-struct PackageFileIdsRef<'a>(&'a [&'a FileId]);
+struct CorePackageRowRef<'a> {
+    app: &'a App,
+    package: &'a crate::core::PackageState,
+    file_ids: Vec<&'a FileId>,
+    stats: PackageDisplayStats<'a>,
+}
 
-struct SingleFileIdRef<'a>(&'a FileId);
+struct CorePackageRowBuilder<'a> {
+    package: &'a crate::core::PackageState,
+    file_ids: Vec<&'a FileId>,
+    stats: PackageDisplayStats<'a>,
+}
+
+struct PackageFileIdsRef<'a>(&'a [&'a FileId]);
 
 #[cfg(test)]
 thread_local! {
@@ -997,9 +544,8 @@ pub(super) fn record_package_stats_call() {
     CORE_PACKAGE_STATS_CALLS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case", tag = "kind")]
-#[cfg(test)]
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
 enum DashboardFileStatusRef<'a> {
     Queued,
     Downloading,
@@ -1008,7 +554,6 @@ enum DashboardFileStatusRef<'a> {
     Error { message: &'a str },
 }
 
-#[cfg(test)]
 impl<'a> DashboardStateRef<'a> {
     fn new(app: &'a App, ui_mode: DashboardUiMode, read_only: bool) -> Self {
         Self {
@@ -1036,34 +581,6 @@ impl<'a> DashboardStateRef<'a> {
     }
 }
 
-impl<'a> BinaryDashboardStateRef<'a> {
-    fn new(app: &'a App, ui_mode: DashboardUiMode, read_only: bool) -> Self {
-        Self {
-            authenticated: app.authenticated,
-            paused: app.paused,
-            logging_in: app.login.logging_in,
-            login_error: app.login.error.as_deref(),
-            popup: app.popup,
-            ui_mode,
-            read_only,
-            status: &app.status,
-            packages: BinaryDashboardPackagesRef(app),
-            files: BinaryDashboardFilesRef(app),
-            rows: BinaryDashboardRowsRef {
-                rows: app.visible_rows_snapshot(),
-            },
-            totals: app.dashboard_totals(),
-            metrics: DashboardMetrics {
-                cpu_usage: app.cpu_usage,
-                memory_rss: app.memory_rss,
-                api_port: app.api_port,
-            },
-            config: &app.config.config,
-        }
-    }
-}
-
-#[cfg(test)]
 impl Serialize for DashboardPackagesRef<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -1071,35 +588,18 @@ impl Serialize for DashboardPackagesRef<'_> {
     {
         let app = self.0;
         if app.core_state.packages.is_empty() {
-            let mut seq = serializer.serialize_seq(Some(app.visible_file_count()))?;
-            for file in app.iter_visible_files() {
-                seq.serialize_element(&LegacyPackageRowRef { app, file })?;
-            }
-            seq.end()
-        } else {
-            let package_rows = app
-                .core_state
-                .packages
-                .values()
-                .filter_map(|package| {
-                    let stats = PackageDisplayStats::new(app, package.id);
-                    (stats.present_files > 0).then_some((package, stats))
-                })
-                .collect::<Vec<_>>();
-            let mut seq = serializer.serialize_seq(Some(package_rows.len()))?;
-            for (package, stats) in package_rows {
-                seq.serialize_element(&CorePackageRowRef {
-                    app,
-                    package,
-                    stats,
-                })?;
-            }
-            seq.end()
+            let seq = serializer.serialize_seq(Some(0))?;
+            return seq.end();
         }
+        let package_rows = core_package_rows(app);
+        let mut seq = serializer.serialize_seq(Some(package_rows.len()))?;
+        for row in package_rows {
+            seq.serialize_element(&row)?;
+        }
+        seq.end()
     }
 }
 
-#[cfg(test)]
 impl Serialize for DashboardFilesRef<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -1113,22 +613,6 @@ impl Serialize for DashboardFilesRef<'_> {
     }
 }
 
-impl Serialize for BinaryDashboardFilesRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let mut seq = serializer.serialize_seq(Some(self.0.visible_file_count()))?;
-        for file in self.0.iter_visible_files() {
-            seq.serialize_element(&BinaryDashboardFileRowRef {
-                projection: BinaryDashboardFileProjection::new(self.0, file),
-            })?;
-        }
-        seq.end()
-    }
-}
-
-#[cfg(test)]
 impl Serialize for DashboardRowsRef<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -1143,48 +627,42 @@ impl Serialize for DashboardRowsRef<'_> {
     }
 }
 
-impl Serialize for BinaryDashboardRowsRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let rows = self.rows.as_slice();
-        let mut seq = serializer.serialize_seq(Some(rows.len()))?;
-        for row in rows {
-            seq.serialize_element(&BinaryDashboardRowRef(row))?;
+impl<'a> CorePackageRowRef<'a> {
+    const fn resolved_status(&self) -> PackageStatus {
+        if self.stats.downloading || self.stats.verifying {
+            PackageStatus::Downloading
+        } else {
+            self.package.status()
         }
-        seq.end()
+    }
+
+    fn is_expanded(&self) -> bool {
+        self.app.expanded_packages().contains(&self.package.id) || self.package.status().is_failed()
+    }
+
+    const fn folder_label(&self) -> Option<&'a str> {
+        if self.stats.folder_conflict {
+            None
+        } else {
+            self.stats.folder_label
+        }
     }
 }
 
-#[cfg(test)]
 impl Serialize for CorePackageRowRef<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
-        let status = if self.stats.downloading || self.stats.verifying {
-            PackageStatus::Downloading
-        } else {
-            self.package.status()
-        };
-        let expanded = self.app.expanded_packages().contains(&self.package.id)
-            || self.package.status().is_failed();
-        let folder_label = (!self.stats.folder_conflict)
-            .then_some(self.stats.folder_label)
-            .flatten();
+        let status = self.resolved_status();
+        let expanded = self.is_expanded();
+        let folder_label = self.folder_label();
         let mut row = serializer.serialize_struct("DashboardPackageRow", 13)?;
-        let file_ids = self
-            .app
-            .core_state
-            .package_files(&self.package.id)
-            .map(|file| &file.id)
-            .collect::<Vec<_>>();
         row.serialize_field("id", &DisplayRef(self.package.id))?;
         row.serialize_field("source_url", self.stats.source_url)?;
         row.serialize_field("display_name", &self.package.display_name)?;
         row.serialize_field("status", &status)?;
-        row.serialize_field("file_ids", &PackageFileIdsRef(file_ids.as_slice()))?;
+        row.serialize_field("file_ids", &PackageFileIdsRef(&self.file_ids))?;
         row.serialize_field("present_files", &self.stats.present_files)?;
         row.serialize_field("completed_files", &self.stats.completed_files)?;
         row.serialize_field("downloaded_bytes", &self.stats.downloaded_bytes)?;
@@ -1200,57 +678,6 @@ impl Serialize for CorePackageRowRef<'_> {
     }
 }
 
-#[cfg(test)]
-impl Serialize for LegacyPackageRowRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let file = self.file;
-        let status = if file.is_error() {
-            PackageStatus::Failed
-        } else if file.is_downloading() {
-            PackageStatus::Downloading
-        } else if file.is_complete() {
-            PackageStatus::Complete
-        } else {
-            PackageStatus::Queued
-        };
-        let size = file.size();
-        let file_downloaded = file.downloaded();
-        let downloaded = if file.is_complete() {
-            size
-        } else if size > 0 && file_downloaded >= size {
-            size.saturating_sub(1)
-        } else {
-            file_downloaded.min(size)
-        };
-        let source_url = self
-            .app
-            .overlay_files
-            .get(file.id())
-            .and_then(|overlay| overlay.source_url())
-            .unwrap_or_else(|| file.id().as_str());
-        let mut row = serializer.serialize_struct("DashboardPackageRow", 13)?;
-        row.serialize_field("id", file.id().as_str())?;
-        row.serialize_field("source_url", source_url)?;
-        row.serialize_field("display_name", file.name())?;
-        row.serialize_field("status", &status)?;
-        row.serialize_field("file_ids", &SingleFileIdRef(file.id()))?;
-        row.serialize_field("present_files", &1_usize)?;
-        row.serialize_field("completed_files", &usize::from(file.is_complete()))?;
-        row.serialize_field("downloaded_bytes", &downloaded)?;
-        row.serialize_field("total_bytes", &size)?;
-        row.serialize_field("percent", &percent(downloaded, size))?;
-        row.serialize_field("expanded", &false)?;
-        row.serialize_field("folder_label", &Option::<&str>::None)?;
-        let error = file.error_message();
-        row.serialize_field("error", &error)?;
-        row.end()
-    }
-}
-
-#[cfg(test)]
 impl Serialize for DashboardFileRowRef<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -1285,57 +712,6 @@ impl Serialize for DashboardFileRowRef<'_> {
     }
 }
 
-impl Serialize for BinaryDashboardFileRowRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let file = self.projection.file;
-        let mut row = serializer.serialize_struct("BinaryDashboardFileRow", 8)?;
-        row.serialize_field("id", file.id().as_str())?;
-        row.serialize_field("package_id", &self.projection.package_id)?;
-        row.serialize_field("name", file.name())?;
-        row.serialize_field("size", &file.size())?;
-        row.serialize_field("downloaded", &file.downloaded())?;
-        row.serialize_field("speed", &self.projection.speed)?;
-        row.serialize_field("status", &self.projection.status)?;
-        row.serialize_field("package_label", &self.projection.package_label)?;
-        row.end()
-    }
-}
-
-impl Serialize for BinaryDashboardFileStatusRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::Queued => {
-                serializer.serialize_unit_variant("BinaryDashboardFileStatus", 0, "Queued")
-            }
-            Self::Downloading => {
-                serializer.serialize_unit_variant("BinaryDashboardFileStatus", 1, "Downloading")
-            }
-            Self::Verifying => {
-                serializer.serialize_unit_variant("BinaryDashboardFileStatus", 2, "Verifying")
-            }
-            Self::Complete => {
-                serializer.serialize_unit_variant("BinaryDashboardFileStatus", 3, "Complete")
-            }
-            Self::Error { message } => {
-                let mut row = serializer.serialize_struct_variant(
-                    "BinaryDashboardFileStatus",
-                    4,
-                    "Error",
-                    1,
-                )?;
-                row.serialize_field("message", message)?;
-                row.end()
-            }
-        }
-    }
-}
-
 impl Serialize for PackageFileIdsRef<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -1349,21 +725,8 @@ impl Serialize for PackageFileIdsRef<'_> {
     }
 }
 
-impl Serialize for SingleFileIdRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let mut seq = serializer.serialize_seq(Some(1))?;
-        seq.serialize_element(self.0.as_str())?;
-        seq.end()
-    }
-}
-
-#[cfg(test)]
 struct DashboardRowRef<'a>(&'a TuiRow);
 
-#[cfg(test)]
 impl Serialize for DashboardRowRef<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -1371,8 +734,8 @@ impl Serialize for DashboardRowRef<'_> {
     {
         match self.0 {
             TuiRow::Package(package_id) => {
-                let mut row = serializer.serialize_struct("DashboardRow", 2)?;
-                row.serialize_field("kind", "package")?;
+                let mut row =
+                    serializer.serialize_struct_variant("DashboardRow", 0, "package", 1)?;
                 row.serialize_field("package_id", &DisplayRef(*package_id))?;
                 row.end()
             }
@@ -1380,8 +743,7 @@ impl Serialize for DashboardRowRef<'_> {
                 package_id,
                 file_id,
             } => {
-                let mut row = serializer.serialize_struct("DashboardRow", 3)?;
-                row.serialize_field("kind", "file")?;
+                let mut row = serializer.serialize_struct_variant("DashboardRow", 1, "file", 2)?;
                 row.serialize_field("package_id", &OptionalPackageIdRef(*package_id))?;
                 row.serialize_field("file_id", file_id.as_str())?;
                 row.end()
@@ -1390,42 +752,8 @@ impl Serialize for DashboardRowRef<'_> {
     }
 }
 
-impl Serialize for BinaryDashboardRowRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self.0 {
-            TuiRow::Package(package_id) => {
-                let mut row =
-                    serializer.serialize_struct_variant("BinaryDashboardRow", 0, "Package", 1)?;
-                row.serialize_field(
-                    "package_id",
-                    &BinaryDashboardPackageIdRef::Core(*package_id),
-                )?;
-                row.end()
-            }
-            TuiRow::File {
-                package_id,
-                file_id,
-            } => {
-                let mut row =
-                    serializer.serialize_struct_variant("BinaryDashboardRow", 1, "File", 2)?;
-                row.serialize_field(
-                    "package_id",
-                    &BinaryDashboardOptionalPackageIdRef(*package_id),
-                )?;
-                row.serialize_field("file_id", file_id.as_str())?;
-                row.end()
-            }
-        }
-    }
-}
-
-#[cfg(test)]
 struct DisplayRef<T>(T);
 
-#[cfg(test)]
 impl<T> Serialize for DisplayRef<T>
 where
     T: std::fmt::Display,
@@ -1438,10 +766,8 @@ where
     }
 }
 
-#[cfg(test)]
 struct OptionalPackageIdRef(Option<PackageId>);
 
-#[cfg(test)]
 impl Serialize for OptionalPackageIdRef {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -1455,57 +781,12 @@ impl Serialize for OptionalPackageIdRef {
     }
 }
 
-#[derive(Clone, Copy)]
-enum BinaryDashboardPackageIdRef<'a> {
-    Core(PackageId),
-    Text(&'a str),
-    Empty,
-}
-
-impl Serialize for BinaryDashboardPackageIdRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::Core(package_id) => serializer.serialize_newtype_variant(
-                "BinaryDashboardPackageId",
-                0,
-                "Core",
-                package_id,
-            ),
-            Self::Text(value) => {
-                serializer.serialize_newtype_variant("BinaryDashboardPackageId", 1, "Text", value)
-            }
-            Self::Empty => {
-                serializer.serialize_unit_variant("BinaryDashboardPackageId", 2, "Empty")
-            }
-        }
-    }
-}
-
-struct BinaryDashboardOptionalPackageIdRef(Option<PackageId>);
-
-impl Serialize for BinaryDashboardOptionalPackageIdRef {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self.0 {
-            Some(package_id) => BinaryDashboardPackageIdRef::Core(package_id).serialize(serializer),
-            None => BinaryDashboardPackageIdRef::Empty.serialize(serializer),
-        }
-    }
-}
-
-#[cfg(test)]
 enum PackageIdRef<'a> {
     Core(PackageId),
     Overlay(&'a str),
     Empty,
 }
 
-#[cfg(test)]
 impl Serialize for PackageIdRef<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -1519,25 +800,6 @@ impl Serialize for PackageIdRef<'_> {
     }
 }
 
-#[cfg(test)]
-enum PackageLabelRef<'a> {
-    Borrowed(&'a str),
-    Folder(&'a str),
-}
-
-#[cfg(test)]
-impl Serialize for PackageLabelRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::Borrowed(label) | Self::Folder(label) => serializer.serialize_str(label),
-        }
-    }
-}
-
-#[cfg(test)]
 fn file_status_ref<'a>(
     app: &App,
     file: super::app::VisibleFileRef<'a>,
@@ -1555,72 +817,7 @@ fn file_status_ref<'a>(
     }
 }
 
-impl<'a> BinaryDashboardFileProjection<'a> {
-    fn new(app: &'a App, file: super::app::VisibleFileRef<'a>) -> Self {
-        let core_file = match file {
-            super::app::VisibleFileRef::Core(core_file) => Some(core_file),
-            super::app::VisibleFileRef::Overlay(_) => None,
-        };
-        let overlay_file = match file {
-            super::app::VisibleFileRef::Core(_) => None,
-            super::app::VisibleFileRef::Overlay(_) => app.overlay_files.get(file.id()),
-        };
-        let package_id = core_file
-            .map(|core_file| BinaryDashboardPackageIdRef::Core(core_file.package_id))
-            .or_else(|| {
-                overlay_file
-                    .and_then(|overlay| overlay.source_url().map(BinaryDashboardPackageIdRef::Text))
-            })
-            .unwrap_or(BinaryDashboardPackageIdRef::Empty);
-        let package_label = if let Some(core_file) = core_file {
-            let configured = app
-                .core_state
-                .packages
-                .get(&core_file.package_id)
-                .map(|package| package.display_name.as_str());
-            if configured.is_some_and(|label| {
-                !label.starts_with("http://") && !label.starts_with("https://")
-            }) {
-                configured
-            } else {
-                Some(folder_label_from_path_ref(&core_file.path))
-            }
-        } else {
-            overlay_file.and_then(|overlay| {
-                overlay
-                    .source_url()
-                    .filter(|label| !label.starts_with("http://") && !label.starts_with("https://"))
-                    .or_else(|| Some(folder_label_from_path_ref(&overlay.file().name)))
-            })
-        };
-        let status = if app.is_verification_active(file.id()) {
-            BinaryDashboardFileStatusRef::Verifying
-        } else {
-            match file.status_ref() {
-                super::app::VisibleFileStatusRef::Queued => BinaryDashboardFileStatusRef::Queued,
-                super::app::VisibleFileStatusRef::Downloading => {
-                    BinaryDashboardFileStatusRef::Downloading
-                }
-                super::app::VisibleFileStatusRef::Complete => {
-                    BinaryDashboardFileStatusRef::Complete
-                }
-                super::app::VisibleFileStatusRef::Error(message) => {
-                    BinaryDashboardFileStatusRef::Error { message }
-                }
-            }
-        };
-
-        Self {
-            file,
-            package_id,
-            status,
-            speed: app.file_ui.get(file.id()).map_or(0, |state| state.speed),
-            package_label,
-        }
-    }
-}
-
-fn binary_core_package_rows(app: &App) -> Vec<BinaryCorePackageRowRef<'_>> {
+fn core_package_rows(app: &App) -> Vec<CorePackageRowRef<'_>> {
     let mut package_rows = app
         .core_state
         .packages
@@ -1628,7 +825,7 @@ fn binary_core_package_rows(app: &App) -> Vec<BinaryCorePackageRowRef<'_>> {
         .map(|package| {
             #[cfg(test)]
             record_package_stats_call();
-            BinaryCorePackageRowBuilder {
+            CorePackageRowBuilder {
                 package,
                 file_ids: Vec::with_capacity(package.progress.file_count()),
                 stats: PackageDisplayStats::empty(),
@@ -1655,7 +852,7 @@ fn binary_core_package_rows(app: &App) -> Vec<BinaryCorePackageRowRef<'_>> {
     package_rows
         .into_iter()
         .filter_map(|row| {
-            (row.stats.present_files > 0).then_some(BinaryCorePackageRowRef {
+            (row.stats.present_files > 0).then_some(CorePackageRowRef {
                 app,
                 package: row.package,
                 file_ids: row.file_ids,
@@ -1665,8 +862,7 @@ fn binary_core_package_rows(app: &App) -> Vec<BinaryCorePackageRowRef<'_>> {
         .collect()
 }
 
-#[cfg(test)]
-fn package_label_for_file_ref<'a>(app: &'a App, file_id: &FileId) -> Option<PackageLabelRef<'a>> {
+pub(super) fn package_label_for_file_ref<'a>(app: &'a App, file_id: &FileId) -> Option<&'a str> {
     if let Some(core_file) = app.core_state.files.get(file_id) {
         let configured = app
             .core_state
@@ -1676,20 +872,15 @@ fn package_label_for_file_ref<'a>(app: &'a App, file_id: &FileId) -> Option<Pack
         if configured
             .is_some_and(|label| !label.starts_with("http://") && !label.starts_with("https://"))
         {
-            return configured.map(PackageLabelRef::Borrowed);
+            return configured;
         }
-        return Some(PackageLabelRef::Folder(folder_label_from_path_ref(
-            &core_file.path,
-        )));
+        return Some(folder_label_from_path_ref(&core_file.path));
     }
 
-    app.overlay_files.get(file_id).map(|file| {
+    app.overlay_files.get(file_id).and_then(|file| {
         file.source_url()
             .filter(|label| !label.starts_with("http://") && !label.starts_with("https://"))
-            .map_or_else(
-                || PackageLabelRef::Folder(folder_label_from_path_ref(&file.file().name)),
-                PackageLabelRef::Borrowed,
-            )
+            .or_else(|| Some(folder_label_from_path_ref(&file.file().name)))
     })
 }
 
@@ -1804,7 +995,7 @@ impl App {
         ui_mode: DashboardUiMode,
         read_only: bool,
     ) -> Vec<u8> {
-        postcard::to_stdvec(&BinaryDashboardStateRef::new(self, ui_mode, read_only))
+        postcard::to_stdvec(&DashboardStateRef::new(self, ui_mode, read_only))
             .expect("dashboard state should serialize")
     }
 
@@ -1840,101 +1031,29 @@ impl App {
 
     #[cfg_attr(not(test), allow(dead_code))]
     fn dashboard_packages(&self) -> Vec<DashboardPackageRow> {
-        if !self.core_state.packages.is_empty() {
-            let mut package_files = self
-                .core_state
-                .packages
-                .values()
-                .map(|package| {
-                    (
-                        package.id,
-                        Vec::with_capacity(package.progress.file_count()),
-                    )
-                })
-                .collect::<IndexMap<_, Vec<&crate::core::FileState>>>();
-            for file in self.core_state.files.values() {
-                if let Some(files) = package_files.get_mut(&file.package_id) {
-                    files.push(file);
-                }
-            }
-            return self
-                .core_state
-                .packages
-                .values()
-                .filter_map(|package| {
-                    let package_files = package_files.get(&package.id)?;
-                    if package_files.is_empty() {
-                        return None;
-                    }
-                    let file_ids = package_files
-                        .iter()
-                        .map(|file| file.id.to_string())
-                        .collect::<Vec<_>>();
-                    let stats =
-                        PackageDisplayStats::from_files(self, package_files.iter().copied());
-
-                    Some(DashboardPackageRow {
-                        id: package.id.to_string(),
-                        source_url: stats.source_url.to_string(),
-                        display_name: package.display_name.clone(),
-                        status: if stats.active() {
-                            PackageStatus::Downloading
-                        } else {
-                            package.status()
-                        },
-                        file_ids,
-                        present_files: stats.present_files,
-                        completed_files: stats.completed_files,
-                        downloaded_bytes: stats.downloaded_bytes,
-                        total_bytes: stats.total_bytes,
-                        percent: percent(stats.downloaded_bytes, stats.total_bytes),
-                        expanded: self.expanded_packages().contains(&package.id)
-                            || package.status().is_failed(),
-                        folder_label: stats.folder_label().map(str::to_string),
-                        error: package.error.clone(),
-                    })
-                })
-                .collect();
+        if self.core_state.packages.is_empty() {
+            return Vec::new();
         }
-
-        self.iter_visible_files()
-            .map(|file| {
-                let status = if file.is_error() {
-                    PackageStatus::Failed
-                } else if file.is_downloading() {
-                    PackageStatus::Downloading
-                } else if file.is_complete() {
-                    PackageStatus::Complete
-                } else {
-                    PackageStatus::Queued
-                };
-                let size = file.size();
-                let file_downloaded = file.downloaded();
-                let downloaded = if file.is_complete() {
-                    size
-                } else if size > 0 && file_downloaded >= size {
-                    size.saturating_sub(1)
-                } else {
-                    file_downloaded.min(size)
-                };
+        core_package_rows(self)
+            .into_iter()
+            .map(|row| {
+                let status = row.resolved_status();
+                let expanded = row.is_expanded();
+                let folder_label = row.folder_label().map(str::to_string);
                 DashboardPackageRow {
-                    id: file.id().to_string(),
-                    source_url: self
-                        .overlay_files
-                        .get(file.id())
-                        .and_then(|overlay| overlay.source_url().map(str::to_string))
-                        .unwrap_or_else(|| file.id().to_string()),
-                    display_name: file.name().to_string(),
+                    id: row.package.id.to_string(),
+                    source_url: row.stats.source_url.to_string(),
+                    display_name: row.package.display_name.clone(),
                     status,
-                    file_ids: vec![file.id().to_string()],
-                    present_files: 1,
-                    completed_files: usize::from(file.is_complete()),
-                    downloaded_bytes: downloaded,
-                    total_bytes: size,
-                    percent: percent(downloaded, size),
-                    expanded: false,
-                    folder_label: None,
-                    error: file.error_message().map(str::to_string),
+                    file_ids: row.file_ids.iter().map(ToString::to_string).collect(),
+                    present_files: row.stats.present_files,
+                    completed_files: row.stats.completed_files,
+                    downloaded_bytes: row.stats.downloaded_bytes,
+                    total_bytes: row.stats.total_bytes,
+                    percent: percent(row.stats.downloaded_bytes, row.stats.total_bytes),
+                    expanded,
+                    folder_label,
+                    error: row.package.error.clone(),
                 }
             })
             .collect()
@@ -1947,116 +1066,6 @@ fn percent(downloaded: u64, size: u64) -> u64 {
     } else {
         downloaded.saturating_mul(100).saturating_div(size).min(100)
     }
-}
-
-#[must_use]
-pub fn aggregate_transfer_label(state: &DownloadDashboardState) -> String {
-    if state.totals.current_speed == 0 {
-        return aggregate_activity_label(state);
-    }
-
-    let mut speed = String::with_capacity(16);
-    let _ = write!(speed, "{}/s", format_bytes(state.totals.current_speed));
-    let remaining = state
-        .totals
-        .total_size
-        .saturating_sub(state.totals.total_downloaded);
-    if remaining == 0 {
-        return speed;
-    }
-
-    let eta_secs = remaining.div_ceil(state.totals.current_speed).max(1);
-    let eta = format_duration(Duration::from_secs(eta_secs));
-    let mut label = String::with_capacity(speed.len() + eta.len() + 7);
-    label.push_str(&speed);
-    label.push_str("  eta ");
-    label.push_str(&eta);
-    label
-}
-
-#[must_use]
-pub fn aggregate_activity_label(state: &DownloadDashboardState) -> String {
-    if state.totals.current_speed > 0 || state.files.iter().any(|file| file.status.is_active()) {
-        return "active".to_string();
-    }
-
-    let queued = state
-        .files
-        .iter()
-        .filter(|file| file.status.is_queued())
-        .count();
-    if queued > 0 {
-        let mut label = String::with_capacity(16);
-        let _ = write!(label, "{queued} queued");
-        return label;
-    }
-
-    "idle".to_string()
-}
-
-#[must_use]
-pub fn file_detail(file: &DashboardFileRow) -> String {
-    match &file.status {
-        DashboardFileStatus::Downloading | DashboardFileStatus::Verifying => {
-            #[allow(
-                clippy::cast_precision_loss,
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss
-            )]
-            let pct = if file.size > 0 {
-                ((file.downloaded as f64 / file.size as f64 * 100.0) as u64).min(100)
-            } else {
-                0
-            };
-            let bar = progress_bar(file.downloaded, file.size, 10);
-            let speed = if file.status.is_verifying() {
-                "  verify".to_string()
-            } else if file.speed > 0 {
-                let mut speed = String::with_capacity(18);
-                let _ = write!(speed, "  {}/s", format_bytes(file.speed));
-                speed
-            } else {
-                "  active".to_string()
-            };
-            let mut detail = String::with_capacity(bar.len() + speed.len() + 8);
-            let _ = write!(detail, "[{bar}] {pct}%{speed}");
-            detail
-        }
-        DashboardFileStatus::Queued => "queued".to_string(),
-        DashboardFileStatus::Complete => {
-            let mut detail = String::with_capacity(24);
-            let _ = write!(detail, "{}", format_bytes(file.size));
-            detail.push_str("  done");
-            detail
-        }
-        DashboardFileStatus::Error { message } => message.clone(),
-    }
-}
-
-fn progress_bar(downloaded: u64, total: u64, width: usize) -> String {
-    if total == 0 {
-        let mut bar = String::with_capacity(width * "\u{2591}".len());
-        for _ in 0..width {
-            bar.push('\u{2591}');
-        }
-        return bar;
-    }
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
-    )]
-    let filled = ((downloaded as f64 / total as f64) * width as f64) as usize;
-    let filled = filled.min(width);
-    let empty = width - filled;
-    let mut bar = String::with_capacity(width * "\u{2588}".len());
-    for _ in 0..filled {
-        bar.push('\u{2588}');
-    }
-    for _ in 0..empty {
-        bar.push('\u{2591}');
-    }
-    bar
 }
 
 #[cfg(test)]
@@ -2148,34 +1157,6 @@ mod tests {
         .unwrap();
 
         assert_eq!(core_package_stats_call_count(), 1);
-    }
-
-    #[test]
-    fn borrowed_dashboard_postcard_does_not_embed_core_package_uuid_text() {
-        let (tx, _rx) = mpsc::channel(64);
-        let mut app = App::new(9723, tx, true);
-        resolve_test_package(
-            &mut app,
-            "Package",
-            vec![("one.bin", "folder/one.bin", 100)],
-        );
-        let package_id = app
-            .core_state
-            .packages
-            .keys()
-            .next()
-            .expect("package should exist")
-            .to_string()
-            .into_bytes();
-
-        let bytes = app.borrowed_dashboard_postcard(DashboardUiMode::Tui, false);
-
-        assert!(
-            !bytes
-                .windows(package_id.len())
-                .any(|window| window == package_id.as_slice()),
-            "binary dashboard payload should not embed package UUID text",
-        );
     }
 
     #[test]
@@ -2552,7 +1533,7 @@ mod tests {
 
         let state = app.dashboard_state(DashboardUiMode::Tui, false);
         let json = serde_json::to_string(&state).expect("error snapshots should serialize");
-        assert!(json.contains(r#""kind":"error""#));
+        assert!(json.contains(r#""error":{"message":"network failed"}"#));
         assert!(json.contains(r#""message":"network failed""#));
 
         let decoded: DownloadDashboardState =

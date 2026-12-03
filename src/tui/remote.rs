@@ -721,7 +721,7 @@ mod tests {
         let state =
             DownloadDashboardState::empty(DashboardUiMode::Attached, false, "binary ready", 9723);
         let message = Message::Binary(
-            crate::tui::dashboard::dashboard_state_to_postcard(state)
+            crate::tui::dashboard::dashboard_state_to_postcard(&state)
                 .unwrap()
                 .into(),
         );

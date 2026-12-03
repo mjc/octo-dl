@@ -26,15 +26,6 @@ pub enum VisibleFileStatusRef<'a> {
     Error(&'a str),
 }
 
-impl VisibleFileStatusRef<'_> {
-    pub(crate) const fn is_downloading(&self) -> bool {
-        match self {
-            Self::Downloading => true,
-            Self::Queued | Self::Complete | Self::Error(_) => false,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub enum VisibleFileRef<'a> {
     Core(&'a FileState),
@@ -116,13 +107,6 @@ impl<'a> VisibleFileRef<'a> {
                 FileStatus::Queued => true,
                 FileStatus::Downloading | FileStatus::Complete | FileStatus::Error(_) => false,
             },
-        }
-    }
-
-    pub(crate) const fn is_complete(&self) -> bool {
-        match self {
-            Self::Core(file) => file.lifecycle.is_complete(),
-            Self::Overlay(file) => file.status.is_complete(),
         }
     }
 

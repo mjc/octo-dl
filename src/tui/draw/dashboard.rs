@@ -1,40 +1,539 @@
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    clippy::needless_pass_by_value,
+    clippy::option_if_let_else,
+    clippy::struct_field_names,
+    clippy::too_many_arguments,
+    clippy::too_many_lines
+)]
+
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Span;
-use ratatui::widgets::{Block, Borders, ListState};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Gauge, ListState, Paragraph};
 use rustc_hash::FxHashMap;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::core::PackageStatus;
-use crate::format_bytes;
-use crate::tui::app::Popup;
+use crate::tui::app::{App, Popup};
+#[cfg(test)]
+use crate::tui::dashboard::DashboardFileRow;
 use crate::tui::dashboard::{
-    DashboardChrome, DashboardFileRow, DashboardFileStatus, DashboardPackageRow, DashboardRow,
-    DashboardUiMode, DownloadDashboardState, aggregate_transfer_label as dashboard_transfer_label,
-    clamp_selection, file_detail as dashboard_file_detail,
+    DashboardChrome, DashboardFileStatus, DashboardLayout, DashboardMetrics, DashboardRow,
+    DashboardUiMode, DownloadDashboardState, clamp_selection, dashboard_layout,
+    package_label_for_file_ref,
 };
-use crate::tui::package_name::PackageName;
+use crate::tui::package_name::{PackageName, compact_label};
+use crate::tui::package_stats::PackageDisplayStats;
+use crate::tui::visible::TuiRow;
 
-pub(super) fn draw_dashboard_file_list(
-    frame: &mut Frame,
-    state: &DownloadDashboardState,
-    list_state: &mut ListState,
-    area: Rect,
-) {
-    clamp_selection(list_state, state.rows.len());
-    let block = Block::default().borders(Borders::ALL);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.width == 0 || inner.height == 0 || state.rows.is_empty() {
-        return;
+#[derive(Clone, Copy)]
+struct ListViewport {
+    selected: Option<usize>,
+    offset: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DashboardActivityCounts {
+    file_count: usize,
+    error_count: usize,
+    downloading: usize,
+    verifying: usize,
+    queued: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DashboardFileStatusView<'a> {
+    Queued,
+    Downloading,
+    Verifying,
+    Complete,
+    Error(&'a str),
+}
+
+pub(super) struct DashboardFileView<'a> {
+    name: &'a str,
+    size: u64,
+    downloaded: u64,
+    speed: u64,
+    status: DashboardFileStatusView<'a>,
+    include_package: bool,
+    package_label: Option<&'a str>,
+}
+
+pub(super) struct DashboardPackageView<'a> {
+    display_name: &'a str,
+    folder_label: Option<&'a str>,
+    status: PackageStatus,
+    active: bool,
+    present_files: usize,
+    completed_files: usize,
+    downloaded_bytes: u64,
+    total_bytes: u64,
+    percent: u64,
+    expanded: bool,
+    speed_label: &'a str,
+}
+
+pub(super) enum DashboardRowView<'a> {
+    Package(DashboardPackageView<'a>),
+    File(DashboardFileView<'a>),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DashboardTotalsView {
+    total_downloaded: u64,
+    total_size: u64,
+    files_completed: usize,
+    files_total: usize,
+    current_speed: u64,
+}
+
+pub(super) trait DashboardView {
+    fn authenticated(&self) -> bool;
+    fn paused(&self) -> bool;
+    fn logging_in(&self) -> bool;
+    fn read_only(&self) -> bool;
+    fn ui_mode(&self) -> DashboardUiMode;
+    fn popup(&self) -> Popup;
+    fn status(&self) -> &str;
+    fn metrics(&self) -> DashboardMetrics;
+    fn totals(&self) -> DashboardTotalsView;
+    fn row_count(&self) -> usize;
+    fn activity_counts(&self) -> DashboardActivityCounts;
+    fn selected_error_message(&self, index: usize) -> Option<&str>;
+    fn render_rows(
+        &self,
+        offset: usize,
+        limit: usize,
+        render: &mut dyn FnMut(usize, Option<DashboardRowView<'_>>),
+    );
+}
+
+impl DashboardView for App {
+    fn authenticated(&self) -> bool {
+        self.authenticated
     }
 
+    fn paused(&self) -> bool {
+        self.paused
+    }
+
+    fn logging_in(&self) -> bool {
+        self.login.logging_in
+    }
+
+    fn read_only(&self) -> bool {
+        false
+    }
+
+    fn ui_mode(&self) -> DashboardUiMode {
+        DashboardUiMode::Tui
+    }
+
+    fn popup(&self) -> Popup {
+        self.popup
+    }
+
+    fn status(&self) -> &str {
+        &self.status
+    }
+
+    fn metrics(&self) -> DashboardMetrics {
+        DashboardMetrics {
+            cpu_usage: self.cpu_usage,
+            memory_rss: self.memory_rss,
+            api_port: self.api_port,
+        }
+    }
+
+    fn totals(&self) -> DashboardTotalsView {
+        DashboardTotalsView {
+            total_downloaded: self.total_downloaded,
+            total_size: self.total_size,
+            files_completed: self.files_completed,
+            files_total: self.files_total,
+            current_speed: self.current_speed,
+        }
+    }
+
+    fn row_count(&self) -> usize {
+        self.cached_visible_rows().len()
+    }
+
+    fn activity_counts(&self) -> DashboardActivityCounts {
+        let mut counts = DashboardActivityCounts {
+            file_count: 0,
+            error_count: 0,
+            downloading: 0,
+            verifying: 0,
+            queued: 0,
+        };
+        for file in self.iter_visible_files() {
+            counts.file_count += 1;
+            if self.is_verification_active(file.id()) {
+                counts.verifying += 1;
+            }
+            if file.is_error() {
+                counts.error_count += 1;
+            } else if file.is_downloading() {
+                counts.downloading += 1;
+            } else if file.is_queued() {
+                counts.queued += 1;
+            }
+        }
+        counts
+    }
+
+    fn selected_error_message(&self, index: usize) -> Option<&str> {
+        match self.cached_visible_rows().get(index)? {
+            TuiRow::File { file_id, .. } => self
+                .visible_file_ref(file_id)
+                .and_then(|file| file.error_message()),
+            TuiRow::Package(package_id) => self
+                .core_state
+                .packages
+                .get(package_id)
+                .and_then(|package| package.error.as_deref()),
+        }
+    }
+
+    fn render_rows(
+        &self,
+        offset: usize,
+        limit: usize,
+        render: &mut dyn FnMut(usize, Option<DashboardRowView<'_>>),
+    ) {
+        for (row_index, row) in self
+            .cached_visible_rows()
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .take(limit)
+        {
+            match row {
+                TuiRow::Package(package_id) => {
+                    let Some(package) = self.core_state.packages.get(package_id) else {
+                        render(row_index, None);
+                        continue;
+                    };
+                    let stats = PackageDisplayStats::new(self, *package_id);
+                    let package_status = package.status();
+                    let expanded =
+                        self.expanded_packages().contains(package_id) || package_status.is_failed();
+                    render(
+                        row_index,
+                        Some(DashboardRowView::Package(DashboardPackageView {
+                            display_name: &package.display_name,
+                            folder_label: stats.folder_label(),
+                            status: package_status,
+                            active: stats.active(),
+                            present_files: stats.present_files,
+                            completed_files: stats.completed_files,
+                            downloaded_bytes: stats.downloaded_bytes,
+                            total_bytes: stats.total_bytes,
+                            percent: percent(stats.downloaded_bytes, stats.total_bytes),
+                            expanded,
+                            speed_label: stats.activity_label(package_status),
+                        })),
+                    );
+                }
+                TuiRow::File {
+                    package_id,
+                    file_id,
+                } => {
+                    let Some(file) = self.visible_file_ref(file_id) else {
+                        render(row_index, None);
+                        continue;
+                    };
+                    let status = if self.is_verification_active(file.id()) {
+                        DashboardFileStatusView::Verifying
+                    } else {
+                        match file.status_ref() {
+                            crate::tui::app::VisibleFileStatusRef::Queued => {
+                                DashboardFileStatusView::Queued
+                            }
+                            crate::tui::app::VisibleFileStatusRef::Downloading => {
+                                DashboardFileStatusView::Downloading
+                            }
+                            crate::tui::app::VisibleFileStatusRef::Complete => {
+                                DashboardFileStatusView::Complete
+                            }
+                            crate::tui::app::VisibleFileStatusRef::Error(message) => {
+                                DashboardFileStatusView::Error(message)
+                            }
+                        }
+                    };
+                    let package_label = package_id
+                        .is_none()
+                        .then(|| package_label_for_file_ref(self, file_id))
+                        .flatten();
+                    render(
+                        row_index,
+                        Some(DashboardRowView::File(DashboardFileView {
+                            name: file.name(),
+                            size: file.size(),
+                            downloaded: file.downloaded(),
+                            speed: self.file_speed(file_id),
+                            status,
+                            include_package: package_id.is_none(),
+                            package_label,
+                        })),
+                    );
+                }
+            }
+        }
+    }
+}
+
+impl DashboardView for DownloadDashboardState {
+    fn authenticated(&self) -> bool {
+        self.authenticated
+    }
+
+    fn paused(&self) -> bool {
+        self.paused
+    }
+
+    fn logging_in(&self) -> bool {
+        self.logging_in
+    }
+
+    fn read_only(&self) -> bool {
+        self.read_only
+    }
+
+    fn ui_mode(&self) -> DashboardUiMode {
+        self.ui_mode
+    }
+
+    fn popup(&self) -> Popup {
+        self.popup
+    }
+
+    fn status(&self) -> &str {
+        &self.status
+    }
+
+    fn metrics(&self) -> DashboardMetrics {
+        self.metrics.clone()
+    }
+
+    fn totals(&self) -> DashboardTotalsView {
+        DashboardTotalsView {
+            total_downloaded: self.totals.total_downloaded,
+            total_size: self.totals.total_size,
+            files_completed: self.totals.files_completed,
+            files_total: self.totals.files_total,
+            current_speed: self.totals.current_speed,
+        }
+    }
+
+    fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn activity_counts(&self) -> DashboardActivityCounts {
+        let mut counts = DashboardActivityCounts {
+            file_count: self.files.len(),
+            error_count: 0,
+            downloading: 0,
+            verifying: 0,
+            queued: 0,
+        };
+        for file in &self.files {
+            if file.status.is_verifying() {
+                counts.verifying += 1;
+            }
+            if file.status.is_error() {
+                counts.error_count += 1;
+            } else if file.status.is_downloading() {
+                counts.downloading += 1;
+            } else if file.status.is_queued() {
+                counts.queued += 1;
+            }
+        }
+        counts
+    }
+
+    fn selected_error_message(&self, index: usize) -> Option<&str> {
+        let row = self.rows.get(index)?;
+        match row {
+            DashboardRow::File { file_id, .. } => self
+                .files
+                .iter()
+                .find(|file| file.id == *file_id)
+                .and_then(|file| match &file.status {
+                    DashboardFileStatus::Error { message } => Some(message.as_str()),
+                    DashboardFileStatus::Queued
+                    | DashboardFileStatus::Downloading
+                    | DashboardFileStatus::Verifying
+                    | DashboardFileStatus::Complete => None,
+                }),
+            DashboardRow::Package { package_id } => self
+                .packages
+                .iter()
+                .find(|package| package.id == *package_id)
+                .and_then(|package| package.error.as_deref()),
+        }
+    }
+
+    fn render_rows(
+        &self,
+        offset: usize,
+        limit: usize,
+        render: &mut dyn FnMut(usize, Option<DashboardRowView<'_>>),
+    ) {
+        let packages_by_id = self
+            .packages
+            .iter()
+            .map(|package| (package.id.as_str(), package))
+            .collect::<FxHashMap<_, _>>();
+        let files_by_id = self
+            .files
+            .iter()
+            .map(|file| (file.id.as_str(), file))
+            .collect::<FxHashMap<_, _>>();
+        for (row_index, row) in self.rows.iter().enumerate().skip(offset).take(limit) {
+            match row {
+                DashboardRow::Package { package_id } => {
+                    let Some(package) = packages_by_id.get(package_id.as_str()) else {
+                        render(row_index, None);
+                        continue;
+                    };
+                    let verifying = package.file_ids.iter().any(|file_id| {
+                        files_by_id
+                            .get(file_id.as_str())
+                            .is_some_and(|file| file.status.is_verifying())
+                    });
+                    let speed_label = if verifying {
+                        "verify"
+                    } else if package.status.is_downloading() {
+                        "active"
+                    } else {
+                        ""
+                    };
+                    render(
+                        row_index,
+                        Some(DashboardRowView::Package(DashboardPackageView {
+                            display_name: &package.display_name,
+                            folder_label: package.folder_label.as_deref(),
+                            status: package.status,
+                            active: package.status.is_downloading() || verifying,
+                            present_files: package.present_files,
+                            completed_files: package.completed_files,
+                            downloaded_bytes: package.downloaded_bytes,
+                            total_bytes: package.total_bytes,
+                            percent: package.percent,
+                            expanded: package.expanded,
+                            speed_label,
+                        })),
+                    );
+                }
+                DashboardRow::File {
+                    package_id,
+                    file_id,
+                } => {
+                    let Some(file) = files_by_id.get(file_id.as_str()) else {
+                        render(row_index, None);
+                        continue;
+                    };
+                    let include_package = package_id.is_empty() && !file.package_id.is_empty();
+                    render(
+                        row_index,
+                        Some(DashboardRowView::File(DashboardFileView {
+                            name: &file.name,
+                            size: file.size,
+                            downloaded: file.downloaded,
+                            speed: file.speed,
+                            status: DashboardFileStatusView::from_snapshot(&file.status),
+                            include_package,
+                            package_label: file.package_label.as_deref(),
+                        })),
+                    );
+                }
+            }
+        }
+    }
+}
+
+impl<'a> DashboardFileStatusView<'a> {
+    fn from_snapshot(status: &'a DashboardFileStatus) -> Self {
+        match status {
+            DashboardFileStatus::Queued => Self::Queued,
+            DashboardFileStatus::Downloading => Self::Downloading,
+            DashboardFileStatus::Verifying => Self::Verifying,
+            DashboardFileStatus::Complete => Self::Complete,
+            DashboardFileStatus::Error { message } => Self::Error(message),
+        }
+    }
+
+    const fn is_verifying(self) -> bool {
+        match self {
+            Self::Verifying => true,
+            Self::Queued | Self::Downloading | Self::Complete | Self::Error(_) => false,
+        }
+    }
+
+    const fn is_downloading(self) -> bool {
+        match self {
+            Self::Downloading => true,
+            Self::Queued | Self::Verifying | Self::Complete | Self::Error(_) => false,
+        }
+    }
+}
+
+pub(super) fn draw_interactive_dashboard(frame: &mut Frame, app: &mut App) {
+    app.ensure_visible_rows_cache();
+    let layout = dashboard_layout(frame.area());
+    let row_count = app.cached_visible_rows().len();
+    let viewport = sync_list_viewport(
+        &mut app.file_list_state,
+        row_count,
+        usize::from(layout.list_inner.height),
+    );
+    let chrome = DashboardChrome {
+        url_input: &app.url_input,
+        url_input_cursor: app.url_input_cursor,
+        url_input_active: app.url_input_active,
+    };
+    draw_dashboard_view(frame, app, &chrome, &layout, viewport);
+}
+
+pub fn draw_dashboard(
+    frame: &mut Frame,
+    state: &DownloadDashboardState,
+    chrome: &DashboardChrome<'_>,
+    list_state: &mut ListState,
+) {
+    let layout = dashboard_layout(frame.area());
+    let viewport = sync_list_viewport(
+        list_state,
+        state.rows.len(),
+        usize::from(layout.list_inner.height),
+    );
+    draw_dashboard_view(frame, state, chrome, &layout, viewport);
+}
+
+fn sync_list_viewport(
+    list_state: &mut ListState,
+    row_count: usize,
+    visible_height: usize,
+) -> ListViewport {
+    clamp_selection(list_state, row_count);
     let selected = list_state.selected();
-    let visible_height = usize::from(inner.height);
+    if row_count == 0 || visible_height == 0 {
+        return ListViewport {
+            selected,
+            offset: 0,
+        };
+    }
     if let Some(selected) = selected {
         let offset = list_state.offset_mut();
         if selected < *offset {
@@ -43,71 +542,248 @@ pub(super) fn draw_dashboard_file_list(
             *offset = selected.saturating_sub(visible_height.saturating_sub(1));
         }
     }
-    let offset = list_state.offset().min(state.rows.len().saturating_sub(1));
+    let offset = list_state.offset().min(row_count.saturating_sub(1));
     *list_state.offset_mut() = offset;
+    ListViewport { selected, offset }
+}
 
-    let render_width = usize::from(inner.width);
-    let content_width = usize::from(area.width.saturating_sub(4));
-    let blank = " ".repeat(render_width);
-    let packages_by_id = state
-        .packages
-        .iter()
-        .map(|package| (package.id.clone(), package))
-        .collect::<FxHashMap<_, _>>();
-    let files_by_id = state
-        .files
-        .iter()
-        .map(|file| (file.id.clone(), file))
-        .collect::<FxHashMap<_, _>>();
-    for (line, row_index) in (offset..state.rows.len()).take(visible_height).enumerate() {
+fn draw_dashboard_view<V: DashboardView + ?Sized>(
+    frame: &mut Frame,
+    view: &V,
+    chrome: &DashboardChrome<'_>,
+    layout: &DashboardLayout,
+    viewport: ListViewport,
+) {
+    let area = frame.area();
+    let title = match view.ui_mode() {
+        DashboardUiMode::Headless => " octo-dl headless ",
+        DashboardUiMode::Tui => " octo-dl ",
+        DashboardUiMode::Attached => " octo-dl attached ",
+    };
+    let metrics = view.metrics();
+    let paused = view.paused();
+    let read_only = view.read_only();
+    let mut title_right = String::with_capacity(64);
+    let _ = write!(
+        title_right,
+        " {}% CPU | ",
+        (metrics.cpu_usage as u16).min(999),
+    );
+    push_byte_label(&mut title_right, metrics.memory_rss);
+    let _ = write!(title_right, " RAM | API: {}", metrics.api_port);
+    if paused {
+        title_right.push_str(" | PAUSED");
+    }
+    if read_only {
+        title_right.push_str(" | READ-ONLY");
+    }
+
+    let border_color = if paused { Color::Yellow } else { Color::Cyan };
+    let outer = Block::default()
+        .title(title)
+        .title_alignment(Alignment::Left)
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(border_color));
+    frame.render_widget(outer, area);
+
+    let right_x = area
+        .x
+        .saturating_add(area.width)
+        .saturating_sub(u16::try_from(title_right.len()).unwrap_or(u16::MAX) + 1);
+    if right_x > area.x + 1 {
+        frame.render_widget(
+            Paragraph::new(title_right).style(Style::default().fg(border_color)),
+            Rect::new(
+                right_x,
+                area.y,
+                area.width.saturating_sub(right_x - area.x),
+                1,
+            ),
+        );
+    }
+
+    let show_url_input = !read_only && view.popup() == Popup::None && chrome.url_input_active;
+    if show_url_input {
+        let url_block = Block::default()
+            .title(" Add URL(s): editing ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Yellow));
+        let url_inner = url_block.inner(layout.progress);
+        let (url_value, cursor_col) =
+            focused_url_input_view(chrome.url_input, chrome.url_input_cursor, url_inner.width);
+        frame.render_widget(
+            Paragraph::new(url_value)
+                .block(url_block)
+                .style(Style::default().fg(Color::White)),
+            layout.progress,
+        );
+        if let Some(cursor_col) = cursor_col
+            && url_inner.height > 0
+        {
+            frame.set_cursor_position(Position::new(url_inner.x + cursor_col, url_inner.y));
+        }
+    } else {
+        render_aggregate_progress(frame, view, layout.progress);
+    }
+
+    draw_dashboard_list_view(frame, view, viewport, layout.list);
+
+    let status_line = Paragraph::new(Line::from(dashboard_status_line_view(
+        view,
+        layout.status.width,
+        viewport.selected,
+    )))
+    .style(Style::default().fg(Color::White));
+    frame.render_widget(status_line, layout.status);
+
+    let controls = if read_only {
+        truncate_end(
+            "up/down:select  enter:open  q:quit  read-only",
+            usize::from(layout.controls.width),
+        )
+    } else {
+        controls_label_view(view, chrome, layout.controls.width)
+    };
+    let controls_bar = Paragraph::new(controls)
+        .style(Style::default().fg(Color::DarkGray))
+        .alignment(Alignment::Center);
+    frame.render_widget(controls_bar, layout.controls);
+}
+
+#[cfg(test)]
+pub(super) fn draw_dashboard_file_list(
+    frame: &mut Frame,
+    state: &DownloadDashboardState,
+    list_state: &mut ListState,
+    area: Rect,
+) {
+    let block = Block::default().borders(Borders::ALL);
+    let visible_height = usize::from(block.inner(area).height);
+    let viewport = sync_list_viewport(list_state, state.rows.len(), visible_height);
+    draw_dashboard_list_view(frame, state, viewport, area);
+}
+
+fn draw_dashboard_list_view<V: DashboardView + ?Sized>(
+    frame: &mut Frame,
+    view: &V,
+    viewport: ListViewport,
+    area: Rect,
+) {
+    let block = Block::default().borders(Borders::ALL);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let rows_len = view.row_count();
+    if inner.width == 0 || inner.height == 0 || rows_len == 0 {
+        return;
+    }
+
+    let visible_height = usize::from(inner.height);
+    let content_width = usize::from(inner.width);
+    let blank = " ".repeat(content_width);
+    view.render_rows(viewport.offset, visible_height, &mut |row_index, row| {
+        let line = row_index.saturating_sub(viewport.offset);
         let y = inner.y + u16::try_from(line).unwrap_or(0);
-        let selected_row = selected == Some(row_index);
+        let selected_row = viewport.selected == Some(row_index);
         frame.buffer_mut().set_stringn(
             inner.x,
             y,
             &blank,
-            render_width,
+            content_width,
             highlight_fill_style(selected_row),
         );
-
-        match &state.rows[row_index] {
-            DashboardRow::Package { package_id } => {
-                if let Some(package) = packages_by_id.get(package_id) {
-                    render_dashboard_package_row(
-                        frame,
-                        package,
-                        package.file_ids.iter().any(|file_id| {
-                            files_by_id
-                                .get(file_id)
-                                .is_some_and(|file| file.status.is_verifying())
-                        }),
-                        inner.x,
-                        y,
-                        content_width,
-                        selected_row,
-                    );
-                }
+        match row {
+            Some(DashboardRowView::Package(package)) => {
+                render_package_row(frame, &package, inner.x, y, content_width, selected_row);
             }
-            DashboardRow::File {
-                package_id,
-                file_id,
-            } => {
-                if let Some(file) = files_by_id.get(file_id) {
-                    render_dashboard_file_row(
-                        frame,
-                        file,
-                        package_id.is_empty() && !file.package_id.is_empty(),
-                        inner.x,
-                        y,
-                        content_width,
-                        selected_row,
-                    );
-                }
+            Some(DashboardRowView::File(file)) => {
+                render_file_row(frame, &file, inner.x, y, content_width, selected_row);
             }
+            None => {}
         }
-    }
+    });
 }
 
+fn render_aggregate_progress<V: DashboardView + ?Sized>(frame: &mut Frame, view: &V, area: Rect) {
+    let totals = view.totals();
+    let ratio = if totals.total_size > 0 {
+        (totals.total_downloaded as f64 / totals.total_size as f64).min(1.0)
+    } else {
+        0.0
+    };
+    let pct = (ratio * 100.0) as u16;
+    let gauge = Gauge::default()
+        .block(Block::default().borders(Borders::ALL))
+        .gauge_style(Style::default().fg(Color::Green))
+        .ratio(ratio)
+        .label(aggregate_progress_label_view(view, pct, area.width));
+    frame.render_widget(gauge, area);
+}
+
+fn render_file_row(
+    frame: &mut Frame,
+    file: &DashboardFileView<'_>,
+    x: u16,
+    y: u16,
+    content_width: usize,
+    selected: bool,
+) {
+    if content_width < 5 {
+        return;
+    }
+    let (icon, color) = match file.status {
+        DashboardFileStatusView::Downloading => ("\u{25cf}", Color::Yellow),
+        DashboardFileStatusView::Verifying => ("\u{25cf}", Color::Blue),
+        DashboardFileStatusView::Queued => ("\u{25cb}", Color::DarkGray),
+        DashboardFileStatusView::Complete => ("\u{2713}", Color::Green),
+        DashboardFileStatusView::Error(_) => ("\u{2717}", Color::Red),
+    };
+    let detail_color = if file.status.is_verifying() {
+        Color::Blue
+    } else if file.status.is_downloading() {
+        Color::Yellow
+    } else {
+        Color::DarkGray
+    };
+    let detail = FileDetail::from_view(file);
+    let prefix_width = 5;
+    let detail_width = detail
+        .width()
+        .min(content_width / 2)
+        .min(content_width.saturating_sub(prefix_width));
+    let owned_display_name;
+    let display_name = if file.include_package
+        && let Some(label) = file.package_label
+    {
+        owned_display_name = prefixed_file_label(label, file.name);
+        owned_display_name.as_str()
+    } else {
+        file.name
+    };
+    let slots = RowSlots::new(
+        content_width,
+        prefix_width,
+        detail_width,
+        text_width(display_name),
+    );
+    let row_style = selected_style(Style::default().fg(color), selected);
+    let detail_style = selected_style(Style::default().fg(detail_color), selected);
+    let mut cursor = x;
+    render_text(frame, &mut cursor, y, "   ", row_style);
+    render_text(frame, &mut cursor, y, icon, row_style);
+    render_text(frame, &mut cursor, y, " ", row_style);
+    render_truncated_text(
+        frame,
+        &mut cursor,
+        y,
+        display_name,
+        slots.name_width,
+        row_style,
+    );
+    cursor = cursor.saturating_add(u16::try_from(slots.filler_width).unwrap_or(u16::MAX));
+    detail.render(frame, &mut cursor, y, slots.detail_width, detail_style);
+}
+
+#[cfg(test)]
 fn render_dashboard_file_row(
     frame: &mut Frame,
     file: &DashboardFileRow,
@@ -117,73 +793,73 @@ fn render_dashboard_file_row(
     content_width: usize,
     selected: bool,
 ) {
-    if content_width < 5 {
-        return;
-    }
-    let color = match &file.status {
-        DashboardFileStatus::Downloading => Color::Yellow,
-        DashboardFileStatus::Verifying => Color::Blue,
-        DashboardFileStatus::Queued => Color::DarkGray,
-        DashboardFileStatus::Complete => Color::Green,
-        DashboardFileStatus::Error { .. } => Color::Red,
+    let view = DashboardFileView {
+        name: &file.name,
+        size: file.size,
+        downloaded: file.downloaded,
+        speed: file.speed,
+        status: DashboardFileStatusView::from_snapshot(&file.status),
+        include_package,
+        package_label: file.package_label.as_deref(),
     };
-    let detail_color = match &file.status {
-        DashboardFileStatus::Downloading => Color::Yellow,
-        DashboardFileStatus::Verifying => Color::Blue,
-        _ => Color::DarkGray,
-    };
-    let prefix = match &file.status {
-        DashboardFileStatus::Downloading | DashboardFileStatus::Verifying => "   \u{25cf} ",
-        DashboardFileStatus::Queued => "   \u{25cb} ",
-        DashboardFileStatus::Complete => "   \u{2713} ",
-        DashboardFileStatus::Error { .. } => "   \u{2717} ",
-    };
-    let prefix_width = 5;
-    let detail = dashboard_file_detail(file);
-    let detail_width = text_width(&detail)
-        .min(content_width / 2)
-        .min(content_width.saturating_sub(prefix_width));
-    let detail = truncate_end(&detail, detail_width);
-    let display_name = if include_package {
-        file.package_label.as_deref().map_or_else(
-            || Cow::Borrowed(file.name.as_str()),
-            |label| Cow::Owned(package_prefix_label(label) + &file.name),
-        )
-    } else {
-        Cow::Borrowed(file.name.as_str())
-    };
-    let name = truncate_end(
-        display_name.as_ref(),
-        content_width
-            .saturating_sub(prefix_width)
-            .saturating_sub(text_width(detail.as_ref()))
-            .saturating_sub(1),
-    );
-    let name_width = text_width(name.as_ref());
-    let filler_width = content_width
-        .saturating_sub(prefix_width)
-        .saturating_sub(name_width)
-        .saturating_sub(text_width(detail.as_ref()));
-    let row_style = highlight_style(color, selected);
-    let detail_style = highlight_style(detail_color, selected);
-    let mut cursor = x;
-    write_text(frame, &mut cursor, y, prefix, prefix_width, row_style);
-    write_text(frame, &mut cursor, y, name.as_ref(), name_width, row_style);
-    cursor = cursor.saturating_add(u16::try_from(filler_width).unwrap_or(u16::MAX));
-    write_text(
-        frame,
-        &mut cursor,
-        y,
-        detail.as_ref(),
-        text_width(detail.as_ref()),
-        detail_style,
-    );
+    render_file_row(frame, &view, x, y, content_width, selected);
 }
 
-fn render_dashboard_package_row(
+#[cfg(test)]
+pub(super) fn render_app_file_row(
     frame: &mut Frame,
-    package: &DashboardPackageRow,
-    verifying: bool,
+    app: &App,
+    include_package: bool,
+    file_id: &crate::core::FileId,
+    x: u16,
+    y: u16,
+    content_width: usize,
+    selected: bool,
+) {
+    let Some(file) = app.visible_file_ref(file_id) else {
+        return;
+    };
+    let status = if app.is_verification_active(file_id) {
+        DashboardFileStatusView::Verifying
+    } else {
+        match file.status_ref() {
+            crate::tui::app::VisibleFileStatusRef::Queued => DashboardFileStatusView::Queued,
+            crate::tui::app::VisibleFileStatusRef::Downloading => {
+                DashboardFileStatusView::Downloading
+            }
+            crate::tui::app::VisibleFileStatusRef::Complete => DashboardFileStatusView::Complete,
+            crate::tui::app::VisibleFileStatusRef::Error(message) => {
+                DashboardFileStatusView::Error(message)
+            }
+        }
+    };
+    let view = DashboardFileView {
+        name: file.name(),
+        size: file.size(),
+        downloaded: file.downloaded(),
+        speed: app.file_speed(file_id),
+        status,
+        include_package,
+        package_label: include_package
+            .then(|| package_label_for_file_ref(app, file_id))
+            .flatten(),
+    };
+    render_file_row(frame, &view, x, y, content_width, selected);
+}
+
+fn prefixed_file_label(prefix_label: &str, file_name: &str) -> String {
+    let compact = compact_label(prefix_label);
+    let mut prefixed = String::with_capacity(compact.len() + file_name.len() + 3);
+    prefixed.push('[');
+    prefixed.push_str(compact);
+    prefixed.push_str("] ");
+    prefixed.push_str(file_name);
+    prefixed
+}
+
+fn render_package_row(
+    frame: &mut Frame,
+    package: &DashboardPackageView<'_>,
     x: u16,
     y: u16,
     content_width: usize,
@@ -192,64 +868,74 @@ fn render_dashboard_package_row(
     if content_width < 5 {
         return;
     }
-    let (icon, color) = package_status_style(package.status, package.percent);
+    let (icon, mut color) = package_status_style(package.status, package.percent);
+    if package.active {
+        color = Color::Yellow;
+    }
     let marker = if package.present_files > 1 {
         if package.expanded { "-" } else { "+" }
     } else {
         " "
     };
-    let speed_label = if verifying {
-        "verify"
-    } else if package.status.is_downloading() {
-        "active"
-    } else {
-        ""
+    let detail = PackageDetail {
+        completed: package.completed_files,
+        present: package.present_files,
+        downloaded: package.downloaded_bytes,
+        total_bytes: package.total_bytes,
+        percent: package.percent,
+        speed_label: package.speed_label,
     };
-    let detail = dashboard_package_detail(package, speed_label, content_width);
     let prefix_width = 5;
-    let detail_width = text_width(&detail)
-        .min(content_width / 2)
+    let detail_width = detail
+        .width(content_width / 2)
         .min(content_width.saturating_sub(prefix_width));
-    let detail = truncate_end(&detail, detail_width);
-    let detail_width = text_width(&detail);
-    let name = truncate_end(
-        &display_dashboard_package_name(package),
-        content_width
-            .saturating_sub(prefix_width)
-            .saturating_sub(detail_width)
-            .saturating_sub(1),
-    );
-    let name_width = text_width(&name);
-    let filler_width = content_width
-        .saturating_sub(prefix_width)
-        .saturating_sub(name_width)
-        .saturating_sub(detail_width);
-    let row_style = highlight_style(color, selected);
-    let detail_style = highlight_style(Color::DarkGray, selected);
+    let name = PackageName::new(package.display_name, package.folder_label);
+    let slots = RowSlots::new(content_width, prefix_width, detail_width, name.width());
+    let mut row_style = Style::default().fg(color);
+    if selected {
+        row_style = row_style.bg(Color::DarkGray).add_modifier(Modifier::BOLD);
+    }
+    let detail_style = selected_style(Style::default().fg(Color::DarkGray), selected);
     let mut cursor = x;
-    write_text(frame, &mut cursor, y, " ", 1, row_style);
-    write_text(frame, &mut cursor, y, marker, 1, row_style);
-    write_text(frame, &mut cursor, y, " ", 1, row_style);
-    write_text(frame, &mut cursor, y, icon, 1, row_style);
-    write_text(frame, &mut cursor, y, " ", 1, row_style);
-    write_text(frame, &mut cursor, y, name.as_ref(), name_width, row_style);
-    cursor = cursor.saturating_add(u16::try_from(filler_width).unwrap_or(u16::MAX));
-    write_text(
-        frame,
-        &mut cursor,
-        y,
-        detail.as_ref(),
-        detail_width,
-        detail_style,
-    );
+    render_text(frame, &mut cursor, y, " ", row_style);
+    render_text(frame, &mut cursor, y, marker, row_style);
+    render_text(frame, &mut cursor, y, " ", row_style);
+    render_text(frame, &mut cursor, y, icon, row_style);
+    render_text(frame, &mut cursor, y, " ", row_style);
+    render_package_name(frame, &name, &mut cursor, y, slots.name_width, row_style);
+    cursor = cursor.saturating_add(u16::try_from(slots.filler_width).unwrap_or(u16::MAX));
+    detail.render(frame, &mut cursor, y, slots.detail_width, detail_style);
 }
 
-fn write_text(frame: &mut Frame, x: &mut u16, y: u16, text: &str, width: usize, style: Style) {
-    if text.is_empty() || width == 0 {
-        return;
+pub(super) struct RowSlots {
+    pub(super) name_width: usize,
+    pub(super) detail_width: usize,
+    pub(super) filler_width: usize,
+}
+
+impl RowSlots {
+    pub(super) fn new(
+        content_width: usize,
+        prefix_width: usize,
+        detail_width: usize,
+        natural_name_width: usize,
+    ) -> Self {
+        let name_limit = content_width
+            .saturating_sub(prefix_width)
+            .saturating_sub(detail_width)
+            .saturating_sub(1);
+        let name_width = natural_name_width.min(name_limit);
+        let detail_width = detail_width.min(content_width.saturating_sub(prefix_width));
+        let filler_width = content_width
+            .saturating_sub(prefix_width)
+            .saturating_sub(name_width)
+            .saturating_sub(detail_width);
+        Self {
+            name_width,
+            detail_width,
+            filler_width,
+        }
     }
-    frame.buffer_mut().set_stringn(*x, y, text, width, style);
-    *x = x.saturating_add(u16::try_from(width).unwrap_or(u16::MAX));
 }
 
 fn highlight_fill_style(selected: bool) -> Style {
@@ -262,43 +948,591 @@ fn highlight_fill_style(selected: bool) -> Style {
     }
 }
 
-fn highlight_style(color: Color, selected: bool) -> Style {
-    let style = Style::default().fg(color);
+const fn selected_style(style: Style, selected: bool) -> Style {
     if selected {
-        style.bg(Color::DarkGray).add_modifier(Modifier::BOLD)
+        style.bg(Color::DarkGray)
     } else {
         style
     }
 }
 
-fn dashboard_package_detail(
-    package: &DashboardPackageRow,
-    speed_label: &str,
-    content_width: usize,
+fn render_text(frame: &mut Frame, x: &mut u16, y: u16, text: &str, style: Style) {
+    frame.buffer_mut().set_string(*x, y, text, style);
+    *x = x.saturating_add(u16::try_from(text_width(text)).unwrap_or(u16::MAX));
+}
+
+pub(super) fn render_truncated_text(
+    frame: &mut Frame,
+    x: &mut u16,
+    y: u16,
+    value: &str,
+    max_width: usize,
+    style: Style,
+) {
+    if max_width == 0 {
+        return;
+    }
+    if text_width(value) <= max_width {
+        render_text(frame, x, y, value, style);
+        return;
+    }
+    if max_width <= 1 {
+        render_text(frame, x, y, "\u{2026}", style);
+        return;
+    }
+
+    let prefix_width = max_width - 1;
+    if value.is_ascii() {
+        let prefix = &value[..prefix_width.min(value.len())];
+        render_text(frame, x, y, prefix, style);
+        render_text(frame, x, y, "\u{2026}", style);
+        return;
+    }
+
+    let mut written = 0_usize;
+    for ch in value.chars() {
+        let mut buf = [0_u8; 4];
+        let text = ch.encode_utf8(&mut buf);
+        let character_width = text_width(text);
+        if written.saturating_add(character_width) > prefix_width {
+            break;
+        }
+        render_text(frame, x, y, text, style);
+        written += character_width;
+    }
+    render_text(frame, x, y, "\u{2026}", style);
+}
+
+fn render_clipped_text(
+    frame: &mut Frame,
+    x: &mut u16,
+    y: u16,
+    remaining: &mut usize,
+    text: &str,
+    style: Style,
+) {
+    if *remaining == 0 {
+        return;
+    }
+    let width = text_width(text);
+    if width <= *remaining {
+        render_text(frame, x, y, text, style);
+        *remaining -= width;
+        return;
+    }
+    render_truncated_text(frame, x, y, text, *remaining, style);
+    *remaining = 0;
+}
+
+pub(super) enum FileDetail<'a> {
+    Borrowed(&'a str),
+    Complete {
+        size: u64,
+    },
+    Active {
+        downloaded: u64,
+        size: u64,
+        pct: u64,
+        suffix: ActiveDetailSuffix,
+    },
+}
+
+pub(super) enum ActiveDetailSuffix {
+    Active,
+    Verify,
+    Speed { bytes_per_sec: u64 },
+}
+
+impl<'a> FileDetail<'a> {
+    fn from_view(file: &DashboardFileView<'a>) -> Self {
+        let verifying = file.status.is_verifying();
+        let size = file.size;
+        let downloaded = file.downloaded;
+        if verifying || file.status.is_downloading() {
+            let pct = if size > 0 {
+                ((downloaded as f64 / size as f64 * 100.0) as u64).min(100)
+            } else {
+                0
+            };
+            let suffix = if verifying {
+                ActiveDetailSuffix::Verify
+            } else if file.speed > 0 {
+                ActiveDetailSuffix::Speed {
+                    bytes_per_sec: file.speed,
+                }
+            } else {
+                ActiveDetailSuffix::Active
+            };
+            return Self::Active {
+                downloaded,
+                size,
+                pct,
+                suffix,
+            };
+        }
+        match file.status {
+            DashboardFileStatusView::Queued => Self::Borrowed("queued"),
+            DashboardFileStatusView::Complete => Self::Complete { size },
+            DashboardFileStatusView::Error(message) => Self::Borrowed(message),
+            DashboardFileStatusView::Downloading | DashboardFileStatusView::Verifying => {
+                unreachable!("active status handled above")
+            }
+        }
+    }
+
+    pub(super) fn width(&self) -> usize {
+        match self {
+            Self::Borrowed(value) => text_width(value),
+            Self::Complete { size } => byte_label_width(*size) + "  done".len(),
+            Self::Active { pct, suffix, .. } => 1 + 10 + 2 + decimal_len(*pct) + 1 + suffix.width(),
+        }
+    }
+
+    pub(super) fn render(
+        &self,
+        frame: &mut Frame,
+        x: &mut u16,
+        y: u16,
+        max_width: usize,
+        style: Style,
+    ) {
+        match self {
+            Self::Borrowed(value) => render_truncated_text(frame, x, y, value, max_width, style),
+            Self::Complete { size } => {
+                let mut remaining = max_width;
+                render_byte_label(frame, x, y, &mut remaining, *size, style);
+                render_clipped_text(frame, x, y, &mut remaining, "  done", style);
+            }
+            Self::Active {
+                downloaded,
+                size,
+                pct,
+                suffix,
+            } => render_active_file_detail(
+                frame,
+                x,
+                y,
+                max_width,
+                *downloaded,
+                *size,
+                *pct,
+                suffix,
+                style,
+            ),
+        }
+    }
+}
+
+impl ActiveDetailSuffix {
+    fn width(&self) -> usize {
+        match self {
+            Self::Active | Self::Verify => 8,
+            Self::Speed { bytes_per_sec } => 2 + byte_label_width(*bytes_per_sec) + 2,
+        }
+    }
+
+    fn render(&self, frame: &mut Frame, x: &mut u16, y: u16, remaining: &mut usize, style: Style) {
+        match self {
+            Self::Active => render_clipped_text(frame, x, y, remaining, "  active", style),
+            Self::Verify => render_clipped_text(frame, x, y, remaining, "  verify", style),
+            Self::Speed { bytes_per_sec } => {
+                render_clipped_text(frame, x, y, remaining, "  ", style);
+                render_byte_label(frame, x, y, remaining, *bytes_per_sec, style);
+                render_clipped_text(frame, x, y, remaining, "/s", style);
+            }
+        }
+    }
+}
+
+fn render_active_file_detail(
+    frame: &mut Frame,
+    x: &mut u16,
+    y: u16,
+    max_width: usize,
+    downloaded: u64,
+    size: u64,
+    pct: u64,
+    suffix: &ActiveDetailSuffix,
+    style: Style,
+) {
+    let mut remaining = max_width;
+    render_clipped_text(frame, x, y, &mut remaining, "[", style);
+    render_progress_bar_clipped(frame, x, y, &mut remaining, downloaded, size, 10, style);
+    render_clipped_text(frame, x, y, &mut remaining, "] ", style);
+    let mut pct_buf = [0_u8; 20];
+    let pct_text = decimal_str(pct, &mut pct_buf);
+    render_clipped_text(frame, x, y, &mut remaining, pct_text, style);
+    render_clipped_text(frame, x, y, &mut remaining, "%", style);
+    suffix.render(frame, x, y, &mut remaining, style);
+}
+
+fn render_progress_bar_clipped(
+    frame: &mut Frame,
+    x: &mut u16,
+    y: u16,
+    remaining: &mut usize,
+    downloaded: u64,
+    total: u64,
+    width: usize,
+    style: Style,
+) {
+    if *remaining == 0 {
+        return;
+    }
+    let filled = if total == 0 {
+        0
+    } else {
+        (((downloaded as f64 / total as f64) * width as f64) as usize).min(width)
+    };
+    for index in 0..width {
+        if *remaining == 0 {
+            return;
+        }
+        let text = if index < filled {
+            "\u{2588}"
+        } else {
+            "\u{2591}"
+        };
+        render_clipped_text(frame, x, y, remaining, text, style);
+    }
+}
+
+const fn decimal_len(value: u64) -> usize {
+    if value == 0 {
+        return 1;
+    }
+    value.ilog10() as usize + 1
+}
+
+fn decimal_str(value: u64, buf: &mut [u8; 20]) -> &str {
+    let mut value = value;
+    let mut index = buf.len();
+    loop {
+        index -= 1;
+        buf[index] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[index..]).expect("decimal digits are valid UTF-8")
+}
+
+pub(super) struct PackageDetail<'a> {
+    pub(super) completed: usize,
+    pub(super) present: usize,
+    pub(super) downloaded: u64,
+    pub(super) total_bytes: u64,
+    pub(super) percent: u64,
+    pub(super) speed_label: &'a str,
+}
+
+impl PackageDetail<'_> {
+    fn width(&self, max_width: usize) -> usize {
+        if self.full_width() <= max_width {
+            self.full_width()
+        } else {
+            self.compact_width().min(max_width)
+        }
+    }
+
+    pub(super) fn full_width(&self) -> usize {
+        decimal_len(self.completed as u64)
+            + 1
+            + decimal_len(self.present as u64)
+            + " files  ".len()
+            + byte_label_width(self.downloaded)
+            + " / ".len()
+            + byte_label_width(self.total_bytes)
+            + "  ".len()
+            + 3
+            + "%  ".len()
+            + text_width(self.speed_label)
+    }
+
+    pub(super) fn compact_width(&self) -> usize {
+        decimal_len(self.completed as u64)
+            + 1
+            + decimal_len(self.present as u64)
+            + "  ".len()
+            + byte_label_width(self.total_bytes)
+            + "  ".len()
+            + 3
+            + "%  ".len()
+            + text_width(self.speed_label)
+    }
+
+    pub(super) fn render(
+        &self,
+        frame: &mut Frame,
+        x: &mut u16,
+        y: u16,
+        max_width: usize,
+        style: Style,
+    ) {
+        let mut remaining = max_width;
+        self.render_count(frame, x, y, &mut remaining, style);
+        if self.full_width() <= max_width {
+            render_clipped_text(frame, x, y, &mut remaining, " files  ", style);
+            render_byte_label(frame, x, y, &mut remaining, self.downloaded, style);
+            render_clipped_text(frame, x, y, &mut remaining, " / ", style);
+        } else {
+            render_clipped_text(frame, x, y, &mut remaining, "  ", style);
+        }
+        render_byte_label(frame, x, y, &mut remaining, self.total_bytes, style);
+        render_clipped_text(frame, x, y, &mut remaining, "  ", style);
+        render_padded_percent(frame, x, y, &mut remaining, self.percent, style);
+        render_clipped_text(frame, x, y, &mut remaining, "%  ", style);
+        render_clipped_text(frame, x, y, &mut remaining, self.speed_label, style);
+    }
+
+    fn render_count(
+        &self,
+        frame: &mut Frame,
+        x: &mut u16,
+        y: u16,
+        remaining: &mut usize,
+        style: Style,
+    ) {
+        let mut completed = [0_u8; 20];
+        let mut present = [0_u8; 20];
+        render_clipped_text(
+            frame,
+            x,
+            y,
+            remaining,
+            decimal_str(self.completed as u64, &mut completed),
+            style,
+        );
+        render_clipped_text(frame, x, y, remaining, "/", style);
+        render_clipped_text(
+            frame,
+            x,
+            y,
+            remaining,
+            decimal_str(self.present as u64, &mut present),
+            style,
+        );
+    }
+}
+
+pub(super) fn render_package_name(
+    frame: &mut Frame,
+    name: &PackageName<'_>,
+    x: &mut u16,
+    y: u16,
+    max_width: usize,
+    style: Style,
+) {
+    let (prefix, value) = name.parts();
+    if prefix.is_empty() {
+        render_truncated_text(frame, x, y, value, max_width, style);
+    } else {
+        let mut remaining = max_width;
+        render_clipped_text(frame, x, y, &mut remaining, prefix, style);
+        render_clipped_text(frame, x, y, &mut remaining, value, style);
+    }
+}
+
+pub(super) fn byte_label_width(bytes: u64) -> usize {
+    ByteLabel::new(bytes).width()
+}
+
+struct ByteLabel {
+    whole: u64,
+    frac: u64,
+    unit: &'static str,
+    fractional: bool,
+}
+
+impl ByteLabel {
+    fn new(bytes: u64) -> Self {
+        const KB: u64 = 1024;
+        const MB: u64 = KB * 1024;
+        const GB: u64 = MB * 1024;
+        if bytes >= GB {
+            return Self::scaled(bytes, GB, "GB");
+        }
+        if bytes >= MB {
+            return Self::scaled(bytes, MB, "MB");
+        }
+        if bytes >= KB {
+            return Self::scaled(bytes, KB, "KB");
+        }
+        Self {
+            whole: bytes,
+            frac: 0,
+            unit: "B",
+            fractional: false,
+        }
+    }
+
+    fn scaled(bytes: u64, unit_bytes: u64, unit: &'static str) -> Self {
+        let scaled =
+            ((u128::from(bytes) * 100) + (u128::from(unit_bytes) / 2)) / u128::from(unit_bytes);
+        Self {
+            whole: (scaled / 100) as u64,
+            frac: (scaled % 100) as u64,
+            unit,
+            fractional: true,
+        }
+    }
+
+    const fn width(&self) -> usize {
+        decimal_len(self.whole) + if self.fractional { 3 } else { 0 } + 1 + self.unit.len()
+    }
+
+    fn push_to(&self, out: &mut String) {
+        push_decimal(out, self.whole);
+        if self.fractional {
+            out.push('.');
+            out.push(char::from(b'0' + (self.frac / 10) as u8));
+            out.push(char::from(b'0' + (self.frac % 10) as u8));
+        }
+        out.push(' ');
+        out.push_str(self.unit);
+    }
+}
+
+fn push_decimal(out: &mut String, value: u64) {
+    let mut buf = [0_u8; 20];
+    out.push_str(decimal_str(value, &mut buf));
+}
+
+fn push_byte_label(out: &mut String, bytes: u64) {
+    ByteLabel::new(bytes).push_to(out);
+}
+
+pub(super) fn render_byte_label(
+    frame: &mut Frame,
+    x: &mut u16,
+    y: u16,
+    remaining: &mut usize,
+    bytes: u64,
+    style: Style,
+) {
+    let label = ByteLabel::new(bytes);
+    let mut whole = [0_u8; 20];
+    render_clipped_text(
+        frame,
+        x,
+        y,
+        remaining,
+        decimal_str(label.whole, &mut whole),
+        style,
+    );
+    if label.fractional {
+        render_clipped_text(frame, x, y, remaining, ".", style);
+        let tens = (label.frac / 10) as u8;
+        let ones = (label.frac % 10) as u8;
+        let frac = [b'0' + tens, b'0' + ones];
+        let frac = std::str::from_utf8(&frac).expect("decimal digits are valid UTF-8");
+        render_clipped_text(frame, x, y, remaining, frac, style);
+    }
+    render_clipped_text(frame, x, y, remaining, " ", style);
+    render_clipped_text(frame, x, y, remaining, label.unit, style);
+}
+
+fn render_padded_percent(
+    frame: &mut Frame,
+    x: &mut u16,
+    y: u16,
+    remaining: &mut usize,
+    percent: u64,
+    style: Style,
+) {
+    let percent_width = decimal_len(percent);
+    for _ in percent_width..3 {
+        render_clipped_text(frame, x, y, remaining, " ", style);
+    }
+    let mut pct = [0_u8; 20];
+    render_clipped_text(
+        frame,
+        x,
+        y,
+        remaining,
+        decimal_str(percent, &mut pct),
+        style,
+    );
+}
+
+const fn percent(downloaded: u64, size: u64) -> u64 {
+    if size == 0 {
+        0
+    } else {
+        let value = downloaded.saturating_mul(100).saturating_div(size);
+        if value > 100 { 100 } else { value }
+    }
+}
+
+fn aggregate_progress_label_view<V: DashboardView + ?Sized>(
+    view: &V,
+    pct: u16,
+    width: u16,
 ) -> String {
-    let mut full = String::with_capacity(72 + speed_label.len());
+    let totals = view.totals();
+    let mut bytes = String::with_capacity(
+        byte_label_width(totals.total_downloaded) + byte_label_width(totals.total_size) + 3,
+    );
+    push_byte_label(&mut bytes, totals.total_downloaded);
+    bytes.push_str(" / ");
+    push_byte_label(&mut bytes, totals.total_size);
+    let transfer = aggregate_transfer_label_view(view);
+    let mut full = String::with_capacity(32 + bytes.len() + transfer.len());
     let _ = write!(
         full,
-        "{}/{} files  {} / {}  {:>3}%  {speed_label}",
-        package.completed_files,
-        package.present_files,
-        format_bytes(package.downloaded_bytes),
-        format_bytes(package.total_bytes),
-        package.percent
+        "{pct}%  {}/{} files  {bytes}  {transfer}",
+        totals.files_completed, totals.files_total
     );
-    if text_width(&full) <= content_width / 2 {
+    if text_width(&full) <= usize::from(width.saturating_sub(2)) {
         return full;
     }
-    let mut compact = String::with_capacity(48 + speed_label.len());
+    let mut compact = String::with_capacity(20 + transfer.len());
     let _ = write!(
         compact,
-        "{}/{}  {}  {:>3}%  {speed_label}",
-        package.completed_files,
-        package.present_files,
-        format_bytes(package.total_bytes),
-        package.percent
+        "{pct}%  {}/{}  {transfer}",
+        totals.files_completed, totals.files_total
     );
-    truncate_end(&compact, content_width / 2)
+    if text_width(&compact) <= usize::from(width.saturating_sub(2)) {
+        return compact;
+    }
+    let mut shortest = String::with_capacity(6 + transfer.len());
+    let _ = write!(shortest, "{pct}%  {transfer}");
+    truncate_end(&shortest, usize::from(width.saturating_sub(2)))
+}
+
+fn aggregate_transfer_label_view<V: DashboardView + ?Sized>(view: &V) -> String {
+    let totals = view.totals();
+    if totals.current_speed == 0 {
+        return aggregate_activity_label_view(view);
+    }
+    let mut speed = String::with_capacity(byte_label_width(totals.current_speed) + 2);
+    push_byte_label(&mut speed, totals.current_speed);
+    speed.push_str("/s");
+    let remaining = totals.total_size.saturating_sub(totals.total_downloaded);
+    if remaining == 0 {
+        return speed;
+    }
+    let eta_secs = remaining.div_ceil(totals.current_speed).max(1);
+    let eta = crate::format_duration(std::time::Duration::from_secs(eta_secs));
+    let mut label = String::with_capacity(speed.len() + eta.len() + 7);
+    label.push_str(&speed);
+    label.push_str("  eta ");
+    label.push_str(&eta);
+    label
+}
+
+fn aggregate_activity_label_view<V: DashboardView + ?Sized>(view: &V) -> String {
+    let counts = view.activity_counts();
+    if view.totals().current_speed > 0 || counts.downloading > 0 || counts.verifying > 0 {
+        return "active".to_string();
+    }
+    if counts.queued > 0 {
+        let mut label = String::with_capacity(16);
+        let _ = write!(label, "{} queued", counts.queued);
+        return label;
+    }
+    "idle".to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,53 +1621,27 @@ pub(super) fn status_spans(segments: Vec<StatusSegment>) -> Vec<Span<'static>> {
         .collect()
 }
 
-fn display_dashboard_package_name(package: &DashboardPackageRow) -> String {
-    PackageName::new(&package.display_name, package.folder_label.as_deref()).to_string()
-}
-
-fn package_prefix_label(label: &str) -> String {
-    let compact = compact_label(label);
-    let mut prefixed = String::with_capacity(compact.len() + 3);
-    prefixed.push('[');
-    prefixed.push_str(&compact);
-    prefixed.push_str("] ");
-    prefixed
-}
-
-pub(super) fn dashboard_status_line(
-    state: &DownloadDashboardState,
+pub(super) fn dashboard_status_line_view<V: DashboardView + ?Sized>(
+    view: &V,
     width: u16,
     selected: Option<usize>,
 ) -> Vec<Span<'static>> {
-    let error_count = state
-        .files
-        .iter()
-        .filter(|file| file.status.is_error())
-        .count();
-    let selected_error = selected.and_then(|index| selected_error_message(state, index));
-    let downloading = state
-        .files
-        .iter()
-        .filter(|file| file.status.is_downloading())
-        .count();
-    let queued = state
-        .files
-        .iter()
-        .filter(|file| file.status.is_queued())
-        .count();
+    let counts = view.activity_counts();
+    let totals = view.totals();
+    let selected_error = selected.and_then(|index| view.selected_error_message(index));
     status_line_policy(
         width,
-        state.authenticated,
-        state.logging_in,
-        &state.status,
-        state.files.is_empty(),
-        state.files.len(),
-        state.totals.files_total,
-        state.totals.files_completed,
-        error_count,
-        downloading,
-        queued,
-        selected_error.as_deref(),
+        view.authenticated(),
+        view.logging_in(),
+        view.status(),
+        counts.file_count == 0,
+        counts.file_count,
+        totals.files_total,
+        totals.files_completed,
+        counts.error_count,
+        counts.downloading,
+        counts.queued,
+        selected_error,
     )
 }
 
@@ -493,25 +1701,6 @@ pub(super) fn status_line_policy(
     ))
 }
 
-fn selected_error_message(state: &DownloadDashboardState, index: usize) -> Option<String> {
-    let row = state.rows.get(index)?;
-    match row {
-        DashboardRow::File { file_id, .. } => state
-            .files
-            .iter()
-            .find(|file| file.id == *file_id)
-            .and_then(|file| match &file.status {
-                DashboardFileStatus::Error { message } => Some(message.clone()),
-                _ => None,
-            }),
-        DashboardRow::Package { package_id } => state
-            .packages
-            .iter()
-            .find(|package| package.id == *package_id)
-            .and_then(|package| package.error.clone()),
-    }
-}
-
 fn effective_status(
     status: &str,
     files_empty: bool,
@@ -554,8 +1743,8 @@ fn compact_activity_label(downloading: usize, queued: usize) -> String {
     label
 }
 
-pub(super) fn controls_label_from_snapshot(
-    state: &DownloadDashboardState,
+fn controls_label_view<V: DashboardView + ?Sized>(
+    view: &V,
     chrome: &DashboardChrome<'_>,
     width: u16,
 ) -> String {
@@ -569,9 +1758,9 @@ pub(super) fn controls_label_from_snapshot(
         } else {
             "esc"
         }
-    } else if state.popup != Popup::None {
+    } else if view.popup() != Popup::None {
         "esc:close"
-    } else if state.ui_mode == DashboardUiMode::Attached {
+    } else if view.ui_mode() == DashboardUiMode::Attached {
         if width >= 80 {
             "up/down:select  p:pause  d:del  r:retry  alt-r:verify  R:reset  q:quit"
         } else if width >= 52 {
@@ -595,42 +1784,6 @@ pub(super) fn controls_label_from_snapshot(
         "q:quit"
     };
     truncate_end(text, usize::from(width))
-}
-
-pub(super) fn dashboard_aggregate_progress_label(
-    state: &DownloadDashboardState,
-    pct: u16,
-    width: u16,
-) -> String {
-    let mut bytes = String::with_capacity(32);
-    let _ = write!(
-        bytes,
-        "{} / {}",
-        format_bytes(state.totals.total_downloaded),
-        format_bytes(state.totals.total_size)
-    );
-    let transfer = dashboard_transfer_label(state);
-    let mut full = String::with_capacity(32 + bytes.len() + transfer.len());
-    let _ = write!(
-        full,
-        "{pct}%  {}/{} files  {bytes}  {transfer}",
-        state.totals.files_completed, state.totals.files_total
-    );
-    if text_width(&full) <= usize::from(width.saturating_sub(2)) {
-        return full;
-    }
-    let mut compact = String::with_capacity(20 + transfer.len());
-    let _ = write!(
-        compact,
-        "{pct}%  {}/{}  {transfer}",
-        state.totals.files_completed, state.totals.files_total
-    );
-    if text_width(&compact) <= usize::from(width.saturating_sub(2)) {
-        return compact;
-    }
-    let mut shortest = String::with_capacity(6 + transfer.len());
-    let _ = write!(shortest, "{pct}%  {transfer}");
-    truncate_end(&shortest, usize::from(width.saturating_sub(2)))
 }
 
 pub(super) fn focused_url_input_view(
@@ -690,10 +1843,11 @@ pub(super) const fn package_status_style(
     percent: u64,
 ) -> (&'static str, Color) {
     match status {
-        PackageStatus::Downloading => (package_progress_icon(percent), Color::Yellow),
+        PackageStatus::Downloading | PackageStatus::Partial => {
+            (package_progress_icon(percent), Color::Yellow)
+        }
         PackageStatus::Failed => ("\u{2717}", Color::Red),
         PackageStatus::Complete => ("\u{2713}", Color::Green),
-        PackageStatus::Partial => (package_progress_icon(percent), Color::Yellow),
         PackageStatus::Queued | PackageStatus::Pending => ("\u{25cb}", Color::DarkGray),
     }
 }
@@ -706,14 +1860,6 @@ const fn package_progress_icon(percent: u64) -> &'static str {
         75..=99 => "\u{25d5}",
         _ => "\u{25cf}",
     }
-}
-
-pub(super) fn compact_label(value: &str) -> String {
-    value
-        .rsplit(['/', '\\'])
-        .find(|part| !part.is_empty())
-        .unwrap_or(value)
-        .to_string()
 }
 
 pub(super) fn truncate_end(value: &str, max_width: usize) -> String {
@@ -766,12 +1912,14 @@ pub(super) fn text_width(value: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        DashboardFileRow, DashboardFileStatus, DashboardPackageRow, DashboardRow,
-        DownloadDashboardState, draw_dashboard_file_list, focused_url_input_view, text_width,
+        dashboard_status_line_view, draw_dashboard_file_list, focused_url_input_view, text_width,
         truncate_end,
     };
     use crate::core::PackageStatus;
-    use crate::tui::dashboard::DashboardUiMode;
+    use crate::tui::dashboard::{
+        DashboardFileRow, DashboardFileStatus, DashboardPackageRow, DashboardRow, DashboardUiMode,
+        DownloadDashboardState,
+    };
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::widgets::{Block, Borders, ListState};
@@ -819,7 +1967,7 @@ mod tests {
             file_id: "failed".to_string(),
         }];
 
-        let spans = super::super::dashboard_status_line(&state, 40, Some(0));
+        let spans = dashboard_status_line_view(&state, 40, Some(0));
         let width = spans
             .iter()
             .map(|span| text_width(span.content.as_ref()))
@@ -867,7 +2015,7 @@ mod tests {
         }
 
         for width in [16, 20, 28, 32] {
-            let spans = super::super::dashboard_status_line(&state, width, None);
+            let spans = dashboard_status_line_view(&state, width, None);
             let rendered = spans
                 .iter()
                 .map(|span| span.content.as_ref())
