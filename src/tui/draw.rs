@@ -31,6 +31,12 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         Popup::Config => popup::draw_config_popup(frame, app),
         Popup::Sort => popup::draw_sort_popup(frame, app),
         Popup::Help => popup::draw_help_popup(frame),
+        Popup::ErrorDetail => popup::draw_error_detail_popup(
+            frame,
+            app.error_detail
+                .as_deref()
+                .unwrap_or("No error details available."),
+        ),
     }
 }
 

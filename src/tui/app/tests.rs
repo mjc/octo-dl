@@ -2887,6 +2887,16 @@ fn download_status_message_reflects_actual_activity() {
 }
 
 #[test]
+fn routine_download_status_does_not_replace_recent_alert() {
+    let mut app = test_app();
+    app.set_alert_status("Configuration save failed".to_string());
+
+    app.update_download_status_message();
+
+    assert_eq!(app.status, "Configuration save failed");
+}
+
+#[test]
 fn download_status_message_uses_core_downloading_totals() {
     let mut app = test_app();
 

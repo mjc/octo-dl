@@ -674,7 +674,7 @@ impl App {
         let mut status = String::with_capacity(id.as_str().len().saturating_add(24));
         let _ = write!(status, "Verified {id}: ");
         crate::format::push_formatted_bytes(&mut status, bytes);
-        self.status = status;
+        self.set_alert_status(status);
     }
 
     pub(crate) fn handle_completed_file_verified_for_operation(
@@ -713,7 +713,7 @@ impl App {
             });
         }
         self.refresh_visible_core_file(&id);
-        self.status = format!("Verification skipped for {id}");
+        self.set_alert_status(format!("Verification skipped for {id}"));
     }
 
     pub(crate) fn handle_verification_failed_event(
@@ -740,7 +740,7 @@ impl App {
             message: error.clone(),
         });
         self.refresh_visible_core_file(&id);
-        self.status = format!("Verification failed for {display_name}: {error}");
+        self.set_alert_status(format!("Verification failed for {display_name}: {error}"));
     }
 
     pub(crate) fn handle_file_complete_event(&mut self, id: FileId, attempt_id: DownloadAttemptId) {
@@ -1001,11 +1001,11 @@ impl App {
             operation_id,
             context.status.is_downloading(),
         );
-        self.status = if target == VerificationTarget::Completed {
+        self.set_alert_status(if target == VerificationTarget::Completed {
             format!("Verifying completed file {id}...")
         } else {
             format!("Reverifying resume data for {id}...")
-        };
+        });
     }
 
     pub(crate) fn perform_reverify_package_action(&mut self, package_id: PackageId) {
@@ -1213,8 +1213,9 @@ impl App {
             match self.persist_login_credentials_to_config() {
                 Ok(()) => ConfigPersistence::SessionAndConfigFile,
                 Err(error) => {
-                    self.status =
-                        format!("Configuration changed in memory but could not be saved: {error}");
+                    self.set_alert_status(format!(
+                        "Configuration changed in memory but could not be saved: {error}"
+                    ));
                     return ConfigUpdateOutcome::Rejected(ConfigUpdateRejection::ConfigFile(
                         error.to_string(),
                     ));
@@ -1224,9 +1225,10 @@ impl App {
             ConfigPersistence::SessionOnly
         };
 
-        self.status =
+        self.set_alert_status(
             "Configuration saved; applies to the next download task (current downloads unchanged)"
-                .to_string();
+                .to_string(),
+        );
         ConfigUpdateOutcome::Accepted {
             activation: ConfigActivation::NextRun,
             persistence,
@@ -1236,13 +1238,10 @@ impl App {
     pub(crate) fn handle_ui_action(&mut self, action: UiAction) {
         match action {
             UiAction::AddUrls(urls) => {
-                let count = urls.len();
-                self.with_deferred_batch_updates(|app| {
-                    for url in urls {
-                        app.submit_url(url);
-                    }
-                });
-                self.status = format!("Received {count} URL(s) from bookmarklet");
+                self.add_urls_and_report(urls, "API");
+            }
+            UiAction::AddLocalUrls(urls) => {
+                self.add_urls_and_report(urls, "input");
             }
             UiAction::Login {
                 email,
@@ -1289,5 +1288,22 @@ impl App {
                 );
             }
         }
+    }
+
+    fn add_urls_and_report(&mut self, urls: Vec<String>, source: &str) {
+        let requested = urls.len();
+        let mut added = 0;
+        self.with_deferred_batch_updates(|app| {
+            for url in urls {
+                if !app.has_tracked_url(&url) {
+                    added += 1;
+                }
+                app.submit_url(url);
+            }
+        });
+        let duplicates = requested.saturating_sub(added);
+        self.set_alert_status(format!(
+            "Added {added} URL(s) from {source} ({duplicates} duplicate)"
+        ));
     }
 }

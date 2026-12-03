@@ -96,6 +96,7 @@ pub(super) fn draw_help_popup(frame: &mut ratatui::Frame) {
         Line::from("Alt+r     Verify again"),
         Line::from("s         Sort       c         Config"),
         Line::from("? / Esc   Close help"),
+        Line::from("e         Show selected error details"),
     ])
     .block(
         Block::default()
@@ -105,6 +106,20 @@ pub(super) fn draw_help_popup(frame: &mut ratatui::Frame) {
     )
     .style(Style::default().fg(Color::White));
     frame.render_widget(help, area);
+}
+
+pub(super) fn draw_error_detail_popup(frame: &mut ratatui::Frame, message: &str) {
+    let area = centered_rect(80, 60, frame.area());
+    frame.render_widget(Clear, area);
+    let details = Paragraph::new(message)
+        .block(
+            Block::default()
+                .title(" Error details (Esc/e to close) ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Red)),
+        )
+        .wrap(Wrap { trim: false });
+    frame.render_widget(details, area);
 }
 
 fn mask_password(value: &str) -> String {

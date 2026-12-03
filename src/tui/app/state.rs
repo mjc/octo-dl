@@ -298,7 +298,7 @@ impl App {
         outcome: &RequestDispatchOutcome,
         action: &str,
     ) {
-        self.status = match outcome {
+        let message = match outcome {
             RequestDispatchOutcome::Accepted => return,
             RequestDispatchOutcome::Backpressured(_) => {
                 format!("{action} is waiting: request queue is full")
@@ -307,6 +307,7 @@ impl App {
                 format!("{action} unavailable: download worker is stopped")
             }
         };
+        self.set_alert_status(message);
     }
 
     pub(crate) const fn has_active_session(&self) -> bool {
@@ -505,7 +506,7 @@ impl App {
                     }
                 }
                 CoreEffect::PublishStatusMessage(message) => {
-                    self.status = message;
+                    self.set_alert_status(message);
                 }
                 CoreEffect::EnqueueFileDownload { file_id } => {
                     let Some(source_url) = self
@@ -765,7 +766,7 @@ impl App {
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         {
             log::error!("Failed to save session {}: {error}", session.id);
-            self.status = format!("Failed to save session: {error}");
+            self.set_alert_status(format!("Failed to save session: {error}"));
             return Some(result);
         }
         self.core_state = state_from_snapshot(&session);
@@ -871,11 +872,11 @@ impl App {
             match error {
                 SessionPersistenceError::Save { id, error } => {
                     log::error!("Failed to save session {id}: {error}");
-                    self.status = format!("Failed to save session: {error}");
+                    self.set_alert_status(format!("Failed to save session: {error}"));
                 }
                 SessionPersistenceError::Remove { path, error } => {
                     log::error!("Failed to remove empty session {}: {error}", path.display());
-                    self.status = format!("Failed to remove empty session: {error}");
+                    self.set_alert_status(format!("Failed to remove empty session: {error}"));
                 }
             }
         }
@@ -884,12 +885,19 @@ impl App {
     pub(crate) fn flush_session_persistence(&mut self) {
         self.maybe_flush_pending_session_persistence(true);
         if let Err(error) = self.session_persistence.flush() {
-            self.status = format!("Failed to flush session save: {error}");
+            self.set_alert_status(format!("Failed to flush session save: {error}"));
         }
         self.poll_session_persistence();
     }
 
     pub(crate) fn update_download_status_message(&mut self) {
+        if self
+            .status_expires_at
+            .is_some_and(|expires_at| std::time::Instant::now() < expires_at)
+        {
+            return;
+        }
+        self.status_expires_at = None;
         if self.paused {
             self.status = "Paused".to_string();
         } else if self.files_completed == self.files_total && self.files_total > 0 {
@@ -901,6 +909,28 @@ impl App {
                 "Queued"
             };
             self.status = format!("{activity} ({}/{})", self.files_completed, self.files_total);
+        }
+    }
+
+    pub(crate) fn set_alert_status(&mut self, message: String) {
+        self.status = message;
+        self.status_expires_at =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
+    }
+
+    pub(crate) fn selected_error_detail(&mut self) -> Option<String> {
+        self.ensure_visible_rows_cache();
+        let selected = self.file_list_state.selected()?;
+        match self.cached_visible_rows().get(selected)? {
+            visible::TuiRow::File { file_id, .. } => self
+                .visible_file_ref(file_id)
+                .and_then(|file| file.error_message())
+                .map(str::to_owned),
+            visible::TuiRow::Package(package_id) => self
+                .core_state
+                .packages
+                .get(package_id)
+                .and_then(|package| package.error.clone()),
         }
     }
 
@@ -971,7 +1001,7 @@ impl App {
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         {
             log::error!("Failed to save session {}: {error}", session.id);
-            self.status = format!("Failed to save session: {error}");
+            self.set_alert_status(format!("Failed to save session: {error}"));
             return false;
         }
 
@@ -1015,7 +1045,7 @@ impl App {
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         {
             log::error!("Failed to save session {}: {error}", session.id);
-            self.status = format!("Failed to save session: {error}");
+            self.set_alert_status(format!("Failed to save session: {error}"));
             return false;
         }
         self.persist_session_now(session);

@@ -1698,13 +1698,15 @@ pub(super) fn status_line_policy(
     selected_error: Option<&str>,
 ) -> Vec<Span<'static>> {
     let width = usize::from(width);
-    if width <= 16 && error_count > 0 {
+    if width <= 16 && error_count > 0 && selected_error.is_none() {
         let failure = failed_count_label(error_count);
         return status_spans(fit_status_segments(None, None, Some(&failure), width));
     }
     if width <= 32 && downloading > 0 {
         let activity = compact_activity_label(downloading, queued);
-        let failure = (error_count > 0).then(|| failed_count_label(error_count));
+        let failure = selected_error
+            .map(str::to_owned)
+            .or_else(|| (error_count > 0).then(|| failed_count_label(error_count)));
         return status_spans(fit_status_segments(
             None,
             Some(&activity),
@@ -1729,8 +1731,9 @@ pub(super) fn status_line_policy(
     } else {
         None
     };
-    let error_text = (error_count > 0)
-        .then(|| selected_error.map_or_else(|| failed_count_label(error_count), str::to_owned));
+    let error_text = selected_error
+        .map(str::to_owned)
+        .or_else(|| (error_count > 0).then(|| failed_count_label(error_count)));
     status_spans(fit_status_segments(
         authenticated,
         Some(&status),
@@ -1966,6 +1969,29 @@ mod tests {
     fn text_width_uses_unicode_display_width() {
         assert_eq!(text_width("表"), 2);
         assert_eq!(text_width("a表"), 3);
+    }
+
+    #[test]
+    fn selected_package_error_is_visible_without_failed_file_count() {
+        let spans = super::status_line_policy(
+            80,
+            true,
+            false,
+            "Downloading",
+            false,
+            1,
+            1,
+            0,
+            0,
+            1,
+            0,
+            Some("package collision"),
+        );
+        let text = spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert!(text.contains("package collision"));
     }
 
     #[test]

@@ -161,6 +161,8 @@ impl App {
             overlay_total_network_downloaded: 0,
             aggregate_rate: super::progress::transfer_rate_estimator(),
             status: String::new(),
+            status_expires_at: None,
+            error_detail: None,
             paused: false,
             config: super::ConfigState::new(),
             event_tx: event_tx.into(),

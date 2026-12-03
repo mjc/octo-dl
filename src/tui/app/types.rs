@@ -14,6 +14,7 @@ pub enum Popup {
     Confirm,
     Sort,
     Help,
+    ErrorDetail,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -351,6 +352,7 @@ impl QuitPolicy {
 #[derive(Debug)]
 pub enum UiAction {
     AddUrls(Vec<String>),
+    AddLocalUrls(Vec<String>),
     Login {
         email: String,
         password: String,

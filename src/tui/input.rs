@@ -196,6 +196,12 @@ fn handle_main_input(app: &mut App, key: KeyEvent) {
         KeyCode::End | KeyCode::Char('G') => select_last_file(app),
         KeyCode::Char('q') => request_quit(app),
         KeyCode::Char('?') => app.popup = Popup::Help,
+        KeyCode::Char('e' | 'E') => {
+            if let Some(error) = app.selected_error_detail() {
+                app.error_detail = Some(error);
+                app.popup = Popup::ErrorDetail;
+            }
+        }
         _ => {}
     }
 }
@@ -213,7 +219,7 @@ fn handle_url_input(app: &mut App, key: KeyEvent) {
                 })
                 .collect::<Vec<_>>();
             if !extracted.is_empty() {
-                app.handle_ui_action(UiAction::AddUrls(extracted));
+                app.handle_ui_action(UiAction::AddLocalUrls(extracted));
                 app.url_input.clear();
                 app.url_input_cursor = 0;
                 app.url_input_active = false;
@@ -243,7 +249,7 @@ pub fn handle_paste(app: &mut App, text: &str) {
                 app.login.error = None;
             }
         }
-        Popup::Config | Popup::Confirm | Popup::Sort | Popup::Help => {}
+        Popup::Config | Popup::Confirm | Popup::Sort | Popup::Help | Popup::ErrorDetail => {}
         Popup::None => {
             // Append pasted text to URL input, replacing newlines with spaces
             if !app.url_input_active {

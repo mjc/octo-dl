@@ -1492,6 +1492,27 @@ fn sort_direction_enter_toggles_and_closes_popup() {
 }
 
 #[test]
+fn e_opens_selected_file_error_details() {
+    let mut app = test_app();
+    app.upsert_overlay_file(
+        FileEntry {
+            id: "failed.bin".to_string().into(),
+            name: "failed.bin".to_string(),
+            size: 1,
+            downloaded: 0,
+            status: FileStatus::Error("complete failure text".to_string()),
+        },
+        Some("https://mega.nz/file/failed".to_string()),
+    );
+    app.file_list_state.select(Some(0));
+
+    handle_input(&mut app, key(KeyCode::Char('e')));
+
+    assert_eq!(app.popup, Popup::ErrorDetail);
+    assert_eq!(app.error_detail.as_deref(), Some("complete failure text"));
+}
+
+#[test]
 fn add_url_deduplicates() {
     let dir = tempdir().unwrap();
     let _guard = StateDirectoryGuard::set(dir.path());

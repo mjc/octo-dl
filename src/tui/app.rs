@@ -139,6 +139,8 @@ pub struct App {
     aggregate_rate: RateEstimator,
     // Status
     pub status: String,
+    pub(crate) status_expires_at: Option<std::time::Instant>,
+    pub(crate) error_detail: Option<String>,
     pub paused: bool,
     // Config
     pub config: ConfigState,
