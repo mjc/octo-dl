@@ -69,7 +69,6 @@ impl<F: FileSystem> Downloader<F> {
         node: &mega::Node,
         path: &str,
         progress: &Arc<dyn DownloadProgress>,
-        trust_resume_state: bool,
         cancellation_token: Option<CancellationToken>,
     ) -> crate::error::Result<FileStats> {
         self.validate_config()?;
@@ -94,7 +93,6 @@ impl<F: FileSystem> Downloader<F> {
                 path,
                 &direct_output_path,
                 progress,
-                trust_resume_state,
                 &pp,
                 &sp,
                 cancellation_token.as_ref(),

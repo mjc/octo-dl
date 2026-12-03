@@ -137,7 +137,6 @@ struct QueuedDownload {
     resolved: ResolvedUrl,
     item: crate::OwnedDownloadItem,
     attempt_id: DownloadAttemptId,
-    trust_resume_state: bool,
 }
 
 impl QueuedDownload {
@@ -1481,7 +1480,6 @@ fn spawn_file_download(
                     &item.item.node,
                     &item.item.path,
                     &progress,
-                    item.trust_resume_state,
                     Some(cancel_token),
                 )
                 .await;
@@ -1665,14 +1663,12 @@ async fn collect_node_set(
     let queued_items = visible_downloads(
         to_download,
         &resolved,
-        &node_set.requested_files,
         &node_set.requested_attempt_ids,
         node_set.submission_attempt_id,
     );
     let completed_items = visible_downloads(
         completed,
         &resolved,
-        &node_set.requested_files,
         &node_set.requested_attempt_ids,
         node_set.submission_attempt_id,
     );
@@ -1915,7 +1911,6 @@ fn successful_submitted_urls<'a>(
 fn visible_downloads(
     items: Vec<crate::OwnedDownloadItem>,
     resolved: &ResolvedUrl,
-    requested_files: &RequestedFiles,
     requested_attempt_ids: &HashMap<FileId, DownloadAttemptId>,
     _submission_attempt_id: DownloadAttemptId,
 ) -> Vec<QueuedDownload> {
@@ -1927,10 +1922,6 @@ fn visible_downloads(
                 .get(item.path.as_str())
                 .copied()
                 .unwrap_or(DownloadAttemptId::new(0)),
-            trust_resume_state: match requested_files {
-                RequestedFiles::Only(file_ids) => file_ids.contains(item.path.as_str()),
-                RequestedFiles::All => false,
-            },
             item,
         })
         .collect()

@@ -589,29 +589,14 @@ async fn download_all(
     }
 
     let progress_trait: Arc<dyn DownloadProgress> = progress.clone();
-    let known_session_file_ids = session_state
-        .as_ref()
-        .map(|session| {
-            session
-                .iter_files()
-                .map(|file| file.id.clone())
-                .collect::<std::collections::HashSet<_>>()
-        })
-        .unwrap_or_default();
 
     let results: Vec<_> = stream::iter(files)
         .map(|item| {
             let progress = Arc::clone(&progress_trait);
-            let trust_resume_state = known_session_file_ids.contains(item.path.as_str());
             async move {
-                let result = Box::pin(downloader.download_file(
-                    item.node,
-                    &item.path,
-                    &progress,
-                    trust_resume_state,
-                    None,
-                ))
-                .await;
+                let result =
+                    Box::pin(downloader.download_file(item.node, &item.path, &progress, None))
+                        .await;
                 (item.path.clone(), result)
             }
         })

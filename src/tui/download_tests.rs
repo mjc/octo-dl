@@ -322,7 +322,6 @@ async fn url_submission_attempt_is_not_used_as_a_new_file_attempt() {
     let queued = visible_downloads(
         vec![item],
         &ResolvedUrl::direct(&fixture.public_url()),
-        &RequestedFiles::All,
         &HashMap::new(),
         crate::tui::event::DownloadAttemptId::new(1),
     );
@@ -437,7 +436,6 @@ async fn finishing_old_attempt_keeps_newer_resolved_download_available() {
             was_partial: false,
         },
         attempt_id: crate::tui::event::DownloadAttemptId::new(1),
-        trust_resume_state: false,
     };
     let mut scheduler = SchedulerState::new();
     scheduler.active_downloads.insert(file_id.clone());
@@ -589,7 +587,6 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
             was_partial: false,
         },
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
-        trust_resume_state: false,
     };
     let succeeding = QueuedDownload {
         resolved,
@@ -599,7 +596,6 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
             was_partial: false,
         },
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
-        trust_resume_state: false,
     };
     let (event_tx, mut event_rx) = DownloadEventSender::channel();
     let mut app = App::new(9723, event_tx.clone(), true);

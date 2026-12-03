@@ -65,7 +65,7 @@ async fn downloader_fetches_and_decrypts_fake_public_file() {
     let output_path_string = output_path.to_string_lossy().into_owned();
 
     downloader
-        .download_file(node, &output_path_string, &progress, false, None)
+        .download_file(node, &output_path_string, &progress, None)
         .await
         .unwrap();
 

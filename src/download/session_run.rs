@@ -59,7 +59,7 @@ where
         .map(|item| {
             Box::pin(async move {
                 downloader
-                    .download_file(item.node(), item.path(), progress, false, None)
+                    .download_file(item.node(), item.path(), progress, None)
                     .await
             })
         })

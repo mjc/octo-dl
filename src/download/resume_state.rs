@@ -24,11 +24,8 @@ pub enum ResumeReuseSource {
 
 pub(super) const CURRENT_RESUME_SIDECAR_VERSION: u32 = 2;
 
-pub(super) const fn should_reuse_resume_state(
-    force_overwrite: bool,
-    trust_resume_state: bool,
-) -> bool {
-    !force_overwrite && trust_resume_state
+pub(super) const fn should_reuse_resume_state(force_overwrite: bool) -> bool {
+    !force_overwrite
 }
 
 #[must_use]
@@ -48,10 +45,9 @@ mod tests {
     use super::{resume_validation_percent, should_reuse_resume_state};
 
     #[test]
-    fn resume_state_is_reused_only_for_session_tracked_files() {
-        assert!(should_reuse_resume_state(false, true));
-        assert!(!should_reuse_resume_state(false, false));
-        assert!(!should_reuse_resume_state(true, true));
+    fn resume_state_is_reused_unless_force_overwrite_is_enabled() {
+        assert!(should_reuse_resume_state(false));
+        assert!(!should_reuse_resume_state(true));
     }
 
     proptest! {

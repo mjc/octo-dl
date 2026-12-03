@@ -70,7 +70,7 @@ async fn download_file_creates_missing_parent_dirs_and_writes_plaintext() {
         total_bytes = node.size();
         harness
             .downloader
-            .download_file(node, &output_path_string, &progress, false, None)
+            .download_file(node, &output_path_string, &progress, None)
             .await
             .unwrap()
     };
@@ -107,7 +107,7 @@ async fn rooted_download_keeps_sidecars_and_output_under_download_root() {
         let node = harness.node();
         harness
             .downloader
-            .download_file(node, output.to_str().unwrap(), &progress, false, None)
+            .download_file(node, output.to_str().unwrap(), &progress, None)
             .await
             .unwrap()
     };
@@ -142,7 +142,7 @@ async fn download_file_short_circuits_for_verified_existing_output() {
         let node = harness.node();
         harness
             .downloader
-            .download_file(node, &output_path_string, &progress, false, None)
+            .download_file(node, &output_path_string, &progress, None)
             .await
             .unwrap()
     };
@@ -155,6 +155,52 @@ async fn download_file_short_circuits_for_verified_existing_output() {
             .await
             .unwrap()
     );
+
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn download_file_reuses_verified_part_and_sidecar_without_session_tracking() {
+    let harness = FakeMegaDownloadHarness::new(
+        63,
+        300_000,
+        DownloadConfig::default()
+            .with_chunks_per_file(1)
+            .with_concurrent_files(1),
+    )
+    .await;
+    tokio::fs::create_dir_all(&harness.output_dir)
+        .await
+        .unwrap();
+    let output_path = harness.output_path(harness.fixture.file_name());
+    let output_path_string = output_path.to_string_lossy().into_owned();
+    let part = part_path(&output_path_string);
+    let sidecar = sidecar_path(&output_path_string);
+    let seeded = seed_first_verified_chunk(&harness, &part).await;
+    let mut sidecar_data = seeded.sidecar;
+    sidecar_data.part_fingerprint = Some(seeded.fingerprint);
+    super::super::sidecar_store::save_sidecar_atomic(&sidecar, &sidecar_data)
+        .await
+        .unwrap();
+    let progress: Arc<dyn DownloadProgress> = Arc::new(NoProgress);
+    let (total_bytes, stats) = {
+        let node = harness.node();
+        let total_bytes = node.size();
+        let stats = harness
+            .downloader
+            .download_file(node, &output_path_string, &progress, None)
+            .await
+            .unwrap();
+        (total_bytes, stats)
+    };
+
+    assert_eq!(stats.size, total_bytes);
+    assert_eq!(stats.reused_bytes, seeded.boundary.length);
+    assert_eq!(stats.network_bytes, total_bytes - seeded.boundary.length);
+    let actual = tokio::fs::read(&output_path).await.unwrap();
+    let mut expected = vec![0u8; actual.len()];
+    harness.fixture.fill_plaintext(0, &mut expected);
+    assert_eq!(actual, expected);
 
     harness.shutdown().await;
 }

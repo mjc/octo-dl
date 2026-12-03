@@ -46,7 +46,6 @@ impl<F: FileSystem> Downloader<F> {
         path: &str,
         direct_output_path: &str,
         progress: &Arc<dyn DownloadProgress>,
-        trust_resume_state: bool,
         part_path: &Path,
         sidecar_path: &Path,
         cancellation_token: Option<&CancellationToken>,
@@ -65,16 +64,14 @@ impl<F: FileSystem> Downloader<F> {
         let part_file = self.fs.open_part_file_for_resume(part_path).await?;
         let boundaries = mega::mega_chunk_boundaries(node.size());
         log::debug!(
-            "Download resume setup for {path}: size={} trust_resume_state={} force_overwrite={} part={} sidecar={} chunks={}",
+            "Download resume setup for {path}: size={} force_overwrite={} part={} sidecar={} chunks={}",
             node.size(),
-            trust_resume_state,
             self.config.force_overwrite,
             part_path.display(),
             sidecar_path.display(),
             boundaries.len()
         );
-        let reuse_resume_state =
-            should_reuse_resume_state(self.config.force_overwrite, trust_resume_state);
+        let reuse_resume_state = should_reuse_resume_state(self.config.force_overwrite);
         let resume_validation = if reuse_resume_state {
             let resume_status_progress = ResumeValidationStatusProgress::new(progress.as_ref());
             self.revalidate_resume_chunks(
@@ -260,7 +257,6 @@ mod tests {
                     &output_path_string,
                     &output_path_string,
                     &progress_obj,
-                    true,
                     &part_path,
                     &sidecar_path,
                     None,
@@ -320,7 +316,6 @@ mod tests {
                     &output_path_string,
                     &output_path_string,
                     &progress_obj,
-                    true,
                     &part_path,
                     &sidecar_path,
                     None,
@@ -389,7 +384,6 @@ mod tests {
                         &output_path_string,
                         &output_path_string,
                         &progress_obj,
-                        true,
                         &new_part_path,
                         &new_sidecar_path,
                         None,
@@ -451,7 +445,6 @@ mod tests {
                     &output_path_string,
                     &output_path_string,
                     &progress_obj,
-                    true,
                     &part_path,
                     &sidecar_path,
                     None,
@@ -474,6 +467,53 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(first_bytes, [0; 16]);
+
+            harness.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn prepare_transfer_resume_ignores_sidecar_when_force_overwrite_is_enabled() {
+        run_with_large_stack_current_thread_runtime("prepare-transfer-force-overwrite", || async {
+            let harness = FakeMegaDownloadHarness::new(
+                61,
+                300_000,
+                DownloadConfig::default().with_force_overwrite(true),
+            )
+            .await;
+            tokio::fs::create_dir_all(&harness.output_dir)
+                .await
+                .unwrap();
+            let output_path = harness.output_path(harness.fixture.file_name());
+            let output_path_string = output_path.to_string_lossy().into_owned();
+            let part_path = part_path(&output_path_string);
+            let sidecar_path = sidecar_path(&output_path_string);
+            let node = harness.node();
+            let seeded = seed_first_verified_chunk(&harness, &part_path).await;
+            let mut sidecar = seeded.sidecar;
+            sidecar.part_fingerprint = Some(seeded.fingerprint);
+            save_sidecar_atomic(&sidecar_path, &sidecar).await.unwrap();
+            let progress = Arc::new(ReuseRecordingProgress::default());
+            let progress_obj: Arc<dyn DownloadProgress> = progress.clone();
+
+            let prepared = harness
+                .downloader
+                .prepare_transfer_resume(
+                    node,
+                    &output_path_string,
+                    &output_path_string,
+                    &progress_obj,
+                    &part_path,
+                    &sidecar_path,
+                    None,
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(prepared.trusted_bytes, 0);
+            assert!(prepared.trusted_for_download.iter().all(Option::is_none));
+            assert_eq!(progress.reused_calls.load(Ordering::SeqCst), 0);
+            assert!(!tokio::fs::try_exists(&sidecar_path).await.unwrap());
 
             harness.shutdown().await;
         });
