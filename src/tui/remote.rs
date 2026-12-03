@@ -94,6 +94,8 @@ async fn run_attached_dashboard_loop(addr: SocketAddr, config: AttachConfig) -> 
     let mut input = terminal_input_channel();
     let attach_api_key = config.api_key.clone();
     let mut dashboard_reader = spawn_dashboard_reader(addr, config);
+    let mut remote_actions =
+        RemoteActionTarget::new(addr, attach_api_key, dashboard_reader.status_tx.clone());
     let loop_result = async {
         let mut dashboard_error = None;
         let shutdown = wait_for_shutdown_signal();
@@ -107,9 +109,7 @@ async fn run_attached_dashboard_loop(addr: SocketAddr, config: AttachConfig) -> 
                     if let Err(error) = handle_attached_input_result(
                         &mut app,
                         input_result,
-                        addr,
-                        attach_api_key.clone(),
-                        dashboard_reader.status_tx.clone(),
+                        &mut remote_actions,
                     ) {
                         dashboard_error = Some(error);
                     }
@@ -302,16 +302,47 @@ async fn dashboard_reader_session(
     ))
 }
 
-fn handle_attached_input_result(
-    app: &mut AttachedDashboard,
-    result: Result<Event, TerminalInputError>,
+struct RemoteActionTarget {
     addr: SocketAddr,
     api_key: Option<ApiKey>,
     status_tx: tokio::sync::mpsc::UnboundedSender<DashboardReaderMessage>,
+    http_client: Option<reqwest::Client>,
+}
+
+impl RemoteActionTarget {
+    const fn new(
+        addr: SocketAddr,
+        api_key: Option<ApiKey>,
+        status_tx: tokio::sync::mpsc::UnboundedSender<DashboardReaderMessage>,
+    ) -> Self {
+        Self {
+            addr,
+            api_key,
+            status_tx,
+            http_client: None,
+        }
+    }
+
+    fn http_client(&mut self) -> Result<reqwest::Client, String> {
+        if let Some(client) = self.http_client.as_ref() {
+            return Ok(client.clone());
+        }
+        let client = mega::http_client_builder()
+            .and_then(|builder| Ok(builder.build()?))
+            .map_err(|error| error.to_string())?;
+        self.http_client = Some(client.clone());
+        Ok(client)
+    }
+}
+
+fn handle_attached_input_result(
+    app: &mut AttachedDashboard,
+    result: Result<Event, TerminalInputError>,
+    remote_actions: &mut RemoteActionTarget,
 ) -> io::Result<()> {
     match result {
         Ok(event) => {
-            handle_attached_input(app, &event, addr, api_key, status_tx);
+            handle_attached_input(app, &event, remote_actions);
             Ok(())
         }
         Err(error) => {
@@ -392,9 +423,7 @@ fn handle_dashboard_reader_message(app: &mut AttachedDashboard, message: Dashboa
 fn handle_attached_input(
     app: &mut AttachedDashboard,
     event: &Event,
-    addr: SocketAddr,
-    api_key: Option<ApiKey>,
-    status_tx: tokio::sync::mpsc::UnboundedSender<DashboardReaderMessage>,
+    remote_actions: &mut RemoteActionTarget,
 ) {
     let Event::Key(KeyEvent {
         code,
@@ -418,15 +447,15 @@ fn handle_attached_input(
             super::input::DownloadKeyCommand::Reset => "reset",
             super::input::DownloadKeyCommand::Reverify => "reverify",
         };
-        spawn_remote_action(addr, action, selected_id(app), api_key, app, status_tx);
+        spawn_remote_action(remote_actions, action, selected_id(app), app);
         return;
     }
     match code {
         KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
         KeyCode::Enter | KeyCode::Char(' ') => app.toggle_selected_package(),
-        KeyCode::Char('p') => spawn_remote_action(addr, "pause", None, api_key, app, status_tx),
+        KeyCode::Char('p') => spawn_remote_action(remote_actions, "pause", None, app),
         KeyCode::Char('d') | KeyCode::Delete => {
-            spawn_remote_action(addr, "delete", selected_id(app), api_key, app, status_tx);
+            spawn_remote_action(remote_actions, "delete", selected_id(app), app);
         }
         KeyCode::Up | KeyCode::Char('k') => app.select_delta(-1),
         KeyCode::Down | KeyCode::Char('j') => app.select_delta(1),
@@ -461,29 +490,31 @@ fn selected_id(app: &AttachedDashboard) -> Option<String> {
 }
 
 fn spawn_remote_action(
-    addr: SocketAddr,
+    remote_actions: &mut RemoteActionTarget,
     action: &'static str,
     id: Option<String>,
-    api_key: Option<ApiKey>,
     app: &mut AttachedDashboard,
-    status_tx: tokio::sync::mpsc::UnboundedSender<DashboardReaderMessage>,
 ) {
     if action != "pause" && id.is_none() {
         app.status = "Select a row first".to_string();
         return;
     }
     app.status = format!("Sending {action}");
-    let url = format!("http://{addr}/api/{action}");
-    tokio::spawn(async move {
-        let client = match mega::http_client_builder().and_then(|builder| Ok(builder.build()?)) {
-            Ok(client) => client,
-            Err(error) => {
-                let _ = status_tx.send(DashboardReaderMessage::Status(format!(
+    let client = match remote_actions.http_client() {
+        Ok(client) => client,
+        Err(error) => {
+            let _ = remote_actions
+                .status_tx
+                .send(DashboardReaderMessage::Status(format!(
                     "{action} failed: {error}"
                 )));
-                return;
-            }
-        };
+            return;
+        }
+    };
+    let url = format!("http://{}/api/{action}", remote_actions.addr);
+    let api_key = remote_actions.api_key.clone();
+    let status_tx = remote_actions.status_tx.clone();
+    tokio::spawn(async move {
         let request = api_key.as_ref().map_or_else(
             || client.post(&url),
             |key| client.post(&url).header("x-api-key", key.expose_secret()),
@@ -534,13 +565,15 @@ mod tests {
             state: crossterm::event::KeyEventState::NONE,
         });
 
-        handle_attached_input(&mut dashboard, &event, address, None, status_tx.clone());
+        let mut remote_actions = RemoteActionTarget::new(address, None, status_tx);
+
+        handle_attached_input(&mut dashboard, &event, &mut remote_actions);
         assert!(!dashboard.should_quit);
 
         if let Event::Key(key) = &mut event {
             key.kind = crossterm::event::KeyEventKind::Repeat;
         }
-        handle_attached_input(&mut dashboard, &event, address, None, status_tx);
+        handle_attached_input(&mut dashboard, &event, &mut remote_actions);
         assert!(dashboard.should_quit);
     }
 
@@ -569,10 +602,66 @@ mod tests {
             kind: crossterm::event::KeyEventKind::Press,
             state: crossterm::event::KeyEventState::NONE,
         });
+        let mut remote_actions = RemoteActionTarget::new(address, None, status_tx);
 
-        handle_attached_input(&mut dashboard, &event, address, None, status_tx);
+        handle_attached_input(&mut dashboard, &event, &mut remote_actions);
 
         assert_eq!(dashboard.status, "Sending reverify");
+        assert!(remote_actions.http_client.is_some());
+    }
+
+    #[tokio::test]
+    async fn remote_action_target_reuses_cached_http_client() {
+        let mut dashboard = AttachedDashboard::default();
+        let (status_tx, mut status_rx) = tokio::sync::mpsc::unbounded_channel();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let address = listener.local_addr().expect("listener address");
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let (mut socket, _) = listener.accept().await.expect("should accept connection");
+            let mut buf = [0_u8; 1024];
+            for _ in 0..2 {
+                let read = socket.read(&mut buf).await.expect("should read request");
+                assert!(read > 0);
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                    .await
+                    .expect("should write response");
+            }
+        });
+        let mut remote_actions = RemoteActionTarget::new(address, None, status_tx);
+        let pause_event = Event::Key(KeyEvent {
+            code: KeyCode::Char('p'),
+            modifiers: KeyModifiers::NONE,
+            kind: crossterm::event::KeyEventKind::Press,
+            state: crossterm::event::KeyEventState::NONE,
+        });
+
+        handle_attached_input(&mut dashboard, &pause_event, &mut remote_actions);
+        let first_status = tokio::time::timeout(Duration::from_secs(2), status_rx.recv())
+            .await
+            .expect("first action should finish")
+            .expect("status channel should yield");
+        assert!(matches!(
+            first_status,
+            DashboardReaderMessage::Status(ref message) if message == "pause accepted"
+        ));
+
+        handle_attached_input(&mut dashboard, &pause_event, &mut remote_actions);
+        let second_status = tokio::time::timeout(Duration::from_secs(2), status_rx.recv())
+            .await
+            .expect("second action should reuse pooled client connection")
+            .expect("status channel should yield");
+        assert!(matches!(
+            second_status,
+            DashboardReaderMessage::Status(ref message) if message == "pause accepted"
+        ));
+        server
+            .await
+            .expect("server should receive both requests on one connection");
     }
 
     #[test]
@@ -645,7 +734,8 @@ mod tests {
             kind: crossterm::event::KeyEventKind::Press,
             state: crossterm::event::KeyEventState::NONE,
         });
-        handle_attached_input(dashboard, &event, address, None, status_tx);
+        let mut remote_actions = RemoteActionTarget::new(address, None, status_tx);
+        handle_attached_input(dashboard, &event, &mut remote_actions);
     }
 
     #[test]
