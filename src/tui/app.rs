@@ -42,14 +42,14 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::ApiKey;
 use crate::core::{
-    DownloadState, FileId, PackageId, ProgressDelta, SavedMegaSession, SessionSnapshot,
+    DownloadState, FileId, PackageId, ProgressDelta, RateEstimator, SavedMegaSession,
+    SessionSnapshot,
 };
 use crate::tui::dashboard::DashboardUiMode;
 
 pub use self::actions::RetryTarget;
 use self::persistence::SessionPersistence;
 pub use self::progress::FileUiState;
-use self::progress::TransferRate;
 pub use self::types::{
     ConfigActivation, ConfigPersistence, ConfigUpdateOutcome, ConfigUpdateRejection,
     SharedStateChannels, TransientRow, VisibleFileContext,
@@ -253,7 +253,7 @@ pub struct App {
     overlay_files_completed: usize,
     overlay_files_total: usize,
     overlay_total_network_downloaded: u64,
-    aggregate_rate: TransferRate,
+    aggregate_rate: RateEstimator,
     // Status
     pub status: String,
     pub paused: bool,

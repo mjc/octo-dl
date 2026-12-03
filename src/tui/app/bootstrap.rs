@@ -162,7 +162,7 @@ impl App {
             overlay_files_completed: 0,
             overlay_files_total: 0,
             overlay_total_network_downloaded: 0,
-            aggregate_rate: Default::default(),
+            aggregate_rate: super::progress::transfer_rate_estimator(),
             status: String::new(),
             paused: false,
             config: super::ConfigState::new(),

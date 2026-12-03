@@ -349,7 +349,7 @@ fn dashboard_json_contains_visible_file_state_without_internal_fields() {
 #[test]
 fn transfer_rate_smooths_cumulative_samples() {
     let start = Instant::now();
-    let mut rate = TransferRate::default();
+    let mut rate = super::progress::transfer_rate_estimator();
 
     rate.reset(0, start);
     rate.record(100_000, start + Duration::from_millis(100));
@@ -390,7 +390,7 @@ fn aggregate_rate_ignores_startup_stall_before_the_first_bytes() {
 #[test]
 fn transfer_rate_does_not_charge_a_leading_gap_when_the_first_sample_arrives_late() {
     let start = Instant::now();
-    let mut rate = TransferRate::default();
+    let mut rate = super::progress::transfer_rate_estimator();
     rate.reset(0, start);
     rate.record(1_000_000, start + Duration::from_secs(30));
     assert_eq!(rate.bytes_per_sec(start + Duration::from_secs(30)), 0);
@@ -651,7 +651,7 @@ fn completed_file_sync_clears_stale_file_speed() {
         file_id.clone(),
         FileUiState {
             speed: 123,
-            rate: TransferRate::default(),
+            rate: super::progress::transfer_rate_estimator(),
             sort_key: None,
             package_id: Some(package_id("pkg", "https://mega.nz/file/root")),
         },

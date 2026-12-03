@@ -26,6 +26,7 @@ pub struct RateEstimator {
     double_smoothed_bytes_per_sec: f64,
     min_sample_span: Duration,
     decay: Duration,
+    leading_idle_gap: Option<Duration>,
 }
 
 impl Default for RateEstimator {
@@ -38,11 +39,26 @@ impl Default for RateEstimator {
             double_smoothed_bytes_per_sec: 0.0,
             min_sample_span: Duration::from_secs(1),
             decay: Duration::from_secs(30),
+            leading_idle_gap: None,
         }
     }
 }
 
 impl RateEstimator {
+    #[must_use]
+    pub const fn with_leading_idle_gap(leading_idle_gap: Duration) -> Self {
+        Self {
+            start_time: None,
+            last_time: None,
+            last_total: 0,
+            smoothed_bytes_per_sec: 0.0,
+            double_smoothed_bytes_per_sec: 0.0,
+            min_sample_span: Duration::from_secs(1),
+            decay: Duration::from_secs(30),
+            leading_idle_gap: Some(leading_idle_gap),
+        }
+    }
+
     pub const fn reset(&mut self, total: u64, now: Instant) {
         self.start_time = Some(now);
         self.last_time = Some(now);
@@ -51,16 +67,35 @@ impl RateEstimator {
         self.double_smoothed_bytes_per_sec = 0.0;
     }
 
+    #[must_use]
+    pub const fn is_unmeasured(&self) -> bool {
+        self.smoothed_bytes_per_sec == 0.0 && self.double_smoothed_bytes_per_sec == 0.0
+    }
+
     pub fn record(&mut self, total: u64, now: Instant) {
         let Some(last_time) = self.last_time else {
             self.reset(total, now);
             return;
         };
-        if total < self.last_total || now <= last_time {
+        if total < self.last_total || now < last_time {
             self.reset(total, now);
             return;
         }
+        if now == last_time {
+            return;
+        }
         if total == self.last_total {
+            if self.leading_idle_gap.is_some() && self.is_unmeasured() {
+                self.start_time = Some(now);
+                self.last_time = Some(now);
+            }
+            return;
+        }
+        if let Some(leading_idle_gap) = self.leading_idle_gap
+            && self.is_unmeasured()
+            && now.duration_since(last_time) > leading_idle_gap
+        {
+            self.reset(total, now);
             return;
         }
 
@@ -250,5 +285,36 @@ mod tests {
             rate.record(delta.saturating_add(1), earlier);
             prop_assert_eq!(rate.bytes_per_sec(earlier + Duration::from_secs(1)), 0);
         }
+    }
+
+    #[test]
+    fn rate_estimator_leading_idle_gap_preserves_unmeasured_startup_window() {
+        let start = Instant::now();
+        let mut rate = RateEstimator::with_leading_idle_gap(Duration::from_secs(2));
+        rate.reset(0, start);
+        assert!(rate.is_unmeasured());
+
+        // Equal totals before any measurement slide the baseline forward.
+        rate.record(0, start + Duration::from_secs(10));
+        assert!(rate.is_unmeasured());
+
+        // A late first non-zero sample beyond the leading gap rebases the baseline.
+        rate.record(1_000_000, start + Duration::from_secs(20));
+        assert!(rate.is_unmeasured());
+        assert_eq!(rate.bytes_per_sec(start + Duration::from_secs(20)), 0);
+
+        // Same-timestamp record is ignored rather than resetting state.
+        rate.record(1_000_000, start + Duration::from_secs(20));
+        rate.record(2_000_000, start + Duration::from_secs(21));
+        assert!(!rate.is_unmeasured());
+        let rate_bps = rate.bytes_per_sec(start + Duration::from_secs(21));
+        assert!((950_000..=1_050_000).contains(&rate_bps));
+
+        // Same-timestamp record after measurement does not wipe the smoothed throughput.
+        rate.record(2_000_500, start + Duration::from_secs(21));
+        assert_eq!(
+            rate.bytes_per_sec(start + Duration::from_secs(21)),
+            rate_bps
+        );
     }
 }

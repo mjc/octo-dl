@@ -5,7 +5,6 @@ use std::time::Duration;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use sysinfo::System;
-use thiserror::Error;
 use tokio::sync::{mpsc, watch};
 
 use super::app::{App, NoCredentialsFallback, UiAction};
@@ -13,38 +12,12 @@ use super::draw::draw;
 use super::event::DownloadEvent;
 use super::input::{handle_event, request_quit};
 use super::terminal_support::{
-    TerminalCleanupError, TerminalGuard, TerminalInputError, TerminalPanicHookGuard,
+    TerminalGuard, TerminalInputError, TerminalPanicHookGuard, finish_terminal_lifecycle,
     terminal_input_channel,
 };
 
 const INTERACTIVE_SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_millis(250);
 const INTERACTIVE_SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(5);
-
-#[derive(Debug, Error)]
-enum TerminalLifecycleError {
-    #[error("terminal operation failed: {0}")]
-    Operation(#[source] io::Error),
-    #[error("terminal restoration failed: {0}")]
-    Restore(#[source] TerminalCleanupError),
-    #[error("terminal operation failed ({operation}) and restoration also failed ({restore})")]
-    OperationAndRestore {
-        operation: io::Error,
-        restore: TerminalCleanupError,
-    },
-}
-
-fn finish_terminal_lifecycle(operation: io::Result<()>, guard: TerminalGuard) -> io::Result<()> {
-    match (operation, guard.restore()) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(operation), Ok(())) => Err(io::Error::other(TerminalLifecycleError::Operation(
-            operation,
-        ))),
-        (Ok(()), Err(restore)) => Err(io::Error::other(TerminalLifecycleError::Restore(restore))),
-        (Err(operation), Err(restore)) => Err(io::Error::other(
-            TerminalLifecycleError::OperationAndRestore { operation, restore },
-        )),
-    }
-}
 
 fn should_draw_after_tick(app: &App, dashboard_dirty: bool) -> bool {
     dashboard_dirty || app.has_active_dashboard_transfer()
