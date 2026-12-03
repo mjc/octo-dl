@@ -991,6 +991,24 @@ fn retry_file_clears_verification_state() {
 }
 
 #[test]
+fn retrying_failed_url_overlay_requeues_the_source_url() {
+    let mut app = test_app();
+    let url = "https://mega.nz/file/failed";
+    app.show_url_error(url, "request failed");
+    let id = crate::core::FileId::from(url);
+
+    app.perform_retry_file_action(&id);
+
+    let row = app
+        .overlay_files
+        .get(&id)
+        .expect("URL should remain visible");
+    assert_eq!(row.source_url(), Some(url));
+    assert_eq!(row.file().status, FileStatus::Queued);
+    assert!(!app.core_state.files.contains_key(&id));
+}
+
+#[test]
 fn reset_file_clears_verification_state() {
     let mut app = test_app();
     resolve_package(&mut app, "https://mega.nz/file/root", &[("file.bin", 100)]);

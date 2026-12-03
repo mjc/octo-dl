@@ -39,6 +39,7 @@ use crate::config::ApiKey;
 
 const DASHBOARD_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const DASHBOARD_READER_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
+const ATTACHED_STATUS_TTL: Duration = Duration::from_secs(4);
 
 enum DashboardReaderMessage {
     State(Box<DownloadDashboardState>),
@@ -169,9 +170,18 @@ fn draw_attached_dashboard(
     terminal
         .draw(|frame| {
             if let Some(state) = &app.state {
+                let mut state = state.clone();
+                if let Some(expires_at) = app.status_expires_at {
+                    if std::time::Instant::now() < expires_at {
+                        state.status.clone_from(&app.status);
+                    } else {
+                        app.status.clear();
+                        app.status_expires_at = None;
+                    }
+                }
                 draw_dashboard(
                     frame,
-                    state,
+                    &state,
                     &DashboardChrome::read_only(),
                     &mut app.list_state,
                 );
@@ -469,17 +479,13 @@ fn handle_dashboard_reader_message(app: &mut AttachedDashboard, message: Dashboa
     match message {
         DashboardReaderMessage::State(state) => {
             app.replace_state(*state);
-            app.status.clear();
         }
         DashboardReaderMessage::Status(status) => {
-            app.status = status;
-            if let Some(state) = app.state.as_mut() {
-                state.status.clone_from(&app.status);
-                state.ui_mode = DashboardUiMode::Attached;
-            }
+            set_attached_status(app, status);
         }
         DashboardReaderMessage::Fatal { message, .. } => {
             app.status = message;
+            app.status_expires_at = None;
             app.should_quit = true;
         }
     }
@@ -586,10 +592,10 @@ fn spawn_remote_action(
     app: &mut AttachedDashboard,
 ) {
     if action != "pause" && id.is_none() {
-        app.status = "Select a row first".to_string();
+        set_attached_status(app, "Select a row first".to_string());
         return;
     }
-    app.status = format!("Sending {action}");
+    set_attached_status(app, format!("Sending {action}"));
     let client = match remote_actions.http_client() {
         Ok(client) => client,
         Err(error) => {
@@ -625,6 +631,11 @@ fn spawn_remote_action(
         };
         let _ = status_tx.send(DashboardReaderMessage::Status(status));
     });
+}
+
+fn set_attached_status(app: &mut AttachedDashboard, status: String) {
+    app.status = status;
+    app.status_expires_at = Some(std::time::Instant::now() + ATTACHED_STATUS_TTL);
 }
 
 #[cfg(test)]
@@ -702,7 +713,15 @@ mod tests {
 
     #[tokio::test]
     async fn remote_action_target_reuses_cached_http_client() {
-        let mut dashboard = AttachedDashboard::default();
+        let mut dashboard = AttachedDashboard {
+            state: Some(DownloadDashboardState::empty(
+                DashboardUiMode::Attached,
+                false,
+                "ready",
+                9723,
+            )),
+            ..AttachedDashboard::default()
+        };
         let (status_tx, mut status_rx) = tokio::sync::mpsc::unbounded_channel();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await

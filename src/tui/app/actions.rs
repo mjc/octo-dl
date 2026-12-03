@@ -854,6 +854,10 @@ impl App {
     }
 
     pub(crate) fn perform_retry_file_action(&mut self, id: &FileId) {
+        if let Some(RetryTarget::Url(url)) = self.retry_target(id) {
+            self.retry_source_url(&url);
+            return;
+        }
         let had_core_file = self.core_state.files.contains_key(id);
         let context = self.visible_file_context(id);
         let has_source_url = context

@@ -404,6 +404,7 @@ pub struct AttachedDashboard {
     pub list_state: ListState,
     pub should_quit: bool,
     pub status: String,
+    pub(crate) status_expires_at: Option<std::time::Instant>,
     pub(crate) pending_confirmation: Option<AttachedConfirmation>,
     /// Packages the attached user opened. The service snapshot stays collapsed
     /// until this client inserts their files.
@@ -413,7 +414,7 @@ pub struct AttachedDashboard {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AttachedConfirmation {
+pub enum AttachedConfirmation {
     Delete,
     Reset,
 }

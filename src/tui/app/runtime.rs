@@ -807,6 +807,7 @@ impl App {
         let mut shutdown_deadline_armed = false;
 
         loop {
+            let mut handled_action = false;
             tokio::select! {
                 () = &mut shutdown, if !shutting_down => {
                     shutting_down = true;
@@ -852,6 +853,11 @@ impl App {
                         break;
                     }
                 }
+                Some(action) = action_rx.recv(), if !shutting_down => {
+                    self.handle_ui_action(action);
+                    self.mark_dashboard_dirty();
+                    handled_action = true;
+                }
                 _ = progress_interval.tick() => {
                     self.log_progress_summary();
                 }
@@ -868,8 +874,9 @@ impl App {
                 }
             }
 
-            let dashboard_dirty =
-                self.drain_download_events(download_rx) | self.drain_ui_actions(action_rx);
+            let dashboard_dirty = handled_action
+                | self.drain_download_events(download_rx)
+                | self.drain_ui_actions(action_rx);
             self.drain_token_messages();
             self.poll_session_persistence();
             self.poll_download_task().await;
