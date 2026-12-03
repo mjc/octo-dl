@@ -87,6 +87,9 @@ pub async fn run(
         App::new_with_optional_service_config(download_tx, true, config_path, DEFAULT_API_PORT)?;
 
     let api_enabled = api_host.is_some() || tui_listen.is_some();
+    if !api_enabled {
+        app.api_port = 0;
+    }
     let app::SharedStateChannels {
         mut action_rx,
         state_tx,

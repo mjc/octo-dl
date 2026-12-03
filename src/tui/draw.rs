@@ -1072,7 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn draw_main_colors_package_yellow_while_downloading() {
+    fn draw_main_colors_active_package_blue_while_downloading() {
         let mut app = test_app();
         app.apply_core_event(CoreEvent::PackageResolved {
             package: ResolvedPackage {
@@ -1096,13 +1096,13 @@ mod tests {
         let buffer = render_buffer(&mut app, 100, 24);
 
         assert!(
-            buffer_contains_text_with_color(&buffer, "Mega Package", Color::Yellow),
-            "downloading package row should render in yellow"
+            buffer_contains_text_with_color(&buffer, "Mega Package", Color::Blue),
+            "downloading package row should render in blue"
         );
     }
 
     #[test]
-    fn draw_main_colors_package_yellow_while_verifying() {
+    fn draw_main_colors_active_package_blue_while_verifying() {
         let mut app = test_app();
         let file_id: crate::core::FileId = "verify.bin".to_string().into();
         app.apply_core_event(CoreEvent::PackageResolved {
@@ -1130,8 +1130,8 @@ mod tests {
         let buffer = render_buffer(&mut app, 100, 24);
 
         assert!(
-            buffer_contains_text_with_color(&buffer, "Mega Package", Color::Yellow),
-            "verifying package row should render in yellow"
+            buffer_contains_text_with_color(&buffer, "Mega Package", Color::Blue),
+            "verifying package row should render in blue"
         );
     }
 
@@ -1257,7 +1257,7 @@ mod tests {
         let rendered = render_text(&mut app);
 
         assert!(rendered.contains("20 B/s"));
-        assert!(rendered.contains("eta 4.0s"));
+        assert!(rendered.contains("eta 4s"));
     }
 
     fn sample_dashboard_state() -> DownloadDashboardState {
@@ -1359,5 +1359,53 @@ mod tests {
             Color::Blue,
             Color::DarkGray,
         ));
+    }
+
+    #[test]
+    fn draw_dashboard_snapshot_keeps_selected_queued_name_legible() {
+        let mut state = sample_dashboard_state();
+        state.files.push(DashboardFileRow {
+            id: "queued.bin".to_string(),
+            package_id: "pkg-1".to_string(),
+            name: "queued.bin".to_string(),
+            size: 100,
+            downloaded: 0,
+            speed: 0,
+            status: DashboardFileStatus::Queued,
+            package_label: None,
+        });
+        state.rows.push(DashboardRow::File {
+            package_id: "pkg-1".to_string(),
+            file_id: "queued.bin".to_string(),
+        });
+
+        let buffer = render_dashboard_buffer(&state, 80, 12, Some(1));
+
+        assert!(buffer_contains_text_with_style(
+            &buffer,
+            "queued.bin",
+            Color::White,
+            Color::DarkGray,
+        ));
+    }
+
+    #[test]
+    fn dashboard_hides_api_port_when_listener_is_disabled() {
+        let mut state = sample_dashboard_state();
+        state.metrics.api_port = 0;
+
+        let rendered = render_dashboard_text_with_size(&state, 100, 16, None);
+
+        assert!(!rendered.contains("API:"));
+    }
+
+    #[test]
+    fn empty_dashboard_shows_add_url_hint() {
+        let state = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", 0);
+
+        let rendered = render_dashboard_text_with_size(&state, 80, 16, None);
+
+        assert!(rendered.contains("No files queued"));
+        assert!(rendered.contains("add download URLs"));
     }
 }

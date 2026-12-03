@@ -570,7 +570,10 @@ fn draw_dashboard_view<V: DashboardView + ?Sized>(
         (metrics.cpu_usage as u16).min(999),
     );
     push_byte_label(&mut title_right, metrics.memory_rss);
-    let _ = write!(title_right, " RAM | API: {}", metrics.api_port);
+    title_right.push_str(" RAM");
+    if metrics.api_port != 0 {
+        let _ = write!(title_right, " | API: {}", metrics.api_port);
+    }
     if paused {
         title_right.push_str(" | PAUSED");
     }
@@ -590,7 +593,11 @@ fn draw_dashboard_view<V: DashboardView + ?Sized>(
         .x
         .saturating_add(area.width)
         .saturating_sub(u16::try_from(title_right.len()).unwrap_or(u16::MAX) + 1);
-    if right_x > area.x + 1 {
+    if right_x
+        > area
+            .x
+            .saturating_add(u16::try_from(text_width(title)).unwrap_or(u16::MAX) + 1)
+    {
         frame.render_widget(
             Paragraph::new(title_right).style(Style::default().fg(border_color)),
             Rect::new(
@@ -669,11 +676,29 @@ fn draw_dashboard_list_view<V: DashboardView + ?Sized>(
     viewport: ListViewport,
     area: Rect,
 ) {
-    let block = Block::default().borders(Borders::ALL);
+    let block = Block::default()
+        .title(format!(
+            " {}/{} ",
+            viewport.selected.map_or(0, |selected| selected + 1),
+            view.row_count()
+        ))
+        .borders(Borders::ALL);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let rows_len = view.row_count();
     if inner.width == 0 || inner.height == 0 || rows_len == 0 {
+        if rows_len == 0 && inner.width > 0 && inner.height > 0 {
+            frame.render_widget(
+                Paragraph::new(if view.read_only() {
+                    "No files queued."
+                } else {
+                    "No files queued. Press a to add download URLs."
+                })
+                .style(Style::default().fg(Color::DarkGray))
+                .alignment(Alignment::Center),
+                inner,
+            );
+        }
         return;
     }
 
@@ -870,7 +895,7 @@ fn render_package_row(
     }
     let (icon, mut color) = package_status_style(package.status, package.percent);
     if package.active {
-        color = Color::Yellow;
+        color = Color::Blue;
     }
     let marker = if package.present_files > 1 {
         if package.expanded { "-" } else { "+" }
@@ -891,10 +916,7 @@ fn render_package_row(
         .min(content_width.saturating_sub(prefix_width));
     let name = PackageName::new(package.display_name, package.folder_label);
     let slots = RowSlots::new(content_width, prefix_width, detail_width, name.width());
-    let mut row_style = Style::default().fg(color);
-    if selected {
-        row_style = row_style.bg(Color::DarkGray).add_modifier(Modifier::BOLD);
-    }
+    let row_style = selected_style(Style::default().fg(color), selected);
     let detail_style = selected_style(Style::default().fg(Color::DarkGray), selected);
     let mut cursor = x;
     render_text(frame, &mut cursor, y, " ", row_style);
@@ -948,9 +970,14 @@ fn highlight_fill_style(selected: bool) -> Style {
     }
 }
 
-const fn selected_style(style: Style, selected: bool) -> Style {
+fn selected_style(style: Style, selected: bool) -> Style {
     if selected {
-        style.bg(Color::DarkGray)
+        let style = if style.fg == Some(Color::DarkGray) {
+            style.fg(Color::White)
+        } else {
+            style
+        };
+        style.bg(Color::DarkGray).add_modifier(Modifier::BOLD)
     } else {
         style
     }
@@ -1514,7 +1541,7 @@ fn aggregate_transfer_label_view<V: DashboardView + ?Sized>(view: &V) -> String 
         return speed;
     }
     let eta_secs = remaining.div_ceil(totals.current_speed).max(1);
-    let eta = crate::format_duration(std::time::Duration::from_secs(eta_secs));
+    let eta = format!("{eta_secs}s");
     let mut label = String::with_capacity(speed.len() + eta.len() + 7);
     label.push_str(&speed);
     label.push_str("  eta ");

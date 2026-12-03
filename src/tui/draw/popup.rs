@@ -272,7 +272,12 @@ pub(super) fn draw_confirm_popup(frame: &mut ratatui::Frame, app: &App) {
             Style::default().fg(Color::DarkGray),
         )),
     ];
-    frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), inner);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true }),
+        inner,
+    );
 }
 
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
