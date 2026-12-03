@@ -7,8 +7,9 @@ use crate::fs::{FileSystem, TokioFileSystem};
 
 use super::callbacks::DownloadProgress;
 use super::collect::{
-    CollectedFiles, CollectedPackageFiles, collect_files_with_downloader,
-    collect_package_files_with_downloader,
+    CollectedFiles, CollisionPolicy, InspectedSource, PureCollectedSource,
+    collect_files_with_downloader, inspect_resolved_sources_with_downloader,
+    resolve_source_collisions,
 };
 use super::inspect::{InspectedLocalFile, inspect_local_file as inspect_local_file_with_fs};
 use super::path::{DownloadRoot, RelativeOutputPath, has_reserved_artifact_name};
@@ -146,16 +147,25 @@ impl<F: FileSystem> Downloader<F> {
         collect_files_with_downloader(self, nodes, progress).await
     }
 
-    /// Computes package identity from the unfiltered node list, then filters
-    /// to requested items before running local filesystem inspection and MAC
-    /// verification.
-    pub(crate) async fn collect_package_files<'a>(
+    /// Inspects post-collision package sources against the local filesystem.
+    pub(crate) async fn inspect_resolved_sources<'a, M>(
         &self,
-        nodes: &'a mega::Nodes,
+        sources: Vec<PureCollectedSource<'a, M>>,
         progress: &Arc<dyn DownloadProgress>,
-        keep_file: impl FnMut(&super::collect::DownloadItem<'a>) -> bool,
-    ) -> CollectedPackageFiles<'a> {
-        collect_package_files_with_downloader(self, nodes, progress, keep_file).await
+    ) -> Vec<InspectedSource<'a, M>> {
+        inspect_resolved_sources_with_downloader(self, sources, progress).await
+    }
+
+    /// Resolves output path collisions across pure collected sources, then inspects
+    /// the surviving items on disk.
+    pub(crate) async fn collect_and_inspect_batch<'a, M>(
+        &self,
+        sources: Vec<PureCollectedSource<'a, M>>,
+        policy: CollisionPolicy,
+        progress: &Arc<dyn DownloadProgress>,
+    ) -> std::result::Result<Vec<InspectedSource<'a, M>>, String> {
+        let resolved = resolve_source_collisions(policy, sources)?;
+        Ok(self.inspect_resolved_sources(resolved, progress).await)
     }
 }
 

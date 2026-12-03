@@ -67,7 +67,7 @@ fn append_cli_package_files<'a>(
     package_files: &mut Vec<CliPackageFiles<'a>>,
     package: CliPackageFiles<'a>,
 ) -> Result<(), String> {
-    validate_cli_output_owners(
+    crate::download::validate_distinct_output_owners(
         package_files
             .iter()
             .flat_map(|entry| {
@@ -105,29 +105,6 @@ fn append_cli_package_files<'a>(
         return Ok(());
     }
     package_files.push(package);
-    Ok(())
-}
-
-fn validate_cli_output_owners<I, P, H>(owners: I) -> Result<(), String>
-where
-    I: IntoIterator<Item = (P, H)>,
-    P: AsRef<str>,
-    H: AsRef<str>,
-{
-    let mut paths = HashMap::<String, String>::new();
-    for (path, handle) in owners {
-        let path = path.as_ref();
-        let handle = handle.as_ref();
-        if let Some(existing) = paths.get(path) {
-            if existing != handle {
-                return Err(format!(
-                    "different MEGA files ({existing} and {handle}) resolve to the same output path {path:?}"
-                ));
-            }
-        } else {
-            paths.insert(path.to_string(), handle.to_string());
-        }
-    }
     Ok(())
 }
 
@@ -481,24 +458,72 @@ fn persist_session(session: &mut SessionSnapshot) -> crate::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 async fn collect_cli_package_files<'a>(
     downloader: &crate::Downloader,
     progress: &Arc<dyn DownloadProgress>,
     nodes: &'a mega::Nodes,
-    keep_file: impl FnMut(&DownloadItem<'a>) -> bool,
+    mut keep_file: impl FnMut(&DownloadItem<'a>) -> bool,
 ) -> CliPackageFiles<'a> {
-    let collected_package = downloader
-        .collect_package_files(nodes, progress, keep_file)
-        .await;
+    let pure = crate::download::collect_pure_source(nodes, |item| keep_file(item).then_some(()));
+    let inspected = downloader
+        .collect_and_inspect_batch(
+            vec![pure],
+            crate::download::CollisionPolicy::FailOnDistinctHandles,
+            progress,
+        )
+        .await
+        .expect("single-source CLI collection should not fail distinct-handle validation")
+        .into_iter()
+        .next()
+        .expect("single-source inspection produces one source");
 
     CliPackageFiles {
-        id: collected_package.package_id,
-        display_name: collected_package.package_display_name,
-        files: collected_package.collected.to_download,
-        output_owners: collected_package.unfiltered_owners,
-        skipped: collected_package.collected.skipped + collected_package.filtered_out,
-        partial: collected_package.collected.partial,
+        id: inspected.package_id,
+        display_name: inspected.package_display_name,
+        files: inspected.to_download.into_iter().map(|c| c.item).collect(),
+        output_owners: inspected.unfiltered_owners,
+        skipped: inspected.skipped + inspected.filtered_out,
+        partial: inspected.partial,
     }
+}
+
+async fn collect_cli_batch<'a>(
+    downloader: &crate::Downloader,
+    progress: &Arc<dyn DownloadProgress>,
+    all_nodes: &'a [(usize, String, mega::Nodes)],
+    mut keep_file: impl FnMut(&str, &DownloadItem<'a>) -> bool,
+) -> crate::Result<Vec<(String, CliPackageFiles<'a>)>> {
+    let pure_sources = all_nodes
+        .iter()
+        .map(|(_url_idx, url, nodes)| {
+            crate::download::collect_pure_source(nodes, |item| keep_file(url, item).then_some(()))
+        })
+        .collect::<Vec<_>>();
+    let inspected_sources = downloader
+        .collect_and_inspect_batch(
+            pure_sources,
+            crate::download::CollisionPolicy::FailOnDistinctHandles,
+            progress,
+        )
+        .await
+        .map_err(crate::Error::Download)?;
+
+    Ok(all_nodes
+        .iter()
+        .zip(inspected_sources)
+        .map(|((_url_idx, url, _nodes), source)| {
+            let package = CliPackageFiles {
+                id: source.package_id,
+                display_name: source.package_display_name,
+                files: source.to_download.into_iter().map(|c| c.item).collect(),
+                output_owners: source.unfiltered_owners,
+                skipped: source.skipped + source.filtered_out,
+                partial: source.partial,
+            };
+            (url.clone(), package)
+        })
+        .collect())
 }
 
 fn register_cli_package_in_session(
@@ -895,8 +920,9 @@ pub async fn run() -> crate::Result<()> {
 
     // Collect files from all fetched nodes, preserving the original URL index
     let mut package_files: Vec<CliPackageFiles<'_>> = Vec::new();
-    for (_url_idx, url, nodes) in &all_nodes {
-        let package = collect_cli_package_files(&downloader, &no_progress, nodes, |_| true).await;
+    for (url, package) in
+        collect_cli_batch(&downloader, &no_progress, &all_nodes, |_, _| true).await?
+    {
         println!(
             "  {url} ... {} file(s)",
             package.files.len() + package.skipped
@@ -908,7 +934,7 @@ pub async fn run() -> crate::Result<()> {
                 "CLI package disappeared after being appended".to_string(),
             ));
         };
-        register_cli_package_in_session(&mut session_state, url, registered)
+        register_cli_package_in_session(&mut session_state, &url, registered)
             .map_err(crate::Error::Download)?;
     }
 
@@ -1064,15 +1090,15 @@ async fn resume_session(
 
     // Collect files, skipping already-completed ones
     let mut package_files: Vec<CliPackageFiles<'_>> = Vec::new();
-    for (_url_idx, url, nodes) in &all_nodes {
-        let package = collect_cli_package_files(&downloader, &no_progress, nodes, |item| {
-            let remote_id = crate::core::FileId::for_remote_file(url, item.node.handle());
-            resumable_file_ids.is_empty()
-                || resumable_file_ids.contains(&remote_id)
-                || resumable_file_ids.contains(item.path.as_str())
-                || !ignored_paths.contains(&item.path)
-        })
-        .await;
+    for (url, package) in collect_cli_batch(&downloader, &no_progress, &all_nodes, |url, item| {
+        let remote_id = crate::core::FileId::for_remote_file(url, item.node.handle());
+        resumable_file_ids.is_empty()
+            || resumable_file_ids.contains(&remote_id)
+            || resumable_file_ids.contains(item.path.as_str())
+            || !ignored_paths.contains(&item.path)
+    })
+    .await?
+    {
         println!(
             "  {url} ... {} file(s)",
             package.files.len() + package.skipped
@@ -1083,7 +1109,7 @@ async fn resume_session(
             .iter()
             .find(|entry| entry.id == package_id)
             .expect("the package was just appended");
-        register_cli_package_in_session(&mut session, url, registered)
+        register_cli_package_in_session(&mut session, &url, registered)
             .map_err(crate::Error::Download)?;
     }
 
@@ -1262,13 +1288,23 @@ mod tests {
 
     #[test]
     fn distinct_remote_handles_cannot_claim_the_same_output_path() {
-        assert!(validate_cli_output_owners([("payload.bin", "same-handle"); 2]).is_ok());
         assert!(
-            validate_cli_output_owners([("payload.bin", "handle-a"), ("payload.bin", "handle-b"),])
-                .is_err()
+            crate::download::validate_distinct_output_owners([("payload.bin", "same-handle"); 2])
+                .is_ok()
         );
         assert!(
-            validate_cli_output_owners([("one.bin", "handle-a"), ("two.bin", "handle-b"),]).is_ok()
+            crate::download::validate_distinct_output_owners([
+                ("payload.bin", "handle-a"),
+                ("payload.bin", "handle-b"),
+            ])
+            .is_err()
+        );
+        assert!(
+            crate::download::validate_distinct_output_owners([
+                ("one.bin", "handle-a"),
+                ("two.bin", "handle-b"),
+            ])
+            .is_ok()
         );
     }
 

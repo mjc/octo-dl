@@ -218,13 +218,6 @@ impl CollectedBatch {
     }
 }
 
-struct CollectedNodeSet {
-    queued_items: Vec<QueuedDownload>,
-    completed_items: Vec<QueuedDownload>,
-    skipped_count: usize,
-    partial_count: usize,
-}
-
 struct DownloadRuntime {
     downloader: Arc<crate::Downloader>,
     http: Arc<reqwest::Client>,
@@ -829,8 +822,7 @@ async fn handle_download_request(
                 tx,
             )
             .await;
-            let progress = collection_progress(tx, &resolved);
-            let collected = collect_batch(&resolved, &runtime.downloader, &progress).await;
+            let collected = collect_batch(&resolved, &runtime.downloader, tx).await;
             let collected = scheduler.register_resolved_batch(collected);
             collected.emit_events(tx);
             let _ = token_tx;
@@ -1114,28 +1106,24 @@ async fn verify_completed_files(
                 continue;
             }
         };
-        let collected = runtime
-            .downloader
-            .collect_package_files(&nodes, &progress, |item| {
-                resolve_requested_file_id_in_set(
-                    &requested,
-                    &source.source_url,
-                    item.node.handle(),
-                    &item.path,
-                )
-                .is_some()
-            })
-            .await
-            .collected;
-        for item in collected.completed {
-            let Some(id) = resolve_requested_file_id_in_set(
+        let pure = crate::download::collect_pure_source(&nodes, |item| {
+            resolve_requested_file_id_in_set(
                 &requested,
                 &source.source_url,
                 item.node.handle(),
                 &item.path,
-            ) else {
-                continue;
-            };
+            )
+        });
+        let inspected = runtime
+            .downloader
+            .inspect_resolved_sources(vec![pure], &progress)
+            .await
+            .into_iter()
+            .next()
+            .expect("single-source inspection produces one source");
+        for candidate in inspected.completed {
+            let id = candidate.meta;
+            let item = candidate.item;
             requested.remove(&id);
             matched = matched.saturating_add(1);
             items.push((
@@ -1251,28 +1239,24 @@ async fn reverify_resume_files(
                 continue;
             }
         };
-        let collected = runtime
-            .downloader
-            .collect_package_files(&nodes, &progress, |item| {
-                resolve_requested_file_id_in_set(
-                    &requested,
-                    &source.source_url,
-                    item.node.handle(),
-                    &item.path,
-                )
-                .is_some()
-            })
-            .await
-            .collected;
-        for item in collected.to_download.into_iter().chain(collected.completed) {
-            let Some(id) = resolve_requested_file_id_in_set(
+        let pure = crate::download::collect_pure_source(&nodes, |item| {
+            resolve_requested_file_id_in_set(
                 &requested,
                 &source.source_url,
                 item.node.handle(),
                 &item.path,
-            ) else {
-                continue;
-            };
+            )
+        });
+        let inspected = runtime
+            .downloader
+            .inspect_resolved_sources(vec![pure], &progress)
+            .await
+            .into_iter()
+            .next()
+            .expect("single-source inspection produces one source");
+        for candidate in inspected.to_download.into_iter().chain(inspected.completed) {
+            let id = candidate.meta;
+            let item = candidate.item;
             requested.remove(&id);
             matched = matched.saturating_add(1);
             items.push((
@@ -1574,33 +1558,41 @@ async fn fetch_node_set(
     }
 }
 
+struct TuiCandidateMeta {
+    resolved: ResolvedUrl,
+    file_id: FileId,
+    attempt_id: DownloadAttemptId,
+}
+
 async fn collect_batch(
     node_sets: &[FetchedNodeSet],
     downloader: &Arc<crate::Downloader>,
-    progress: &Arc<dyn DownloadProgress>,
+    event_tx: &DownloadEventSender,
 ) -> CollectedBatch {
+    let successful_submitted_urls = successful_submitted_urls(node_sets.iter());
+    let pure_sources = build_pure_tui_sources(node_sets);
+    let resolved_sources = crate::download::resolve_source_collisions(
+        crate::download::CollisionPolicy::DeduplicateAndRename,
+        pure_sources,
+    )
+    .expect("deduplicate-and-rename collision policy never fails");
+    let progress = collection_progress(event_tx, node_sets, &resolved_sources);
+    let inspected_sources = downloader
+        .inspect_resolved_sources(resolved_sources, &progress)
+        .await;
+
     let mut queued_items = Vec::new();
     let mut completed_items = Vec::new();
-    let mut duplicate_resolver = BatchDuplicateResolver::default();
     let mut skipped_count = 0;
     let mut partial_count = 0;
-    let successful_submitted_urls = successful_submitted_urls(node_sets.iter());
 
-    for node_set in node_sets {
-        let collected = collect_node_set(node_set, downloader, progress).await;
-        skipped_count += collected.skipped_count;
-        partial_count += collected.partial_count;
-        duplicate_resolver.extend_queued(
-            &mut queued_items,
-            &mut completed_items,
-            collected.queued_items,
-        );
-        duplicate_resolver.extend_completed(
-            &mut queued_items,
-            &mut completed_items,
-            collected.completed_items,
-        );
+    for source in inspected_sources {
+        skipped_count += source.skipped;
+        partial_count += source.partial;
+        queued_items.extend(source.to_download.into_iter().map(into_queued_download));
+        completed_items.extend(source.completed.into_iter().map(into_queued_download));
     }
+
     CollectedBatch {
         queued_items,
         completed_items,
@@ -1610,9 +1602,47 @@ async fn collect_batch(
     }
 }
 
+fn build_pure_tui_sources(
+    node_sets: &[FetchedNodeSet],
+) -> Vec<crate::download::PureCollectedSource<'_, TuiCandidateMeta>> {
+    let mut pure_sources = Vec::with_capacity(node_sets.len());
+    for node_set in node_sets {
+        let Some(nodes) = node_set.nodes.as_ref() else {
+            continue;
+        };
+        let mut pure = crate::download::collect_pure_source(nodes, |item| {
+            let file_id = resolve_requested_file_id(
+                &node_set.requested_files,
+                &node_set.resolved.source_url,
+                item.node.handle(),
+                &item.path,
+            )?;
+            let attempt_id = node_set
+                .requested_attempt_ids
+                .get(&file_id)
+                .or_else(|| node_set.requested_attempt_ids.get(item.path.as_str()))
+                .copied()
+                .unwrap_or(DownloadAttemptId::new(0));
+            Some(TuiCandidateMeta {
+                resolved: node_set.resolved.clone(),
+                file_id,
+                attempt_id,
+            })
+        });
+        for candidate in &mut pure.candidates {
+            candidate.meta.resolved.package_id = Some(pure.package_id);
+            candidate.meta.resolved.package_display_name = Some(pure.package_display_name.clone());
+        }
+        pure.candidates = order_candidates_by_request(pure.candidates, &node_set.requested_files);
+        pure_sources.push(pure);
+    }
+    pure_sources
+}
+
 fn collection_progress(
     event_tx: &DownloadEventSender,
     node_sets: &[FetchedNodeSet],
+    resolved_sources: &[crate::download::PureCollectedSource<'_, TuiCandidateMeta>],
 ) -> Arc<dyn DownloadProgress> {
     let default_attempt_id = node_sets
         .first()
@@ -1624,22 +1654,11 @@ fn collection_progress(
         .flat_map(|node_set| node_set.requested_attempt_ids.iter())
         .map(|(id, attempt_id)| (id.clone(), *attempt_id))
         .collect();
-    let mut explicit_ids = HashMap::new();
-    for node_set in node_sets {
-        let Some(nodes) = node_set.nodes.as_ref() else {
-            continue;
-        };
-        for item in crate::download::collect_download_items(nodes) {
-            if let Some(file_id) = resolve_requested_file_id(
-                &node_set.requested_files,
-                &node_set.resolved.source_url,
-                item.node.handle(),
-                &item.path,
-            ) {
-                explicit_ids.entry(item.path).or_insert(file_id);
-            }
-        }
-    }
+    let explicit_ids = resolved_sources
+        .iter()
+        .flat_map(|source| source.candidates.iter())
+        .map(|candidate| (candidate.item.path.clone(), candidate.meta.file_id.clone()))
+        .collect();
     Arc::new(TuiProgress::with_ids(
         event_tx.clone(),
         default_attempt_id,
@@ -1648,285 +1667,38 @@ fn collection_progress(
     ))
 }
 
-async fn collect_node_set(
-    node_set: &FetchedNodeSet,
-    downloader: &Arc<crate::Downloader>,
-    progress: &Arc<dyn DownloadProgress>,
-) -> CollectedNodeSet {
-    let Some(nodes) = node_set.nodes.as_ref() else {
-        return CollectedNodeSet {
-            queued_items: Vec::new(),
-            completed_items: Vec::new(),
-            skipped_count: 0,
-            partial_count: 0,
-        };
-    };
-
-    let collected_package = downloader
-        .collect_package_files(nodes, progress, |item| {
-            resolve_requested_file_id(
-                &node_set.requested_files,
-                &node_set.resolved.source_url,
-                item.node.handle(),
-                &item.path,
-            )
-            .is_some()
-        })
-        .await;
-    let mut resolved = node_set.resolved.clone();
-    resolved.package_id = Some(collected_package.package_id);
-    resolved.package_display_name = Some(collected_package.package_display_name);
-    let collected = collected_package.collected;
-    let skipped_count = collected.completed.len();
-    let partial_count = collected.partial;
-
-    let to_download = collected
-        .to_download
-        .into_iter()
-        .map(|item| crate::OwnedDownloadItem {
+fn into_queued_download(
+    candidate: crate::download::InspectedCandidate<'_, TuiCandidateMeta>,
+) -> QueuedDownload {
+    let crate::download::InspectedCandidate { item, meta } = candidate;
+    QueuedDownload {
+        file_id: meta.file_id,
+        resolved: meta.resolved,
+        attempt_id: meta.attempt_id,
+        item: crate::OwnedDownloadItem {
             path: item.path,
             node: item.node.clone(),
             was_partial: item.was_partial,
-        })
-        .collect::<Vec<_>>();
-
-    let completed = collected
-        .completed
-        .into_iter()
-        .map(|item| crate::OwnedDownloadItem {
-            path: item.path,
-            node: item.node.clone(),
-            was_partial: item.was_partial,
-        })
-        .collect::<Vec<_>>();
-
-    let queued_items = order_downloads_by_request(
-        visible_downloads(
-            to_download,
-            &resolved,
-            &node_set.requested_files,
-            &node_set.requested_attempt_ids,
-            node_set.submission_attempt_id,
-        ),
-        &node_set.requested_files,
-    );
-    let completed_items = order_downloads_by_request(
-        visible_downloads(
-            completed,
-            &resolved,
-            &node_set.requested_files,
-            &node_set.requested_attempt_ids,
-            node_set.submission_attempt_id,
-        ),
-        &node_set.requested_files,
-    );
-
-    CollectedNodeSet {
-        queued_items,
-        completed_items,
-        skipped_count,
-        partial_count,
+        },
     }
 }
 
-#[derive(Clone, Debug)]
-struct BatchItemSnapshot {
-    size: u64,
-    modified_at: Option<i64>,
-    sparse_checksum: Option<[u8; 16]>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum BatchDestination {
-    Queued,
-    Completed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct BatchItemRef {
-    destination: BatchDestination,
-    index: usize,
-}
-
-#[derive(Default)]
-struct BatchDuplicateResolver {
-    item_paths: HashMap<String, BatchItemRef>,
-    used_paths: HashSet<String>,
-}
-
-impl BatchDuplicateResolver {
-    fn extend_queued(
-        &mut self,
-        queued_items: &mut Vec<QueuedDownload>,
-        completed_items: &mut Vec<QueuedDownload>,
-        items: Vec<QueuedDownload>,
-    ) {
-        for item in items {
-            self.insert(
-                queued_items,
-                completed_items,
-                item,
-                BatchDestination::Queued,
-            );
-        }
-    }
-
-    fn extend_completed(
-        &mut self,
-        queued_items: &mut Vec<QueuedDownload>,
-        completed_items: &mut Vec<QueuedDownload>,
-        items: Vec<QueuedDownload>,
-    ) {
-        for item in items {
-            self.insert(
-                queued_items,
-                completed_items,
-                item,
-                BatchDestination::Completed,
-            );
-        }
-    }
-
-    fn insert(
-        &mut self,
-        queued_items: &mut Vec<QueuedDownload>,
-        completed_items: &mut Vec<QueuedDownload>,
-        mut item: QueuedDownload,
-        destination: BatchDestination,
-    ) {
-        let original_path = item.item.path.clone();
-        let snapshot = batch_item_snapshot(&item);
-
-        if let Some(existing_ref) = self.item_paths.get(&original_path).copied() {
-            let existing_snapshot = self.snapshot_for(queued_items, completed_items, existing_ref);
-            if remote_files_match(&existing_snapshot, &snapshot) {
-                return;
-            }
-
-            if snapshot.size > existing_snapshot.size {
-                let renamed_existing =
-                    next_available_duplicate_path(&original_path, &mut self.used_paths);
-                self.rename_item(
-                    queued_items,
-                    completed_items,
-                    existing_ref,
-                    &original_path,
-                    &renamed_existing,
-                );
-            } else {
-                let renamed_incoming =
-                    next_available_duplicate_path(&original_path, &mut self.used_paths);
-                item.item.path = renamed_incoming;
-            }
-        }
-
-        let final_path = item.item.path.clone();
-        let item_ref = self.push_item(queued_items, completed_items, item, destination);
-        self.used_paths.insert(final_path.clone());
-        self.item_paths.insert(final_path, item_ref);
-    }
-
-    fn snapshot_for(
-        &self,
-        queued_items: &[QueuedDownload],
-        completed_items: &[QueuedDownload],
-        item_ref: BatchItemRef,
-    ) -> BatchItemSnapshot {
-        let item = match item_ref.destination {
-            BatchDestination::Queued => &queued_items[item_ref.index],
-            BatchDestination::Completed => &completed_items[item_ref.index],
-        };
-        batch_item_snapshot(item)
-    }
-
-    fn rename_item(
-        &mut self,
-        queued_items: &mut [QueuedDownload],
-        completed_items: &mut [QueuedDownload],
-        item_ref: BatchItemRef,
-        old_path: &str,
-        new_path: &str,
-    ) {
-        let item = match item_ref.destination {
-            BatchDestination::Queued => &mut queued_items[item_ref.index],
-            BatchDestination::Completed => &mut completed_items[item_ref.index],
-        };
-        item.item.path = new_path.to_string();
-        self.item_paths.remove(old_path);
-        self.item_paths.insert(new_path.to_string(), item_ref);
-    }
-
-    fn push_item(
-        &self,
-        queued_items: &mut Vec<QueuedDownload>,
-        completed_items: &mut Vec<QueuedDownload>,
-        item: QueuedDownload,
-        destination: BatchDestination,
-    ) -> BatchItemRef {
-        match destination {
-            BatchDestination::Queued => {
-                queued_items.push(item);
-                BatchItemRef {
-                    destination,
-                    index: queued_items.len() - 1,
-                }
-            }
-            BatchDestination::Completed => {
-                completed_items.push(item);
-                BatchItemRef {
-                    destination,
-                    index: completed_items.len() - 1,
-                }
-            }
-        }
-    }
-}
-
-fn batch_item_snapshot(item: &QueuedDownload) -> BatchItemSnapshot {
-    BatchItemSnapshot {
-        size: item.item.node.size(),
-        modified_at: item.item.node.modified_at().map(|date| date.timestamp()),
-        sparse_checksum: item.item.node.sparse_checksum().copied(),
-    }
-}
-
-fn remote_files_match(left: &BatchItemSnapshot, right: &BatchItemSnapshot) -> bool {
-    if let (Some(left_checksum), Some(right_checksum)) =
-        (left.sparse_checksum, right.sparse_checksum)
-    {
-        return left_checksum == right_checksum;
-    }
-    left.size == right.size && left.modified_at.is_some() && left.modified_at == right.modified_at
-}
-
-fn next_available_duplicate_path(path: &str, used_paths: &mut HashSet<String>) -> String {
-    for ordinal in 2.. {
-        let candidate = duplicate_path(path, ordinal);
-        if used_paths.insert(candidate.clone()) {
-            return candidate;
-        }
-    }
-    unreachable!("unbounded duplicate suffix search should always find a path")
-}
-
-fn duplicate_path(path: &str, ordinal: usize) -> String {
-    let (parent, file_name) = path
-        .rsplit_once('/')
-        .map_or(("", path), |(parent, file)| (parent, file));
-    let (stem, extension) = file_name
-        .rsplit_once('.')
-        .filter(|(stem, _)| !stem.is_empty())
-        .map_or((file_name, ""), |(stem, extension)| (stem, extension));
-    let renamed = if extension.is_empty() {
-        format!("{stem} ({ordinal})")
-    } else {
-        format!("{stem} ({ordinal}).{extension}")
+fn order_candidates_by_request<'a>(
+    candidates: Vec<crate::download::PureCollectedCandidate<'a, TuiCandidateMeta>>,
+    requested_files: &RequestedFiles,
+) -> Vec<crate::download::PureCollectedCandidate<'a, TuiCandidateMeta>> {
+    let RequestedFiles::Only(requested) = requested_files else {
+        return candidates;
     };
-    if parent.is_empty() {
-        renamed
-    } else {
-        format!("{parent}/{renamed}")
-    }
+
+    let mut by_id = candidates
+        .into_iter()
+        .map(|candidate| (candidate.meta.file_id.clone(), candidate))
+        .collect::<HashMap<_, _>>();
+    requested
+        .iter()
+        .filter_map(|file_id| by_id.remove(file_id))
+        .collect()
 }
 
 fn successful_submitted_urls<'a>(
@@ -1984,6 +1756,7 @@ fn resolve_requested_file_id(
     }
 }
 
+#[cfg(test)]
 fn visible_downloads(
     items: Vec<crate::OwnedDownloadItem>,
     resolved: &ResolvedUrl,
@@ -2013,23 +1786,5 @@ fn visible_downloads(
                 item,
             }
         })
-        .collect()
-}
-
-fn order_downloads_by_request(
-    downloads: Vec<QueuedDownload>,
-    requested_files: &RequestedFiles,
-) -> Vec<QueuedDownload> {
-    let RequestedFiles::Only(requested) = requested_files else {
-        return downloads;
-    };
-
-    let mut by_id = downloads
-        .into_iter()
-        .map(|download| (download.file_id.clone(), download))
-        .collect::<HashMap<_, _>>();
-    requested
-        .iter()
-        .filter_map(|file_id| by_id.remove(file_id))
         .collect()
 }

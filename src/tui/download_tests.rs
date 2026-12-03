@@ -220,8 +220,7 @@ async fn resubmitted_deleted_download_uses_current_file_attempt_through_request_
             },
         )
         .await;
-        let progress = collection_progress(&event_tx, &resolved);
-        let batch = collect_batch(&resolved, &downloader, &progress).await;
+        let batch = collect_batch(&resolved, &downloader, &event_tx).await;
         assert_eq!(batch.queued_items.len(), 1);
         let item = batch.queued_items[0].clone();
         let id = item.file_id.clone();
@@ -1643,58 +1642,6 @@ fn queued_events_keep_distinct_source_urls_in_distinct_packages() {
 }
 
 #[test]
-fn remote_files_match_prefers_sparse_checksum_then_size_and_date() {
-    let left = BatchItemSnapshot {
-        size: 100,
-        modified_at: Some(123),
-        sparse_checksum: Some([7; 16]),
-    };
-    let same_checksum_different_date = BatchItemSnapshot {
-        modified_at: Some(456),
-        ..left
-    };
-    let same_size_and_date_without_checksum = BatchItemSnapshot {
-        sparse_checksum: None,
-        ..left
-    };
-    let different_size = BatchItemSnapshot {
-        size: 90,
-        sparse_checksum: None,
-        ..left
-    };
-
-    assert!(remote_files_match(&left, &same_checksum_different_date));
-    assert!(remote_files_match(
-        &BatchItemSnapshot {
-            sparse_checksum: None,
-            ..left
-        },
-        &same_size_and_date_without_checksum
-    ));
-    assert!(!remote_files_match(&left, &different_size));
-}
-
-#[test]
-fn duplicate_path_renames_file_inside_folder_preserving_extension() {
-    assert_eq!(duplicate_path("folder/file.mkv", 2), "folder/file (2).mkv");
-    assert_eq!(duplicate_path("folder/file", 3), "folder/file (3)");
-}
-
-#[test]
-fn duplicate_path_suffixes_are_reserved_across_packages() {
-    let mut used_paths = HashSet::from([
-        "folder/file.mkv".to_string(),
-        "folder/file (2).mkv".to_string(),
-    ]);
-
-    assert_eq!(
-        next_available_duplicate_path("folder/file.mkv", &mut used_paths),
-        "folder/file (3).mkv"
-    );
-    assert!(used_paths.contains("folder/file (3).mkv"));
-}
-
-#[test]
 fn resolved_url_direct_uses_same_source_and_submission() {
     let resolved = ResolvedUrl::direct("https://mega.nz/file/test");
 
@@ -1790,38 +1737,40 @@ async fn colliding_output_path_rename_keeps_remote_file_id_immutable() {
     let first_handle = first_nodes.roots().next().unwrap().handle().to_string();
     let second_handle = second_nodes.roots().next().unwrap().handle().to_string();
 
-    let first_download = visible_downloads(
-        vec![crate::OwnedDownloadItem {
-            path: "payload/payload.bin".to_string(),
-            node: first_nodes.roots().next().unwrap().clone(),
-            was_partial: false,
-        }],
-        &ResolvedUrl::direct(&first.public_url()),
-        &RequestedFiles::All,
-        &HashMap::new(),
-        DownloadAttemptId::new(0),
-    );
-    let second_download = visible_downloads(
-        vec![crate::OwnedDownloadItem {
-            path: "payload/payload.bin".to_string(),
-            node: second_nodes.roots().next().unwrap().clone(),
-            was_partial: false,
-        }],
-        &ResolvedUrl::direct(&second.public_url()),
-        &RequestedFiles::All,
-        &HashMap::new(),
-        DownloadAttemptId::new(0),
-    );
-
     let expected_first_id = FileId::for_remote_file(&first.public_url(), &first_handle);
     let expected_second_id = FileId::for_remote_file(&second.public_url(), &second_handle);
     assert_ne!(expected_first_id, expected_second_id);
 
-    let mut resolver = BatchDuplicateResolver::default();
-    let mut queued = Vec::new();
-    let mut completed = Vec::new();
-    resolver.extend_queued(&mut queued, &mut completed, first_download);
-    resolver.extend_queued(&mut queued, &mut completed, second_download);
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let event_tx = DownloadEventSender::from_unbounded(event_tx);
+    let temp = tempfile::TempDir::new().unwrap();
+    let downloader = Arc::new(crate::Downloader::new(
+        first_client,
+        crate::DownloadConfig {
+            path: Some(temp.path().to_string_lossy().into_owned()),
+            ..Default::default()
+        },
+    ));
+    let resolved_sets = vec![
+        FetchedNodeSet {
+            resolved: ResolvedUrl::direct(&first.public_url()),
+            nodes: Some(first_nodes),
+            requested_files: RequestedFiles::All,
+            requested_attempt_ids: HashMap::new(),
+            submission_attempt_id: DownloadAttemptId::new(0),
+            emit_url_resolved: true,
+        },
+        FetchedNodeSet {
+            resolved: ResolvedUrl::direct(&second.public_url()),
+            nodes: Some(second_nodes),
+            requested_files: RequestedFiles::All,
+            requested_attempt_ids: HashMap::new(),
+            submission_attempt_id: DownloadAttemptId::new(0),
+            emit_url_resolved: true,
+        },
+    ];
+    let batch = collect_batch(&resolved_sets, &downloader, &event_tx).await;
+    let queued = batch.queued_items;
 
     assert_eq!(queued.len(), 2);
     assert_eq!(queued[0].file_id, expected_first_id);
