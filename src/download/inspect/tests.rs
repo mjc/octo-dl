@@ -309,3 +309,138 @@ async fn inspect_local_file_clamps_legacy_sidecar_verified_bytes_to_part_size() 
     assert_eq!(local.existing_partial_bytes, boundaries[0].length);
     assert_eq!(local.verified_resume_bytes, boundaries[0].length);
 }
+
+struct CountingFs {
+    inner: MockFileSystem,
+    exists_calls: std::sync::Mutex<Vec<std::path::PathBuf>>,
+    size_calls: std::sync::Mutex<Vec<std::path::PathBuf>>,
+    fingerprint_calls: std::sync::Mutex<Vec<std::path::PathBuf>>,
+}
+
+impl CountingFs {
+    fn new(inner: MockFileSystem) -> Self {
+        Self {
+            inner,
+            exists_calls: std::sync::Mutex::new(Vec::new()),
+            size_calls: std::sync::Mutex::new(Vec::new()),
+            fingerprint_calls: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl FileSystem for CountingFs {
+    async fn file_exists(&self, path: &std::path::Path) -> bool {
+        self.exists_calls.lock().unwrap().push(path.to_path_buf());
+        self.inner.file_exists(path).await
+    }
+
+    async fn file_size(&self, path: &std::path::Path) -> Option<u64> {
+        self.size_calls.lock().unwrap().push(path.to_path_buf());
+        self.inner.file_size(path).await
+    }
+
+    async fn file_fingerprint(&self, path: &std::path::Path) -> Option<crate::fs::FileFingerprint> {
+        self.fingerprint_calls
+            .lock()
+            .unwrap()
+            .push(path.to_path_buf());
+        self.inner.file_fingerprint(path).await
+    }
+
+    async fn create_dir_all(&self, path: &std::path::Path) -> std::io::Result<()> {
+        self.inner.create_dir_all(path).await
+    }
+
+    async fn create_file(
+        &self,
+        path: &std::path::Path,
+        size: u64,
+    ) -> std::io::Result<tokio::fs::File> {
+        self.inner.create_file(path, size).await
+    }
+
+    async fn open_part_file(
+        &self,
+        path: &std::path::Path,
+        size: u64,
+        preserve_existing: bool,
+    ) -> std::io::Result<tokio::fs::File> {
+        self.inner
+            .open_part_file(path, size, preserve_existing)
+            .await
+    }
+
+    async fn read_exact_at(
+        &self,
+        path: &std::path::Path,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> std::io::Result<()> {
+        self.inner.read_exact_at(path, offset, buf).await
+    }
+
+    async fn rename_file(
+        &self,
+        from: &std::path::Path,
+        to: &std::path::Path,
+    ) -> std::io::Result<()> {
+        self.inner.rename_file(from, to).await
+    }
+
+    async fn sync_file(&self, path: &std::path::Path) -> std::io::Result<()> {
+        self.inner.sync_file(path).await
+    }
+
+    async fn remove_file(&self, path: &std::path::Path) -> std::io::Result<()> {
+        self.inner.remove_file(path).await
+    }
+}
+
+#[tokio::test]
+async fn inspect_local_file_short_circuits_probes_for_overwrite_complete_missing_and_partial() {
+    use std::path::PathBuf;
+
+    // 1. force_overwrite = true makes zero filesystem probes.
+    let overwrite_fs = CountingFs::new(MockFileSystem::new());
+    let local = inspect_local_file(&overwrite_fs, "movie.mkv", 1_000, true).await;
+    assert_eq!(local.status, FileStatus::Missing);
+    assert!(overwrite_fs.exists_calls.lock().unwrap().is_empty());
+    assert!(overwrite_fs.size_calls.lock().unwrap().is_empty());
+    assert!(overwrite_fs.fingerprint_calls.lock().unwrap().is_empty());
+
+    // 2. Complete final file stops after checking final file_size.
+    let complete_inner = MockFileSystem::new();
+    complete_inner.add_file("movie.mkv", 1_000);
+    let complete_fs = CountingFs::new(complete_inner);
+    let local = inspect_local_file(&complete_fs, "movie.mkv", 1_000, false).await;
+    assert_eq!(local.status, FileStatus::Complete);
+    assert_eq!(complete_fs.size_calls.lock().unwrap().len(), 1);
+    assert!(complete_fs.fingerprint_calls.lock().unwrap().is_empty());
+    assert!(complete_fs.exists_calls.lock().unwrap().is_empty());
+
+    // 3. Missing final and part file performs zero sidecar existence probes.
+    let missing_fs = CountingFs::new(MockFileSystem::new());
+    let local = inspect_local_file(&missing_fs, "movie.mkv", 1_000, false).await;
+    assert_eq!(local.status, FileStatus::Missing);
+    assert!(missing_fs.exists_calls.lock().unwrap().is_empty());
+
+    // 4. Partial file with primary part fingerprint skips redundant part file_size probes.
+    let partial_inner = MockFileSystem::new();
+    partial_inner.add_fingerprint(
+        part_path("movie.mkv"),
+        fingerprint_with_allocated_bytes(500, Some(256)),
+    );
+    let partial_fs = CountingFs::new(partial_inner);
+    let local = inspect_local_file(&partial_fs, "movie.mkv", 1_000, false).await;
+    assert_eq!(local.status, FileStatus::Partial);
+    assert_eq!(local.existing_partial_bytes, 256);
+    assert_eq!(
+        partial_fs.size_calls.lock().unwrap().as_slice(),
+        &[PathBuf::from("movie.mkv")]
+    );
+    assert_eq!(
+        partial_fs.fingerprint_calls.lock().unwrap().as_slice(),
+        &[part_path("movie.mkv")]
+    );
+}

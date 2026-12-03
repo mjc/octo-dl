@@ -155,6 +155,25 @@ pub(super) fn load_sidecar_sync(
         })
 }
 
+pub(super) async fn load_sidecar_readonly(
+    path: &Path,
+    legacy_binary_path: &Path,
+    legacy_json_path: &Path,
+) -> Option<ResumeSidecar> {
+    if let Ok(data) = tokio::fs::read(path).await
+        && let Some(sidecar) = deserialize_postcard_sidecar(&data)
+    {
+        return Some(sidecar);
+    }
+    if let Ok(data) = tokio::fs::read(legacy_binary_path).await
+        && let Some(sidecar) = deserialize_legacy_binary_sidecar(&data)
+    {
+        return Some(sidecar);
+    }
+    let data = tokio::fs::read(legacy_json_path).await.ok()?;
+    deserialize_legacy_json_sidecar(&data)
+}
+
 pub(in crate::download) async fn load_sidecar(path: &Path) -> Option<ResumeSidecar> {
     let legacy_binary_path = legacy_binary_path_for_sidecar(path);
     let legacy_json_path = legacy_json_path_for_sidecar(path);

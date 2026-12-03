@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use super::path::{artifact_path, has_reserved_artifact_name};
 use super::resume_state::CURRENT_RESUME_SIDECAR_VERSION;
 use super::sidecar_store::{
-    legacy_binary_path_for_sidecar, legacy_json_path_for_sidecar, load_sidecar_sync,
-    postcard_path_for_sidecar,
+    ResumeSidecar, legacy_binary_path_for_sidecar, legacy_json_path_for_sidecar,
+    load_sidecar_readonly, load_sidecar_sync, postcard_path_for_sidecar,
 };
 use super::sidecar_writer::sidecar_tmp_path;
 
@@ -122,16 +122,7 @@ pub(super) async fn delete_sidecar_pair(
     Ok(())
 }
 
-pub fn resume_sidecar_verified_bytes(path: &str) -> Option<u64> {
-    let sidecar = resume_artifact_candidates(path)
-        .iter()
-        .find_map(|candidate| {
-            load_sidecar_sync(
-                &candidate.sidecars[0],
-                &candidate.sidecars[1],
-                &candidate.sidecars[2],
-            )
-        })?;
+fn verified_bytes_from_sidecar(sidecar: &ResumeSidecar) -> Option<u64> {
     if sidecar.version != CURRENT_RESUME_SIDECAR_VERSION {
         return None;
     }
@@ -153,6 +144,34 @@ pub fn resume_sidecar_verified_bytes(path: &str) -> Option<u64> {
             })
             .fold(0u64, |sum, chunk| sum.saturating_add(chunk.length)),
     )
+}
+
+pub fn resume_sidecar_verified_bytes(path: &str) -> Option<u64> {
+    let sidecar = resume_artifact_candidates(path)
+        .iter()
+        .find_map(|candidate| {
+            load_sidecar_sync(
+                &candidate.sidecars[0],
+                &candidate.sidecars[1],
+                &candidate.sidecars[2],
+            )
+        })?;
+    verified_bytes_from_sidecar(&sidecar)
+}
+
+pub(super) async fn resume_sidecar_verified_bytes_async(path: &str) -> Option<u64> {
+    for candidate in resume_artifact_candidates(path) {
+        if let Some(sidecar) = load_sidecar_readonly(
+            &candidate.sidecars[0],
+            &candidate.sidecars[1],
+            &candidate.sidecars[2],
+        )
+        .await
+        {
+            return verified_bytes_from_sidecar(&sidecar);
+        }
+    }
+    None
 }
 
 pub(super) async fn delete_resume_artifacts_for_path(path: &str) -> io::Result<()> {
