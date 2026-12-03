@@ -8,9 +8,12 @@
 )]
 
 use std::collections::HashSet;
+use std::str::FromStr;
+use std::sync::Arc;
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::widgets::{Block, Borders, ListState};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::ser::{SerializeSeq, SerializeStruct, SerializeStructVariant};
 use serde::{Deserialize, Serialize};
 
@@ -257,6 +260,112 @@ impl DownloadDashboardState {
             config: DownloadConfig::default(),
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TargetMatch {
+    Package(PackageId),
+    File(FileId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TargetLookupResult {
+    Found(TargetMatch),
+    NotFound,
+    Ambiguous,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetIndex {
+    packages: FxHashSet<PackageId>,
+    package_ids_by_name: FxHashMap<String, Vec<PackageId>>,
+    files: FxHashSet<FileId>,
+    file_ids_by_name: FxHashMap<String, Vec<FileId>>,
+}
+
+impl TargetIndex {
+    #[must_use]
+    pub fn resolve(&self, id: Option<&str>, name: Option<&str>) -> TargetLookupResult {
+        let mut found: Option<TargetMatch> = None;
+        let mut record = |candidate: TargetMatch| -> bool {
+            match &found {
+                None => {
+                    found = Some(candidate);
+                    true
+                }
+                Some(existing) if existing == &candidate => true,
+                Some(_) => false,
+            }
+        };
+
+        if let Some(id) = id {
+            if let Ok(package_id) = PackageId::from_str(id)
+                && self.packages.contains(&package_id)
+                && !record(TargetMatch::Package(package_id))
+            {
+                return TargetLookupResult::Ambiguous;
+            }
+            if let Some(file_id) = self.files.get(id)
+                && !record(TargetMatch::File(file_id.clone()))
+            {
+                return TargetLookupResult::Ambiguous;
+            }
+        }
+
+        if let Some(name) = name {
+            if let Some(package_ids) = self.package_ids_by_name.get(name) {
+                for &package_id in package_ids {
+                    if !record(TargetMatch::Package(package_id)) {
+                        return TargetLookupResult::Ambiguous;
+                    }
+                }
+            }
+            if let Some(file_ids) = self.file_ids_by_name.get(name) {
+                for file_id in file_ids {
+                    if !record(TargetMatch::File(file_id.clone())) {
+                        return TargetLookupResult::Ambiguous;
+                    }
+                }
+            }
+        }
+
+        match found {
+            Some(target) => TargetLookupResult::Found(target),
+            None => TargetLookupResult::NotFound,
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn from_dashboard(state: &DownloadDashboardState) -> Self {
+        let mut index = Self::default();
+        for package in &state.packages {
+            if let Ok(package_id) = PackageId::from_str(&package.id) {
+                index.packages.insert(package_id);
+                index
+                    .package_ids_by_name
+                    .entry(package.display_name.clone())
+                    .or_default()
+                    .push(package_id);
+            }
+        }
+        for file in &state.files {
+            let file_id = FileId::from(file.id.as_str());
+            index.files.insert(file_id.clone());
+            index
+                .file_ids_by_name
+                .entry(file.name.clone())
+                .or_default()
+                .push(file_id);
+        }
+        index
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SharedDashboardSnapshot {
+    pub binary: bytes::Bytes,
+    pub targets: Arc<TargetIndex>,
 }
 
 pub fn dashboard_state_from_postcard(
@@ -997,6 +1106,32 @@ impl App {
     ) -> Vec<u8> {
         postcard::to_stdvec(&DashboardStateRef::new(self, ui_mode, read_only))
             .expect("dashboard state should serialize")
+    }
+
+    pub(crate) fn target_index(&self) -> TargetIndex {
+        let mut index = TargetIndex::default();
+        index.packages.reserve(self.core_state.packages.len());
+        index
+            .package_ids_by_name
+            .reserve(self.core_state.packages.len());
+        for (&package_id, package) in &self.core_state.packages {
+            index.packages.insert(package_id);
+            index
+                .package_ids_by_name
+                .entry(package.display_name.clone())
+                .or_default()
+                .push(package_id);
+        }
+        for file in self.iter_visible_files() {
+            let file_id = file.id().clone();
+            index.files.insert(file_id.clone());
+            index
+                .file_ids_by_name
+                .entry(file.name().to_owned())
+                .or_default()
+                .push(file_id);
+        }
+        index
     }
 
     fn dashboard_totals(&self) -> DashboardTotals {

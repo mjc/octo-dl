@@ -14,7 +14,7 @@ use crate::{
     DownloadConfig,
     core::{FileId, SavedCredentials, SavedMegaSession, SessionSnapshot, SessionUrlSnapshot},
     format_bytes,
-    tui::dashboard::DashboardUiMode,
+    tui::dashboard::{DashboardUiMode, SharedDashboardSnapshot},
 };
 
 use super::{App, DownloadEvent, FileEntry, FileIdSet, FileStatus, UiAction};
@@ -696,14 +696,14 @@ impl App {
 
     pub(crate) fn publish_snapshot_if_observed(
         &mut self,
-        state_tx: &watch::Sender<bytes::Bytes>,
+        state_tx: &watch::Sender<SharedDashboardSnapshot>,
     ) -> bool {
         self.publish_dashboard_snapshot_if_observed(state_tx, DashboardUiMode::Tui, false)
     }
 
     pub(crate) fn publish_dashboard_snapshot_if_observed(
         &mut self,
-        state_tx: &watch::Sender<bytes::Bytes>,
+        state_tx: &watch::Sender<SharedDashboardSnapshot>,
         ui_mode: DashboardUiMode,
         read_only: bool,
     ) -> bool {
@@ -712,7 +712,7 @@ impl App {
             DashboardUiMode::Headless | DashboardUiMode::Attached => state_tx.receiver_count() > 0,
         };
         if observed {
-            state_tx.send_replace(self.cached_dashboard_binary(ui_mode, read_only));
+            state_tx.send_replace(self.cached_dashboard_snapshot(ui_mode, read_only));
             return true;
         }
         false
@@ -771,7 +771,7 @@ impl App {
         &mut self,
         download_rx: &mut mpsc::Receiver<DownloadEvent>,
         action_rx: &mut mpsc::Receiver<UiAction>,
-        state_tx: Option<&watch::Sender<bytes::Bytes>>,
+        state_tx: Option<&watch::Sender<SharedDashboardSnapshot>>,
         shutdown: F,
     ) where
         F: Future<Output = ()>,
@@ -790,7 +790,7 @@ impl App {
         &mut self,
         download_rx: &mut mpsc::Receiver<DownloadEvent>,
         action_rx: &mut mpsc::Receiver<UiAction>,
-        state_tx: Option<&watch::Sender<bytes::Bytes>>,
+        state_tx: Option<&watch::Sender<SharedDashboardSnapshot>>,
         shutdown: F,
         shutdown_timeout: Duration,
     ) where
@@ -1073,7 +1073,7 @@ mod tests {
 
     fn shared_snapshot(shared_state: &crate::tui::app::SharedAppState) -> DownloadDashboardState {
         crate::tui::dashboard::dashboard_state_from_postcard(
-            shared_state.state_rx.borrow().as_ref(),
+            shared_state.state_rx.borrow().binary.as_ref(),
         )
         .expect("shared state should contain valid postcard")
     }
@@ -1586,7 +1586,7 @@ mod tests {
             ..
         } = app.shared_state_channels(true, DashboardUiMode::Tui);
         let shared_state = shared_state.expect("shared state should be enabled");
-        let initial = shared_state.state_rx.borrow().clone();
+        let initial = shared_state.state_rx.borrow().binary.clone();
 
         app.status = "should not publish".to_string();
 
@@ -1595,7 +1595,10 @@ mod tests {
             DashboardUiMode::Tui,
             false,
         ));
-        assert_eq!(shared_state.state_rx.borrow().as_ref(), initial.as_ref());
+        assert_eq!(
+            shared_state.state_rx.borrow().binary.as_ref(),
+            initial.as_ref()
+        );
 
         let _remote_rx = shared_state.state_rx.clone();
 
@@ -1660,7 +1663,7 @@ mod tests {
             DashboardUiMode::Headless,
             false,
         ));
-        let first = shared_state.state_rx.borrow().clone();
+        let first = shared_state.state_rx.borrow().binary.clone();
         let first_ptr = first.as_ptr();
 
         app.status = "second".to_string();
@@ -1669,7 +1672,7 @@ mod tests {
             DashboardUiMode::Headless,
             false,
         ));
-        assert_eq!(shared_state.state_rx.borrow().as_ptr(), first_ptr);
+        assert_eq!(shared_state.state_rx.borrow().binary.as_ptr(), first_ptr);
         assert_eq!(shared_snapshot(&shared_state).status, "first");
 
         app.mark_dashboard_dirty();

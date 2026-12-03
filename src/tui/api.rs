@@ -292,7 +292,7 @@ async fn api_dashboard_ws(
 
 async fn dashboard_socket(
     mut socket: WebSocket,
-    mut rx: tokio::sync::watch::Receiver<bytes::Bytes>,
+    mut rx: tokio::sync::watch::Receiver<super::dashboard::SharedDashboardSnapshot>,
 ) {
     if send_dashboard_snapshot(&mut socket, &rx).await.is_err() {
         return;
@@ -326,9 +326,9 @@ async fn dashboard_socket(
 
 async fn send_dashboard_snapshot(
     socket: &mut WebSocket,
-    rx: &tokio::sync::watch::Receiver<bytes::Bytes>,
+    rx: &tokio::sync::watch::Receiver<super::dashboard::SharedDashboardSnapshot>,
 ) -> Result<(), axum::Error> {
-    let snapshot = rx.borrow().clone();
+    let snapshot = rx.borrow().binary.clone();
     socket.send(WsMessage::Binary(snapshot)).await
 }
 

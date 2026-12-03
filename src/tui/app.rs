@@ -42,7 +42,7 @@ use crate::core::{
     DownloadState, FileId, PackageId, ProgressDelta, RateEstimator, SavedMegaSession,
     SessionSnapshot,
 };
-use crate::tui::dashboard::DashboardUiMode;
+use crate::tui::dashboard::{DashboardUiMode, SharedDashboardSnapshot};
 
 pub use self::actions::RetryTarget;
 use self::persistence::SessionPersistence;
@@ -111,8 +111,8 @@ pub struct App {
     cached_visible_rows_key: Option<VisibleRowsCacheKey>,
     visible_rows_revision: u64,
     dashboard_revision: u64,
-    dashboard_binary_cache_key: Option<DashboardCacheKey>,
-    dashboard_binary_cache: Bytes,
+    dashboard_snapshot_cache_key: Option<DashboardCacheKey>,
+    dashboard_snapshot_cache: SharedDashboardSnapshot,
     pub(crate) overlay_files: IndexMap<FileId, TransientRow>,
     /// URL submissions removed by the user; late resolver events must not
     /// recreate their transient rows.
@@ -523,22 +523,24 @@ impl App {
         self.dashboard_revision = self.dashboard_revision.wrapping_add(1);
     }
 
-    pub(crate) fn cached_dashboard_binary(
+    pub(crate) fn cached_dashboard_snapshot(
         &mut self,
         ui_mode: DashboardUiMode,
         read_only: bool,
-    ) -> Bytes {
+    ) -> SharedDashboardSnapshot {
         let key = DashboardCacheKey {
             revision: self.dashboard_revision,
             ui_mode,
             read_only,
         };
-        if self.dashboard_binary_cache_key != Some(key) {
-            self.dashboard_binary_cache =
-                Bytes::from(self.borrowed_dashboard_postcard(ui_mode, read_only));
-            self.dashboard_binary_cache_key = Some(key);
+        if self.dashboard_snapshot_cache_key != Some(key) {
+            self.dashboard_snapshot_cache = SharedDashboardSnapshot {
+                binary: Bytes::from(self.borrowed_dashboard_postcard(ui_mode, read_only)),
+                targets: std::sync::Arc::new(self.target_index()),
+            };
+            self.dashboard_snapshot_cache_key = Some(key);
         }
-        self.dashboard_binary_cache.clone()
+        self.dashboard_snapshot_cache.clone()
     }
 
     pub(crate) fn is_verification_active(&self, id: &FileId) -> bool {

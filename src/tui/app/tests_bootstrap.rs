@@ -395,7 +395,7 @@ fn disabled_shared_state_skips_initial_dashboard_snapshot() {
     } = app.shared_state_channels(false, DashboardUiMode::Tui);
 
     assert!(shared_state.is_none());
-    assert!(state_tx.borrow().is_empty());
+    assert!(state_tx.borrow().binary.is_empty());
 }
 
 #[test]

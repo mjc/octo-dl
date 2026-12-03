@@ -23,6 +23,7 @@ use tempfile::tempdir;
 use tokio::sync::{mpsc, watch};
 
 use super::app::{FileStatus, Popup, UiAction};
+use super::dashboard::SharedDashboardSnapshot;
 
 #[test]
 fn attach_api_key_reads_explicit_service_config_without_creating_state() {
@@ -1255,7 +1256,7 @@ struct ScenarioHarness {
     download_rx: mpsc::Receiver<DownloadEvent>,
     _action_tx: mpsc::Sender<UiAction>,
     action_rx: mpsc::Receiver<UiAction>,
-    _state_tx: watch::Sender<bytes::Bytes>,
+    _state_tx: watch::Sender<SharedDashboardSnapshot>,
     sys: System,
     pid: Option<sysinfo::Pid>,
     tick_count: u32,
@@ -1278,7 +1279,7 @@ impl ScenarioHarness {
         let app = App::new(9723, event_tx, true);
         let (download_tx, download_rx) = mpsc::channel(64);
         let (action_tx, action_rx) = mpsc::channel(64);
-        let (state_tx, _state_rx) = watch::channel(bytes::Bytes::new());
+        let (state_tx, _state_rx) = watch::channel(SharedDashboardSnapshot::default());
 
         Self {
             app,

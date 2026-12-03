@@ -3,6 +3,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::DownloadConfig;
 use crate::core::{FileId, PackageId};
+use crate::tui::dashboard::SharedDashboardSnapshot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -378,11 +379,11 @@ pub enum UiAction {
 #[derive(Clone)]
 pub struct SharedAppState {
     pub action_tx: mpsc::Sender<UiAction>,
-    pub state_rx: watch::Receiver<bytes::Bytes>,
+    pub state_rx: watch::Receiver<SharedDashboardSnapshot>,
 }
 
 pub struct SharedStateChannels {
     pub action_rx: mpsc::Receiver<UiAction>,
-    pub state_tx: watch::Sender<bytes::Bytes>,
+    pub state_tx: watch::Sender<SharedDashboardSnapshot>,
     pub shared_state: Option<SharedAppState>,
 }

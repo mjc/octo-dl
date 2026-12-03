@@ -8,6 +8,7 @@ use sysinfo::System;
 use tokio::sync::{mpsc, watch};
 
 use super::app::{App, NoCredentialsFallback, UiAction};
+use super::dashboard::SharedDashboardSnapshot;
 use super::draw::draw;
 use super::event::DownloadEvent;
 use super::input::{handle_event, request_quit};
@@ -84,7 +85,7 @@ pub async fn run_interactive_tui(
     app: &mut App,
     download_rx: &mut mpsc::Receiver<DownloadEvent>,
     action_rx: &mut mpsc::Receiver<UiAction>,
-    state_tx: &watch::Sender<bytes::Bytes>,
+    state_tx: &watch::Sender<SharedDashboardSnapshot>,
     state_sync_enabled: bool,
 ) -> io::Result<()> {
     let panic_hook_guard = TerminalPanicHookGuard::install();
@@ -98,7 +99,7 @@ async fn run_interactive_tui_loop(
     app: &mut App,
     download_rx: &mut mpsc::Receiver<DownloadEvent>,
     action_rx: &mut mpsc::Receiver<UiAction>,
-    state_tx: &watch::Sender<bytes::Bytes>,
+    state_tx: &watch::Sender<SharedDashboardSnapshot>,
     state_sync_enabled: bool,
 ) -> io::Result<()> {
     let terminal_guard = TerminalGuard::new().map_err(io::Error::other)?;

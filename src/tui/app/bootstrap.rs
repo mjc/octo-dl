@@ -28,7 +28,7 @@ use crate::{
     core::{DownloadState, SavedMegaSession, SessionMeta, SessionSnapshot},
 };
 
-use crate::tui::dashboard::DashboardUiMode;
+use crate::tui::dashboard::{DashboardUiMode, SharedDashboardSnapshot};
 
 use super::{
     App, DownloadEvent, ExpandedPackages, FileIdMap, FileIdSet, FileUiMap, NoCredentialsFallback,
@@ -140,8 +140,8 @@ impl App {
             cached_visible_rows_key: None,
             visible_rows_revision: 0,
             dashboard_revision: 0,
-            dashboard_binary_cache_key: None,
-            dashboard_binary_cache: bytes::Bytes::new(),
+            dashboard_snapshot_cache_key: None,
+            dashboard_snapshot_cache: SharedDashboardSnapshot::default(),
             overlay_files: IndexMap::new(),
             deleted_url_tombstones: FxHashSet::default(),
             file_ui: FileUiMap::default(),
@@ -361,9 +361,12 @@ impl App {
     ) -> SharedStateChannels {
         let (action_tx, action_rx) = mpsc::channel::<UiAction>(64);
         let initial_state = if enabled {
-            bytes::Bytes::from(self.borrowed_dashboard_postcard(ui_mode, false))
+            SharedDashboardSnapshot {
+                binary: bytes::Bytes::from(self.borrowed_dashboard_postcard(ui_mode, false)),
+                targets: std::sync::Arc::new(self.target_index()),
+            }
         } else {
-            Default::default()
+            SharedDashboardSnapshot::default()
         };
         let (state_tx, state_rx) = watch::channel(initial_state);
         let shared_state = enabled.then_some(SharedAppState {

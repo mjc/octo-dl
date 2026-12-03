@@ -7,7 +7,7 @@
 use super::super::app::{SharedAppState, UiAction};
 use super::super::dashboard::{
     DashboardFileRow, DashboardFileStatus, DashboardPackageRow, DashboardUiMode,
-    DownloadDashboardState,
+    DownloadDashboardState, SharedDashboardSnapshot, TargetIndex,
 };
 use super::super::event::{DownloadEvent, DownloadEventSender};
 use super::helpers::{self, infer_host, require_api_key};
@@ -20,6 +20,7 @@ use axum::http::{HeaderValue, StatusCode};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use std::net::TcpListener;
+use std::sync::Arc;
 use tempfile::tempdir;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -74,11 +75,11 @@ fn state_with_snapshot_and_sender(
 ) -> (
     ApiState,
     mpsc::Receiver<UiAction>,
-    watch::Sender<bytes::Bytes>,
+    watch::Sender<SharedDashboardSnapshot>,
 ) {
     let (event_tx, _event_rx) = DownloadEventSender::channel();
     let (action_tx, action_rx) = mpsc::channel(64);
-    let (state_tx, state_rx) = watch::channel(snapshot_bytes_from_json(snapshot));
+    let (state_tx, state_rx) = watch::channel(shared_snapshot_from_json(snapshot));
     (
         ApiState {
             tx: event_tx,
@@ -107,11 +108,14 @@ fn state_with_dashboard(
     let mut state = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", 9723);
     state.files = files;
     state.packages = packages;
-    let snapshot_bytes = bytes::Bytes::from(
-        super::super::dashboard::dashboard_state_to_postcard(&state)
-            .expect("test snapshot should serialize"),
-    );
-    let (_state_tx, state_rx) = watch::channel(snapshot_bytes);
+    let snapshot = SharedDashboardSnapshot {
+        binary: bytes::Bytes::from(
+            super::super::dashboard::dashboard_state_to_postcard(&state)
+                .expect("test snapshot should serialize"),
+        ),
+        targets: Arc::new(TargetIndex::from_dashboard(&state)),
+    };
+    let (_state_tx, state_rx) = watch::channel(snapshot);
     (
         ApiState {
             tx: event_tx,
@@ -184,8 +188,7 @@ fn state_with_snapshot_options(
 ) -> (ApiState, mpsc::Receiver<UiAction>) {
     let (event_tx, _event_rx) = DownloadEventSender::channel();
     let (action_tx, action_rx) = mpsc::channel(64);
-    let snapshot_bytes = snapshot_bytes_from_json(snapshot);
-    let (_state_tx, state_rx) = watch::channel(snapshot_bytes);
+    let (_state_tx, state_rx) = watch::channel(shared_snapshot_from_json(snapshot));
     (
         ApiState {
             tx: event_tx,
@@ -202,10 +205,9 @@ fn state_with_snapshot_options(
     )
 }
 
-fn snapshot_bytes_from_json(snapshot: &str) -> bytes::Bytes {
-    let Ok(snapshot) = serde_json::from_str::<TestSnapshotState>(snapshot) else {
-        return bytes::Bytes::from_static(b"not postcard");
-    };
+fn shared_snapshot_from_json(snapshot: &str) -> SharedDashboardSnapshot {
+    let snapshot =
+        serde_json::from_str::<TestSnapshotState>(snapshot).expect("test snapshot should parse");
     let mut state = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", 9723);
     state.files = snapshot
         .files
@@ -240,10 +242,13 @@ fn snapshot_bytes_from_json(snapshot: &str) -> bytes::Bytes {
             error: None,
         })
         .collect();
-    bytes::Bytes::from(
-        super::super::dashboard::dashboard_state_to_postcard(&state)
-            .expect("test snapshot should serialize"),
-    )
+    SharedDashboardSnapshot {
+        binary: bytes::Bytes::from(
+            super::super::dashboard::dashboard_state_to_postcard(&state)
+                .expect("test snapshot should serialize"),
+        ),
+        targets: Arc::new(TargetIndex::from_dashboard(&state)),
+    }
 }
 
 mod property_tests {
@@ -937,21 +942,7 @@ fn transient_url_id_resolves_to_its_file_action_target() {
             },
             package_label: None,
         }],
-        vec![DashboardPackageRow {
-            id: url.to_string(),
-            source_url: url.to_string(),
-            display_name: "transient".to_string(),
-            status: crate::core::PackageStatus::Failed,
-            file_ids: vec![url.to_string()],
-            present_files: 1,
-            completed_files: 0,
-            downloaded_bytes: 0,
-            total_bytes: 0,
-            percent: 0,
-            expanded: false,
-            folder_label: None,
-            error: Some("source unavailable".to_string()),
-        }],
+        Vec::new(),
         None,
         None,
     );
@@ -979,21 +970,7 @@ fn transient_url_name_resolves_to_its_file_action_target() {
             },
             package_label: None,
         }],
-        vec![DashboardPackageRow {
-            id: url.to_string(),
-            source_url: url.to_string(),
-            display_name: "transient".to_string(),
-            status: crate::core::PackageStatus::Failed,
-            file_ids: vec![url.to_string()],
-            present_files: 1,
-            completed_files: 0,
-            downloaded_bytes: 0,
-            total_bytes: 0,
-            percent: 0,
-            expanded: false,
-            folder_label: None,
-            error: Some("source unavailable".to_string()),
-        }],
+        Vec::new(),
         None,
         None,
     );
@@ -1238,11 +1215,44 @@ fn resolve_action_target_requires_valid_shared_state() {
     let unavailable =
         selection::resolve_action_target(&state, None, Some("file.mkv")).expect_err("no dashboard");
     assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
 
-    let (state, _rx) = state_with_snapshot("{not-json");
-    let invalid =
-        selection::resolve_action_target(&state, None, Some("file.mkv")).expect_err("bad state");
-    assert_eq!(invalid.status(), StatusCode::INTERNAL_SERVER_ERROR);
+#[test]
+fn resolve_action_target_uses_target_index_without_decoding_postcard() {
+    let (event_tx, _event_rx) = DownloadEventSender::channel();
+    let (action_tx, _action_rx) = mpsc::channel(64);
+    let mut dashboard = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", 9723);
+    dashboard.files.push(DashboardFileRow {
+        id: "file-id".to_string(),
+        package_id: String::new(),
+        name: "file.mkv".to_string(),
+        size: 0,
+        downloaded: 0,
+        speed: 0,
+        status: DashboardFileStatus::Queued,
+        package_label: None,
+    });
+    let (_state_tx, state_rx) = watch::channel(SharedDashboardSnapshot {
+        binary: bytes::Bytes::from_static(b"not postcard"),
+        targets: Arc::new(TargetIndex::from_dashboard(&dashboard)),
+    });
+    let state = ApiState {
+        tx: event_tx,
+        host: "127.0.0.1".to_string(),
+        shared: Some(SharedAppState {
+            action_tx,
+            state_rx,
+        }),
+        remote_tui_stream: false,
+        bookmarklet_host: None,
+        api_key: None,
+    };
+
+    assert_eq!(
+        selection::resolve_action_target(&state, None, Some("file.mkv"))
+            .expect("lookup should use target index directly"),
+        ActionTarget::File("file-id".into())
+    );
 }
 
 #[test]
