@@ -34,6 +34,7 @@ pub(super) fn visible_rows(app: &App) -> Vec<TuiRow> {
         &app.core_state,
         &app.overlay_files,
         app.expanded_packages(),
+        app.collapsed_packages(),
         &app.sort,
     )
 }
@@ -53,6 +54,7 @@ pub(super) fn sync_visible_files(
     file_list_state: &mut ListState,
     core_state: &DownloadState,
     expanded_packages: &ExpandedPackages,
+    collapsed_packages: &rustc_hash::FxHashSet<PackageId>,
     sort: &SortState,
     selected_row_identity: Option<TuiRow>,
 ) -> Vec<TuiRow> {
@@ -62,6 +64,7 @@ pub(super) fn sync_visible_files(
         file_list_state,
         core_state,
         expanded_packages,
+        collapsed_packages,
         sort,
         selected_row_identity,
     )

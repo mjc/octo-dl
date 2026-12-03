@@ -367,6 +367,43 @@ fn mouse_click_selects_the_row_under_the_pointer() {
 }
 
 #[test]
+fn mouse_click_on_package_marker_toggles_expansion() {
+    let mut app = test_app();
+    app.apply_core_event(CoreEvent::PackageResolved {
+        package: ResolvedPackage {
+            id: package_id("pkg", "https://mega.nz/folder/pkg"),
+            source_url: "https://mega.nz/folder/pkg".to_string(),
+            key: crate::core::PackageKey::new("https://mega.nz/folder/pkg".to_string()),
+            display_name: "Package".to_string(),
+            files: vec![
+                ResolvedFile {
+                    file_id: "one.bin".into(),
+                    path: "one.bin".to_string(),
+                    size: 1,
+                },
+                ResolvedFile {
+                    file_id: "two.bin".into(),
+                    path: "two.bin".to_string(),
+                    size: 2,
+                },
+            ],
+            collision: None,
+        },
+    });
+    let area = Rect::new(0, 0, 40, 20);
+    let list = dashboard_layout(area).list_inner;
+
+    assert_eq!(app.visible_rows().len(), 1);
+    handle_event(
+        &mut app,
+        mouse(MouseEventKind::Down(MouseButton::Left), list.x + 1, list.y),
+        area,
+    );
+
+    assert_eq!(app.visible_rows().len(), 3);
+}
+
+#[test]
 fn mouse_wheel_uses_keyboard_selection_semantics_inside_the_list() {
     let mut app = app_with_files(3);
     let area = Rect::new(0, 0, 40, 20);
@@ -377,6 +414,26 @@ fn mouse_wheel_uses_keyboard_selection_semantics_inside_the_list() {
 
     handle_event(&mut app, mouse(MouseEventKind::ScrollDown, 8, 6), area);
     assert_eq!(app.file_list_state.selected(), Some(1));
+
+    app.file_list_state.select(Some(0));
+    handle_event(&mut app, mouse(MouseEventKind::ScrollUp, 8, 6), area);
+    assert_eq!(app.file_list_state.selected(), Some(0));
+    app.file_list_state.select(Some(2));
+    handle_event(&mut app, mouse(MouseEventKind::ScrollDown, 8, 6), area);
+    assert_eq!(app.file_list_state.selected(), Some(2));
+}
+
+#[test]
+fn queue_move_resets_descending_sort_and_reports_direction() {
+    let mut app = app_with_files(2);
+    app.sort.key = SortKey::Percent;
+    app.sort.direction = super::super::app::SortDirection::Desc;
+
+    handle_input(&mut app, key(KeyCode::Char('+')));
+
+    assert_eq!(app.sort.key, SortKey::Queue);
+    assert_eq!(app.sort.direction, super::super::app::SortDirection::Asc);
+    assert!(app.status.contains("start of the queue"));
 }
 
 #[test]
@@ -385,11 +442,12 @@ fn mouse_input_is_ignored_outside_list_and_while_popup_is_open() {
     let area = Rect::new(0, 0, 40, 20);
     app.file_list_state.select(Some(0));
 
-    handle_event(
+    let changed = handle_event(
         &mut app,
         mouse(MouseEventKind::Down(MouseButton::Left), 1, 1),
         area,
     );
+    assert!(!changed);
     assert_eq!(app.file_list_state.selected(), Some(0));
 
     app.popup = Popup::Config;

@@ -132,6 +132,7 @@ pub(super) fn move_selected_queue_item(app: &mut App, delta: isize) {
     let selected = app.selected_row();
     if app.sort.key != crate::tui::app::SortKey::Queue {
         app.sort.key = crate::tui::app::SortKey::Queue;
+        app.sort.direction = crate::tui::app::SortDirection::Asc;
         app.sync_visible_files_preserving(selected.clone());
     }
     match selected {
@@ -143,4 +144,9 @@ pub(super) fn move_selected_queue_item(app: &mut App, delta: isize) {
         }
         _ => {}
     }
+    app.status = if delta < 0 {
+        "Moved selection toward the start of the queue".to_string()
+    } else {
+        "Moved selection toward the end of the queue".to_string()
+    };
 }

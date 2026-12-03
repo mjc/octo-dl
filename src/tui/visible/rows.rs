@@ -1,7 +1,7 @@
 #![allow(clippy::default_trait_access)]
 
 use indexmap::IndexMap;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use std::cmp::Ordering;
 
@@ -484,9 +484,13 @@ const fn package_status_rank(status: PackageStatus) -> u8 {
 
 fn package_is_auto_expanded_for(
     expanded_packages: &ExpandedPackages,
+    collapsed_packages: &FxHashSet<PackageId>,
     core_state: &DownloadState,
     package_id: &PackageId,
 ) -> bool {
+    if collapsed_packages.contains(package_id) {
+        return false;
+    }
     expanded_packages.contains(package_id)
         || core_state
             .packages
@@ -539,6 +543,7 @@ pub(super) fn visible_rows_for(
     core_state: &DownloadState,
     overlay_files: &IndexMap<FileId, TransientRow>,
     expanded_packages: &ExpandedPackages,
+    collapsed_packages: &FxHashSet<PackageId>,
     sort: &SortState,
 ) -> Vec<TuiRow> {
     #[cfg(test)]
@@ -615,8 +620,12 @@ pub(super) fn visible_rows_for(
         rows.push(TuiRow::Package(package_id));
         // The earlier package_has_visible_content filter should already guarantee
         // children exist; keep this guard to stay resilient to future refactors.
-        if package_is_auto_expanded_for(expanded_packages, core_state, &package_id)
-            && package_has_visible_content(&package_projections, &package_id)
+        if package_is_auto_expanded_for(
+            expanded_packages,
+            collapsed_packages,
+            core_state,
+            &package_id,
+        ) && package_has_visible_content(&package_projections, &package_id)
         {
             let Some(package) = package_projections.get(&package_id) else {
                 continue;
@@ -804,6 +813,7 @@ mod tests {
             &core,
             &overlays,
             &ExpandedPackages::default(),
+            &Default::default(),
             &SortState {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
@@ -815,6 +825,7 @@ mod tests {
             &core,
             &overlays,
             &ExpandedPackages::default(),
+            &Default::default(),
             &SortState {
                 key: SortKey::Name,
                 direction: SortDirection::Desc,
@@ -870,6 +881,7 @@ mod tests {
             &core,
             &IndexMap::new(),
             &expanded,
+            &Default::default(),
             &SortState {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
@@ -927,6 +939,7 @@ mod tests {
             &core,
             &IndexMap::new(),
             &expanded,
+            &Default::default(),
             &SortState {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
@@ -940,6 +953,7 @@ mod tests {
             &core,
             &IndexMap::new(),
             &expanded,
+            &Default::default(),
             &SortState {
                 key: SortKey::Queue,
                 direction: SortDirection::Desc,

@@ -146,6 +146,7 @@ impl App {
             pending_url_submissions: rustc_hash::FxHashSet::default(),
             file_list_state: ListState::default(),
             expanded_packages: ExpandedPackages::default(),
+            collapsed_packages: Default::default(),
             sort: super::SortState::new(),
             total_downloaded: 0,
             total_size: 0,

@@ -13,6 +13,7 @@ use crate::core::{
     SessionSnapshot, build_restart_snapshot, reduce, snapshot_from_state, state_from_snapshot,
     validate_snapshot, visible_completed_bytes_for_display,
 };
+use crate::tui::visible;
 
 use super::persistence::{SESSION_SAVE_DEBOUNCE, SessionPersistenceError};
 use super::{App, FileEntry, FileStatus, SessionAdapter};
@@ -400,7 +401,12 @@ impl App {
         self.invalidate_visible_rows_cache();
     }
 
-    pub(crate) fn refresh_visible_progress_file(&mut self, file_id: &FileId, now: Instant) {
+    pub(crate) fn refresh_visible_progress_file(
+        &mut self,
+        file_id: &FileId,
+        now: Instant,
+        selected_row: Option<visible::TuiRow>,
+    ) {
         let Some(core_file) = self.core_state.files.get(file_id) else {
             return;
         };
@@ -415,6 +421,15 @@ impl App {
         }
         if self.sort.key == super::SortKey::Percent {
             self.invalidate_visible_rows_cache();
+            self.ensure_visible_rows_cache();
+            if let Some(selected_row) = selected_row
+                && let Some(index) = self
+                    .cached_visible_rows
+                    .iter()
+                    .position(|row| *row == selected_row)
+            {
+                self.file_list_state.select(Some(index));
+            }
         }
     }
 

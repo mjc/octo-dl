@@ -565,6 +565,8 @@ fn visible_row_cache_reorders_when_progress_changes_percent_sorting() {
     app.sort.key = SortKey::Percent;
     app.sort.direction = SortDirection::Asc;
     app.ensure_visible_rows_cache();
+    app.file_list_state.select(Some(0));
+    assert_eq!(app.selected_row(), Some(TuiRow::Package(package_a)));
 
     app.handle_file_progress_event(
         "a.bin".into(),
@@ -593,6 +595,7 @@ fn visible_row_cache_reorders_when_progress_changes_percent_sorting() {
         .collect::<Vec<_>>();
 
     assert_eq!(package_order, vec![package_b, package_a]);
+    assert_eq!(app.selected_row(), Some(TuiRow::Package(package_a)));
 }
 
 #[test]
@@ -4316,6 +4319,22 @@ fn sync_visible_files_keeps_package_row_selected_when_failed_package_auto_expand
         )))
     );
     assert_eq!(app.visible_rows().len(), 3);
+
+    crate::tui::input::handle_input(
+        &mut app,
+        crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Enter,
+            crossterm::event::KeyModifiers::NONE,
+        ),
+    );
+    assert_eq!(app.visible_rows().len(), 1);
+    assert_eq!(
+        app.selected_row(),
+        Some(TuiRow::Package(package_id(
+            "pkg",
+            "https://mega.nz/folder/test"
+        )))
+    );
 }
 
 #[test]

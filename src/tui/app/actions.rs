@@ -321,7 +321,6 @@ impl App {
             log::info!("Ignoring stale download error after retry/reset: {id}");
             return;
         }
-
         self.verifying_files.remove(&id);
         self.retire_inflight_verification(&id);
         self.cancellation_tokens.remove(&id);
@@ -513,6 +512,9 @@ impl App {
             log::info!("Ignoring stale download progress after retry/reset: {id}");
             return;
         }
+        let selected_row = (self.sort.key == crate::tui::app::SortKey::Percent)
+            .then(|| self.selected_row())
+            .flatten();
         self.reset_pending_files.remove(&id);
         if delta.network_bytes_delta > 0 {
             self.verifying_files.remove(&id);
@@ -523,7 +525,7 @@ impl App {
             total_bytes_delta: delta.total_bytes_delta,
             network_bytes_delta: delta.network_bytes_delta,
         });
-        self.refresh_visible_progress_file(&id, Instant::now());
+        self.refresh_visible_progress_file(&id, Instant::now(), selected_row);
     }
 
     pub(crate) fn handle_verification_progress_event(&mut self, id: FileId, bytes_delta: u64) {
@@ -543,11 +545,14 @@ impl App {
             log::info!("Ignoring verification progress for untracked file: {id}");
             return;
         }
+        let selected_row = (self.sort.key == crate::tui::app::SortKey::Percent)
+            .then(|| self.selected_row())
+            .flatten();
         self.apply_core_progress_event(CoreEvent::FileVerificationProgress {
             file_id: id.clone(),
             bytes_delta,
         });
-        self.refresh_visible_progress_file(&id, Instant::now());
+        self.refresh_visible_progress_file(&id, Instant::now(), selected_row);
     }
 
     pub(crate) fn handle_verification_progress_for_operation(

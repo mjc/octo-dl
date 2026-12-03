@@ -26,6 +26,7 @@ pub(super) fn sync_visible_files(
     file_list_state: &mut ListState,
     core_state: &DownloadState,
     expanded_packages: &ExpandedPackages,
+    collapsed_packages: &rustc_hash::FxHashSet<crate::core::PackageId>,
     sort: &SortState,
     selected_row_identity: Option<TuiRow>,
 ) -> Vec<TuiRow> {
@@ -111,8 +112,14 @@ pub(super) fn sync_visible_files(
     }
 
     file_ui.retain(|file_id, _| visible_ids.contains(file_id));
-    let visible_rows =
-        visible_rows_for(file_ui, core_state, overlay_files, expanded_packages, sort);
+    let visible_rows = visible_rows_for(
+        file_ui,
+        core_state,
+        overlay_files,
+        expanded_packages,
+        collapsed_packages,
+        sort,
+    );
     if let Some(selected_row_identity) = selected_row_identity {
         if let Some(display_row) = visible_rows
             .iter()

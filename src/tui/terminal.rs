@@ -24,6 +24,19 @@ fn should_draw_after_tick(app: &App, dashboard_dirty: bool) -> bool {
     dashboard_dirty || app.has_active_dashboard_transfer()
 }
 
+fn handle_terminal_input(
+    app: &mut App,
+    event: crossterm::event::Event,
+    area: ratatui::layout::Rect,
+) -> bool {
+    if handle_event(app, event, area) {
+        app.note_user_activity();
+        true
+    } else {
+        false
+    }
+}
+
 fn finish_interactive_shutdown_if_ready(app: &mut App, shutting_down: &mut bool) -> bool {
     if app.should_quit && !*shutting_down {
         *shutting_down = true;
@@ -146,12 +159,16 @@ async fn run_interactive_tui_loop(
                 }
                 input = input_rx.recv_result() => {
                     let event = input.map_err(TerminalInputError::into_io_error)?;
-                    app.note_user_activity();
                     let size = terminal.size()?;
-                    handle_event(app, event, ratatui::layout::Rect::new(0, 0, size.width, size.height));
-                    needs_draw = true;
-                    dashboard_dirty = true;
-                    publish_dashboard_now = true;
+                    if handle_terminal_input(
+                        app,
+                        event,
+                        ratatui::layout::Rect::new(0, 0, size.width, size.height),
+                    ) {
+                        needs_draw = true;
+                        dashboard_dirty = true;
+                        publish_dashboard_now = true;
+                    }
                 }
                 Some(event) = download_rx.recv() => {
                     app.handle_download_event(event);
@@ -196,7 +213,6 @@ async fn run_interactive_tui_loop(
                     .await;
                 break;
             }
-
         }
         Ok::<(), io::Error>(())
     }

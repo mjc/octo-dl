@@ -23,6 +23,7 @@ use self::selection::{
 };
 use super::app::{App, Popup, UiAction};
 use super::dashboard::dashboard_layout;
+use super::visible::TuiRow;
 
 pub fn handle_input(app: &mut App, key: KeyEvent) {
     if key.kind == KeyEventKind::Release {
@@ -42,33 +43,64 @@ pub fn handle_input(app: &mut App, key: KeyEvent) {
     handle_main_input(app, key);
 }
 
-pub(super) fn handle_event(app: &mut App, event: Event, terminal_area: Rect) {
+pub(super) fn handle_event(app: &mut App, event: Event, terminal_area: Rect) -> bool {
     match event {
-        Event::Key(key) => handle_input(app, key),
-        Event::Paste(text) => handle_paste(app, &text),
+        Event::Key(key) => {
+            handle_input(app, key);
+            true
+        }
+        Event::Paste(text) => {
+            handle_paste(app, &text);
+            true
+        }
         Event::Mouse(mouse) => handle_mouse(app, mouse, terminal_area),
-        _ => {}
+        _ => false,
     }
 }
 
-fn handle_mouse(app: &mut App, mouse: MouseEvent, terminal_area: Rect) {
+fn handle_mouse(app: &mut App, mouse: MouseEvent, terminal_area: Rect) -> bool {
     // Popups and URL editing have their own keyboard-only interaction model.
     // Ignoring mouse input here avoids accidentally applying a main-dashboard
     // action to a control that is visually covered by a popup.
     if app.popup != Popup::None || app.url_input_active {
-        return;
+        return false;
     }
 
-    let Some(row) = list_row_at(app, mouse.column, mouse.row, terminal_area) else {
-        return;
-    };
-
+    let list_inner = dashboard_layout(terminal_area).list_inner;
     match mouse.kind {
-        MouseEventKind::Down(MouseButton::Left) => app.file_list_state.select(Some(row)),
-        MouseEventKind::ScrollUp => select_previous_file(app),
-        MouseEventKind::ScrollDown => select_next_file(app),
-        _ => {}
+        MouseEventKind::ScrollUp if point_in_rect(list_inner, mouse.column, mouse.row) => {
+            move_file_selection(app, -1);
+            true
+        }
+        MouseEventKind::ScrollDown if point_in_rect(list_inner, mouse.column, mouse.row) => {
+            move_file_selection(app, 1);
+            true
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            if let Some(row) = list_row_at(app, mouse.column, mouse.row, terminal_area) {
+                app.file_list_state.select(Some(row));
+                if mouse.column == list_inner.x.saturating_add(1)
+                    && app.visible_rows().get(row).is_some_and(|row| match row {
+                        TuiRow::Package(_) => true,
+                        TuiRow::File { .. } => false,
+                    })
+                {
+                    toggle_selected_package(app);
+                }
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
     }
+}
+
+const fn point_in_rect(area: Rect, column: u16, row: u16) -> bool {
+    column >= area.x
+        && column < area.x.saturating_add(area.width)
+        && row >= area.y
+        && row < area.y.saturating_add(area.height)
 }
 
 fn list_row_at(app: &App, column: u16, row: u16, terminal_area: Rect) -> Option<usize> {

@@ -122,6 +122,7 @@ pub struct App {
     pub(crate) pending_url_submissions: rustc_hash::FxHashSet<String>,
     pub file_list_state: ListState,
     expanded_packages: ExpandedPackages,
+    collapsed_packages: FxHashSet<PackageId>,
     pub(crate) sort: SortState,
     // Aggregate stats
     pub total_downloaded: u64,
@@ -245,6 +246,10 @@ impl App {
         &self.expanded_packages
     }
 
+    pub(crate) const fn collapsed_packages(&self) -> &FxHashSet<PackageId> {
+        &self.collapsed_packages
+    }
+
     #[cfg(test)]
     pub(crate) fn expand_package(&mut self, package_id: PackageId) -> bool {
         let inserted = self.expanded_packages.insert(package_id);
@@ -255,11 +260,21 @@ impl App {
     }
 
     pub(crate) fn toggle_package_expanded(&mut self, package_id: PackageId) -> bool {
-        let expanded = if self.expanded_packages.insert(package_id) {
-            true
-        } else {
+        let currently_expanded = self.expanded_packages.contains(&package_id)
+            || (!self.collapsed_packages.contains(&package_id)
+                && self
+                    .core_state
+                    .packages
+                    .get(&package_id)
+                    .is_some_and(|package| package.status().is_failed()));
+        let expanded = if currently_expanded {
             self.expanded_packages.remove(&package_id);
+            self.collapsed_packages.insert(package_id);
             false
+        } else {
+            self.collapsed_packages.remove(&package_id);
+            self.expanded_packages.insert(package_id);
+            true
         };
         self.invalidate_visible_rows_cache();
         expanded
@@ -485,6 +500,7 @@ impl App {
             &mut self.file_list_state,
             &self.core_state,
             &self.expanded_packages,
+            &self.collapsed_packages,
             &self.sort,
             selected_row_identity,
         );
