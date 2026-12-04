@@ -4,7 +4,7 @@ use std::hash::Hash;
 use std::time::Instant;
 
 use crate::{
-    core::{CoreCommand, CoreEvent, FileId, FileLifecycle, PackageId},
+    core::{CoreEvent, FileId, FileLifecycle, PackageId},
     format_bytes,
     url::redact_mega_url_keys,
 };
@@ -27,7 +27,7 @@ pub enum RetryTarget {
 fn reverify_target_for_core_file(file: &crate::core::FileState) -> Option<VerificationTarget> {
     match &file.lifecycle {
         FileLifecycle::Complete => Some(VerificationTarget::Completed),
-        FileLifecycle::Verifying { .. } => None,
+        FileLifecycle::Verifying(_) => None,
         FileLifecycle::Downloading => Some(VerificationTarget::Resume),
         FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Failed { .. } => {
             (file.progress.visible_completed_bytes > 0
@@ -135,7 +135,7 @@ impl App {
         }
         self.ensure_session_for_pending_urls();
         self.queue_url_placeholder(url.clone());
-        self.apply_core_command(CoreCommand::SubmitUrl { url });
+        self.apply_core_event(CoreEvent::UrlSubmitted { url });
     }
 
     fn retry_source_url(&mut self, url: String) {
@@ -160,7 +160,7 @@ impl App {
         } else {
             self.queue_url_placeholder(url.clone());
         }
-        self.apply_core_command(CoreCommand::SubmitUrl { url });
+        self.apply_core_event(CoreEvent::UrlSubmitted { url });
     }
 
     pub(crate) fn drain_ui_actions(
@@ -608,7 +608,6 @@ impl App {
         self.apply_core_event(CoreEvent::FileReuseDetected {
             file_id: id.clone(),
             reused_bytes: bytes,
-            reused_chunks: chunks,
         });
         self.refresh_visible_core_file(&id);
         log::info!(
@@ -644,7 +643,6 @@ impl App {
         self.apply_core_event(CoreEvent::FileResumeReverified {
             file_id: id.clone(),
             verified_bytes: bytes,
-            verified_chunks: chunks,
         });
         self.clear_verification_run(&id);
         self.refresh_visible_core_file(&id);
@@ -690,7 +688,6 @@ impl App {
         self.apply_core_event(CoreEvent::FileResumeReverified {
             file_id: id.clone(),
             verified_bytes: bytes,
-            verified_chunks: 0,
         });
         if was_complete {
             self.apply_core_event(CoreEvent::FileVerificationCompleted {
@@ -827,7 +824,7 @@ impl App {
             self.deleted_url_tombstones.insert(id.to_string());
         }
         if is_core_backed {
-            self.apply_core_command(CoreCommand::DeleteFile {
+            self.apply_core_event(CoreEvent::FileDeleted {
                 file_id: id.clone(),
             });
         } else {
@@ -864,7 +861,7 @@ impl App {
         for file_id in &file_ids {
             self.cancel_and_reset_file_runtime(file_id);
         }
-        self.apply_core_command(CoreCommand::DeletePackage { package_id });
+        self.apply_core_event(CoreEvent::PackageDeleted { package_id });
         for source_url in source_urls {
             self.forget_visible_file(source_url.as_str());
             if !self.core_state.urls().contains_key(&source_url) {
@@ -896,7 +893,7 @@ impl App {
         self.bump_file_attempt_id(id);
         self.set_reset_pending(id, false);
         self.clear_verification_state(id);
-        self.apply_core_command(CoreCommand::RetryFile {
+        self.apply_core_event(CoreEvent::FileRetryRequested {
             file_id: id.clone(),
         });
         if has_source_url {
@@ -944,7 +941,7 @@ impl App {
             let _ = self.mutate_session_and_save(|session| {
                 session.packages.retain(|package| package.id != package_id);
             });
-            self.apply_core_command(CoreCommand::DeletePackage { package_id });
+            self.apply_core_event(CoreEvent::PackageDeleted { package_id });
             for source_url in source_urls {
                 self.retry_source_url(source_url);
             }
@@ -1119,7 +1116,7 @@ impl App {
         self.set_reset_pending(id, true);
         self.clear_verification_state(id);
 
-        self.apply_core_command(CoreCommand::ResetFile {
+        self.apply_core_event(CoreEvent::FileResetRequested {
             file_id: id.clone(),
         });
         self.reset_file_ui_rate(id);
@@ -1229,10 +1226,10 @@ impl App {
             UiAction::ResetFile(id) => self.perform_reset_file_action(&id),
             UiAction::ResetPackage(id) => self.perform_reset_package_action(id),
             UiAction::MoveFile { file_id, delta } => {
-                self.apply_core_command(CoreCommand::MoveFile { file_id, delta });
+                self.apply_core_event(CoreEvent::FileMoveRequested { file_id, delta });
             }
             UiAction::MovePackage { package_id, delta } => {
-                self.apply_core_command(CoreCommand::MovePackage { package_id, delta });
+                self.apply_core_event(CoreEvent::PackageMoveRequested { package_id, delta });
             }
             UiAction::UpdateConfig {
                 chunks_per_file,

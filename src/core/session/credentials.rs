@@ -52,42 +52,26 @@ impl CredentialKey {
     #[cfg(any(feature = "cli", feature = "tui", test))]
     pub(crate) fn persist_for_sessions(&self) -> io::Result<()> {
         let directory = Self::session_key_directory();
-        let missing = directory
-            .ancestors()
-            .take_while(|path| !path.exists())
-            .collect::<Vec<_>>();
-        std::fs::create_dir_all(&directory)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
-        }
-        for path in missing.into_iter().rev() {
-            if let Some(parent) = path.parent() {
-                crate::fs::sync_directory(parent)?;
-            }
-        }
+        crate::fs::ensure_private_dir(&directory)?;
         let id = self.session_key_id();
         match Self::load_session_key(&directory, &id) {
             Ok(_) => return crate::fs::sync_directory(&directory),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let temporary = directory.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
-        let mut temporary_guard = crate::fs::TempFileGuard::new(&temporary);
-        crate::fs::write_durable_temp_file(
+        let target = directory.join(format!("{id}.key"));
+        let temporary = crate::fs::unique_sibling_temp_path(&target, "tmp");
+        crate::fs::write_file_atomic(
+            &target,
             &temporary,
             self.encode().as_bytes(),
             "session credential key",
             crate::fs::DurableTempFileMode::CreateNew,
-        )?;
-        std::fs::rename(&temporary, directory.join(format!("{id}.key")))?;
-        temporary_guard.disarm();
-        crate::fs::sync_directory(&directory)
+        )
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SavedCredentials {
     pub email: String,
     pub password: String,

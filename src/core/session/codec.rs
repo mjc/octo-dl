@@ -1,170 +1,14 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize, Serializer};
-
-use crate::config::DownloadConfig;
-use crate::core::model::{PackageId, PackageKey, SessionRunStatus, UrlId};
-
 use super::{
-    FileSnapshot, PackageSnapshot, SESSION_FILE_PREFIX, SESSION_POSTCARD_EXTENSION,
-    SESSION_TOML_EXTENSION, SavedCredentials, SessionSnapshot, SessionUrlSnapshot,
+    SESSION_FILE_PREFIX, SESSION_POSTCARD_EXTENSION, SESSION_TOML_EXTENSION, SessionSnapshot,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SessionEncoding {
     Postcard,
     Toml,
-}
-
-#[derive(Debug, PartialEq, Eq, Deserialize)]
-struct PostcardSessionUrlSnapshot {
-    url: UrlId,
-    error: Option<String>,
-}
-
-#[derive(Debug, PartialEq, Eq, Deserialize)]
-struct PostcardPackageSnapshot {
-    id: PackageId,
-    key: PackageKey,
-    display_name: String,
-    files: Vec<FileSnapshot>,
-    error: Option<String>,
-}
-
-#[derive(Debug, PartialEq, Eq, Deserialize)]
-struct PostcardSessionSnapshot {
-    version: u32,
-    id: String,
-    created: DateTime<Utc>,
-    status: SessionRunStatus,
-    urls: Vec<PostcardSessionUrlSnapshot>,
-    packages: Vec<PostcardPackageSnapshot>,
-    config: DownloadConfig,
-    credentials: SavedCredentials,
-}
-
-#[derive(Serialize)]
-struct PostcardSessionUrlSnapshotRef<'a> {
-    url: &'a str,
-    error: Option<&'a str>,
-}
-
-#[derive(Serialize)]
-struct PostcardPackageSnapshotRef<'a> {
-    id: PackageId,
-    key: &'a PackageKey,
-    display_name: &'a str,
-    files: &'a [FileSnapshot],
-    error: Option<&'a str>,
-}
-
-fn serialize_postcard_urls<S>(
-    urls: &&[SessionUrlSnapshot],
-    serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    serializer.collect_seq(urls.iter().map(|url| PostcardSessionUrlSnapshotRef {
-        url: url.url.as_str(),
-        error: url.error.as_deref(),
-    }))
-}
-
-fn serialize_postcard_packages<S>(
-    packages: &&[PackageSnapshot],
-    serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    serializer.collect_seq(packages.iter().map(|package| PostcardPackageSnapshotRef {
-        id: package.id,
-        key: &package.key,
-        display_name: package.display_name.as_str(),
-        files: package.files.as_slice(),
-        error: package.error.as_deref(),
-    }))
-}
-
-#[derive(Serialize)]
-struct PostcardSessionSnapshotRef<'a> {
-    version: u32,
-    id: &'a str,
-    created: DateTime<Utc>,
-    status: SessionRunStatus,
-    #[serde(serialize_with = "serialize_postcard_urls")]
-    urls: &'a [SessionUrlSnapshot],
-    #[serde(serialize_with = "serialize_postcard_packages")]
-    packages: &'a [PackageSnapshot],
-    config: &'a DownloadConfig,
-    credentials: &'a SavedCredentials,
-}
-
-impl<'a> From<&'a SessionSnapshot> for PostcardSessionSnapshotRef<'a> {
-    fn from(snapshot: &'a SessionSnapshot) -> Self {
-        Self {
-            version: snapshot.version,
-            id: snapshot.id.as_str(),
-            created: snapshot.created,
-            status: snapshot.status,
-            urls: snapshot.urls.as_slice(),
-            packages: snapshot.packages.as_slice(),
-            config: &snapshot.config,
-            credentials: &snapshot.credentials,
-        }
-    }
-}
-
-impl From<PostcardSessionUrlSnapshot> for SessionUrlSnapshot {
-    fn from(url: PostcardSessionUrlSnapshot) -> Self {
-        Self {
-            url: url.url,
-            error: url.error,
-        }
-    }
-}
-
-impl From<PostcardPackageSnapshot> for PackageSnapshot {
-    fn from(package: PostcardPackageSnapshot) -> Self {
-        Self {
-            id: package.id,
-            key: package.key,
-            display_name: package.display_name,
-            files: package.files,
-            error: package.error,
-        }
-    }
-}
-
-impl TryFrom<PostcardSessionSnapshot> for SessionSnapshot {
-    type Error = super::SnapshotValidationError;
-
-    fn try_from(snapshot: PostcardSessionSnapshot) -> Result<Self, Self::Error> {
-        let id = super::SessionId::new(snapshot.id)?;
-        let snapshot = Self {
-            version: snapshot.version,
-            id,
-            created: snapshot.created,
-            status: snapshot.status,
-            urls: snapshot
-                .urls
-                .into_iter()
-                .map(SessionUrlSnapshot::from)
-                .collect(),
-            packages: snapshot
-                .packages
-                .into_iter()
-                .map(PackageSnapshot::from)
-                .collect(),
-            config: snapshot.config,
-            credentials: snapshot.credentials,
-        };
-        super::validate_snapshot(&snapshot)?;
-        Ok(snapshot)
-    }
 }
 
 fn session_encoding_for_path(path: &Path) -> SessionEncoding {
@@ -216,10 +60,8 @@ pub(super) fn temporary_save_path(path: &Path) -> PathBuf {
 
 pub(super) fn encode_snapshot(path: &Path, snapshot: &SessionSnapshot) -> std::io::Result<Vec<u8>> {
     match session_encoding_for_path(path) {
-        SessionEncoding::Postcard => {
-            postcard::to_stdvec(&PostcardSessionSnapshotRef::from(snapshot))
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
-        }
+        SessionEncoding::Postcard => postcard::to_stdvec(snapshot)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
         SessionEncoding::Toml => toml::to_string(snapshot)
             .map(String::into_bytes)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
@@ -230,9 +72,7 @@ pub(super) fn decode_snapshot(path: &Path) -> std::io::Result<SessionSnapshot> {
     match session_encoding_for_path(path) {
         SessionEncoding::Postcard => {
             let contents = std::fs::read(path)?;
-            let raw = postcard::from_bytes::<PostcardSessionSnapshot>(&contents)
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-            SessionSnapshot::try_from(raw)
+            postcard::from_bytes(&contents)
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         }
         SessionEncoding::Toml => {
@@ -245,7 +85,13 @@ pub(super) fn decode_snapshot(path: &Path) -> std::io::Result<SessionSnapshot> {
 
 #[cfg(test)]
 mod tests {
+    use chrono::{DateTime, Utc};
+    use serde::Serialize;
+
     use super::*;
+    use crate::config::DownloadConfig;
+    use crate::core::model::SessionRunStatus;
+    use crate::core::session::{PackageSnapshot, SavedCredentials, SessionUrlSnapshot};
 
     #[test]
     fn should_replace_session_candidate_prefers_postcard_duplicates() {
@@ -273,13 +119,25 @@ mod tests {
     }
 
     #[test]
-    fn postcard_session_snapshot_try_from_rejects_invalid_session_id() {
-        let raw = PostcardSessionSnapshot {
+    fn postcard_session_snapshot_rejects_invalid_session_id() {
+        #[derive(Serialize)]
+        struct RawSnapshot<'a> {
+            version: u32,
+            id: &'a str,
+            created: DateTime<Utc>,
+            status: SessionRunStatus,
+            urls: Vec<SessionUrlSnapshot>,
+            packages: Vec<PackageSnapshot>,
+            config: DownloadConfig,
+            credentials: SavedCredentials,
+        }
+
+        let bytes = postcard::to_stdvec(&RawSnapshot {
             version: super::super::SESSION_VERSION,
-            id: "../escape".to_string(),
+            id: "../escape",
             created: DateTime::UNIX_EPOCH,
             status: SessionRunStatus::InProgress,
-            urls: vec![PostcardSessionUrlSnapshot {
+            urls: vec![SessionUrlSnapshot {
                 url: "https://mega.nz/file/abc#key".to_string(),
                 error: None,
             }],
@@ -290,10 +148,11 @@ mod tests {
                 password: "pw".into(),
                 mfa: None,
             },
-        };
-        assert!(matches!(
-            SessionSnapshot::try_from(raw),
-            Err(super::super::SnapshotValidationError::InvalidSessionId(ref id)) if id == "../escape"
-        ));
+        })
+        .unwrap();
+
+        let error = postcard::from_bytes::<SessionSnapshot>(&bytes)
+            .expect_err("postcard decoding should reject path-traversal session IDs");
+        assert_eq!(error, postcard::Error::SerdeDeCustom);
     }
 }

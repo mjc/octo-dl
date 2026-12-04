@@ -5,10 +5,10 @@ use indexmap::IndexMap;
 
 use crate::core::reducer::{reduce_without_session_persist, should_persist_session};
 use crate::core::{
-    CoreCommand, CoreEffect, CoreEffects, CoreEvent, FileAccounting, FileId, FileLifecycle,
-    FileState, PackageId, ResolvedFile, ResolvedPackage, RestartSnapshot, SavedCredentials,
-    SessionSnapshot, build_restart_snapshot, reduce, snapshot_from_state, state_from_snapshot,
-    validate_snapshot, visible_completed_bytes_for_display,
+    CoreEffect, CoreEffects, CoreEvent, FileAccounting, FileId, FileLifecycle, FileState,
+    PackageId, ResolvedFile, ResolvedPackage, RestartSnapshot, SavedCredentials, SessionSnapshot,
+    build_restart_snapshot, reduce, snapshot_from_state, state_from_snapshot, validate_snapshot,
+    visible_completed_bytes_for_display,
 };
 
 const fn session_is_empty(session: &SessionSnapshot) -> bool {
@@ -78,9 +78,9 @@ impl<'a> VisibleFileRef<'a> {
     pub(crate) fn status_ref(&self) -> VisibleFileStatusRef<'a> {
         match self {
             Self::Core(file) => match &file.lifecycle {
-                FileLifecycle::Planned
-                | FileLifecycle::Queued
-                | FileLifecycle::Verifying { .. } => VisibleFileStatusRef::Queued,
+                FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Verifying(_) => {
+                    VisibleFileStatusRef::Queued
+                }
                 FileLifecycle::Downloading => VisibleFileStatusRef::Downloading,
                 FileLifecycle::Complete => VisibleFileStatusRef::Complete,
                 FileLifecycle::Failed { message } => VisibleFileStatusRef::Error(message),
@@ -104,9 +104,9 @@ impl<'a> VisibleFileRef<'a> {
     pub(crate) const fn is_queued(&self) -> bool {
         match self {
             Self::Core(file) => match file.lifecycle {
-                FileLifecycle::Planned
-                | FileLifecycle::Queued
-                | FileLifecycle::Verifying { .. } => true,
+                FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Verifying(_) => {
+                    true
+                }
                 FileLifecycle::Downloading
                 | FileLifecycle::Complete
                 | FileLifecycle::Failed { .. } => false,
@@ -125,7 +125,7 @@ impl<'a> VisibleFileRef<'a> {
                 FileLifecycle::Planned
                 | FileLifecycle::Queued
                 | FileLifecycle::Downloading
-                | FileLifecycle::Verifying { .. }
+                | FileLifecycle::Verifying(_)
                 | FileLifecycle::Complete => false,
             },
             Self::Overlay(row) => row.file().status.is_error(),
@@ -146,9 +146,9 @@ impl<'a> VisibleFileRef<'a> {
     pub(crate) fn status(&self) -> FileStatus {
         match self {
             Self::Core(file) => match &file.lifecycle {
-                FileLifecycle::Planned
-                | FileLifecycle::Queued
-                | FileLifecycle::Verifying { .. } => FileStatus::Queued,
+                FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Verifying(_) => {
+                    FileStatus::Queued
+                }
                 FileLifecycle::Downloading => FileStatus::Downloading,
                 FileLifecycle::Complete => FileStatus::Complete,
                 FileLifecycle::Failed { message } => FileStatus::Error(message.clone()),
@@ -174,9 +174,7 @@ impl<'a> VisibleFileRef<'a> {
 
 const fn core_event_requires_visible_sync(event: &CoreEvent) -> bool {
     match event {
-        CoreEvent::FileProgress { .. } | CoreEvent::FileReuseDetected { .. } | CoreEvent::Tick => {
-            false
-        }
+        CoreEvent::FileProgress { .. } | CoreEvent::FileReuseDetected { .. } => false,
         CoreEvent::UrlSubmitted { .. }
         | CoreEvent::UrlResolved { .. }
         | CoreEvent::UrlFailed { .. }
@@ -225,8 +223,7 @@ const fn core_event_requires_pending_sync(event: &CoreEvent) -> bool {
         | CoreEvent::FileReuseDetected { .. }
         | CoreEvent::FileResumeReverified { .. }
         | CoreEvent::FileCompleted { .. }
-        | CoreEvent::FileFailed { .. }
-        | CoreEvent::Tick => false,
+        | CoreEvent::FileFailed { .. } => false,
     }
 }
 
@@ -440,10 +437,6 @@ impl App {
         }
     }
 
-    pub(crate) fn apply_core_command(&mut self, command: CoreCommand) {
-        self.apply_core_event(command.into_event());
-    }
-
     fn apply_core_event_with_policy(&mut self, event: CoreEvent, policy: CoreApplyPolicy) {
         if let CoreEvent::RestartReconciled { snapshot } = &event {
             self.replace_startup_resume_pending(&snapshot.resume_file_ids);
@@ -510,9 +503,6 @@ impl App {
                         super::super::download::schedule_resume_artifact_delete(&path);
                     }
                 }
-                CoreEffect::PublishStatusMessage(message) => {
-                    self.set_alert_status(message);
-                }
                 CoreEffect::EnqueueFileDownload { file_id } => {
                     let Some(source_url) = self
                         .core_state
@@ -527,7 +517,6 @@ impl App {
                         entry.push(file_id.clone());
                     }
                 }
-                CoreEffect::PublishViewSnapshot => {}
             }
         }
 
@@ -686,7 +675,7 @@ impl App {
             self.core_state.session_meta.config.clone(),
             self.core_state.session_meta.credentials.clone(),
         );
-        self.core_state.session_meta = SessionAdapter::meta(&session);
+        self.core_state.session_meta = session.meta();
         self.save_session(session);
     }
 
@@ -751,20 +740,13 @@ impl App {
                         path: path.to_string(),
                         size,
                     }],
-                    collision: None,
                 },
             });
             app.apply_core_event(CoreEvent::FileQueued {
                 file_id: file_id.clone(),
+                accounting,
             });
         });
-        self.core_state.set_synthetic_file_details(
-            file_id,
-            source_url.to_string(),
-            size,
-            path.to_string(),
-            accounting,
-        );
         self.invalidate_visible_rows_cache();
         self.refresh_visible_core_file(file_id);
         self.apply_cached_totals();
@@ -1053,7 +1035,7 @@ impl App {
     }
 
     fn activate_session_meta(&mut self, session: &SessionSnapshot) {
-        self.core_state.session_meta = SessionAdapter::meta(session);
+        self.core_state.session_meta = session.meta();
         self.session_active = true;
     }
 

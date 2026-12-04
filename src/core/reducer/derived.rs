@@ -50,7 +50,7 @@ impl PackageProgressBucket {
 impl PackageProgressBucket {
     pub(super) const fn from_lifecycle(lifecycle: &FileLifecycle) -> Self {
         match lifecycle {
-            FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Verifying { .. } => {
+            FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Verifying(_) => {
                 Self::Queued
             }
             FileLifecycle::Downloading => Self::Downloading,
@@ -93,6 +93,11 @@ impl From<&FileState> for FileDerivedState {
 
 pub(super) const fn add_totals_contribution(totals: &mut TotalsState, file: FileDerivedState) {
     if !file.counts_in_run_totals {
+        if file.lifecycle_bucket.is_complete() {
+            totals.preexisting_complete_bytes =
+                totals.preexisting_complete_bytes.saturating_add(file.size);
+            totals.preexisting_complete_files = totals.preexisting_complete_files.saturating_add(1);
+        }
         return;
     }
     totals.run_total_bytes = totals.run_total_bytes.saturating_add(file.size);
@@ -113,6 +118,11 @@ pub(super) const fn add_totals_contribution(totals: &mut TotalsState, file: File
 
 pub(super) const fn remove_totals_contribution(totals: &mut TotalsState, file: FileDerivedState) {
     if !file.counts_in_run_totals {
+        if file.lifecycle_bucket.is_complete() {
+            totals.preexisting_complete_bytes =
+                totals.preexisting_complete_bytes.saturating_sub(file.size);
+            totals.preexisting_complete_files = totals.preexisting_complete_files.saturating_sub(1);
+        }
         return;
     }
     totals.run_total_bytes = totals.run_total_bytes.saturating_sub(file.size);

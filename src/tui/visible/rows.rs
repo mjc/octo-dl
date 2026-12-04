@@ -89,7 +89,7 @@ const fn file_lifecycle_rank(lifecycle: &FileLifecycle) -> u8 {
     match lifecycle {
         FileLifecycle::Failed { .. } => 0,
         FileLifecycle::Downloading => 1,
-        FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Verifying { .. } => 2,
+        FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Verifying(_) => 2,
         FileLifecycle::Complete => 3,
     }
 }

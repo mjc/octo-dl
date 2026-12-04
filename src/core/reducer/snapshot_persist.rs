@@ -7,14 +7,16 @@ use rustc_hash::FxBuildHasher;
 use super::CoreEvent;
 use super::derived::normalize_completed_file_progress;
 use crate::core::model::{
-    DownloadState, FileLifecycle, FileState, PackageProgressState, PackageState, SessionMeta,
+    DownloadState, FileLifecycle, PackageProgressState, PackageState, VerifyOrigin,
 };
 use crate::core::session::{
-    FileSnapshot, PackageSnapshot, SessionCompletionFacts, SessionSnapshot, SessionUrlSnapshot,
+    PackageSnapshot, SessionCompletionFacts, SessionSnapshot, SessionUrlSnapshot,
 };
 
 #[cfg(test)]
-use crate::core::model::{FileAccounting, FileId, FileProgressState, PackageId, PackageKey};
+use crate::core::model::{
+    FileAccounting, FileId, FileProgressState, FileState, PackageId, PackageKey,
+};
 
 #[cfg(test)]
 thread_local! {
@@ -35,8 +37,7 @@ pub(crate) const fn should_persist_session(event: &CoreEvent) -> bool {
         | CoreEvent::FileResumeReverified { .. }
         | CoreEvent::FileVerificationStarted { .. }
         | CoreEvent::FileVerificationProgress { .. }
-        | CoreEvent::FileVerificationCompleted { .. }
-        | CoreEvent::Tick => false,
+        | CoreEvent::FileVerificationCompleted { .. } => false,
         CoreEvent::UrlSubmitted { .. }
         | CoreEvent::UrlResolved { .. }
         | CoreEvent::UrlFailed { .. }
@@ -93,35 +94,24 @@ pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
             if let Some(error) = package.error.as_deref() {
                 url_errors.entry(file.source_url.as_str()).or_insert(error);
             }
-            let (lifecycle, progress) = match &file.lifecycle {
-                FileLifecycle::Verifying {
-                    origin_complete: true,
-                    restore_downloaded_network_bytes,
-                } => {
-                    let mut progress = file.progress;
+            let mut persisted_file = (*file).clone();
+            match &file.lifecycle {
+                FileLifecycle::Verifying(VerifyOrigin::Complete {
+                    downloaded_network_bytes,
+                }) => {
                     normalize_completed_file_progress(
-                        &mut progress,
-                        Some(*restore_downloaded_network_bytes),
+                        &mut persisted_file.progress,
+                        Some(*downloaded_network_bytes),
                         file.size,
                     );
-                    (FileLifecycle::Complete, progress)
+                    persisted_file.lifecycle = FileLifecycle::Complete;
                 }
-                FileLifecycle::Verifying {
-                    origin_complete: false,
-                    ..
-                } => (FileLifecycle::Queued, file.progress),
-                _ => (file.lifecycle.clone(), file.progress),
-            };
-            files.push(FileSnapshot {
-                id: file.id.clone(),
-                package_id: file.package_id,
-                source_url: file.source_url.clone(),
-                path: file.path.clone(),
-                size: file.size,
-                lifecycle,
-                progress,
-                accounting: file.accounting,
-            });
+                FileLifecycle::Verifying(VerifyOrigin::Partial) => {
+                    persisted_file.lifecycle = FileLifecycle::Queued;
+                }
+                _ => {}
+            }
+            files.push(persisted_file);
         }
         packages.push(PackageSnapshot {
             id: package.id,
@@ -165,13 +155,7 @@ pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
 /// Reconstructs a [`DownloadState`] from a persisted [`SessionSnapshot`].
 #[must_use]
 pub fn state_from_snapshot(snapshot: &SessionSnapshot) -> DownloadState {
-    let mut state = DownloadState::new(SessionMeta {
-        session_id: snapshot.id.clone(),
-        created: snapshot.created,
-        status: snapshot.status,
-        config: snapshot.config.clone(),
-        credentials: snapshot.credentials.clone(),
-    });
+    let mut state = DownloadState::new(snapshot.meta());
 
     for entry in &snapshot.urls {
         if let Some(error) = &entry.error {
@@ -193,19 +177,9 @@ pub fn state_from_snapshot(snapshot: &SessionSnapshot) -> DownloadState {
             },
         );
         for file in &package.files {
-            state.files.insert(
-                file.id.clone(),
-                FileState {
-                    id: file.id.clone(),
-                    package_id: package.id,
-                    source_url: file.source_url.clone(),
-                    path: file.path.clone(),
-                    size: file.size,
-                    lifecycle: file.lifecycle.clone(),
-                    progress: file.progress,
-                    accounting: file.accounting,
-                },
-            );
+            let mut file = file.clone();
+            file.package_id = package.id;
+            state.files.insert(file.id.clone(), file);
         }
     }
 
@@ -302,10 +276,9 @@ mod tests {
                 source_url: "pkg".to_string(),
                 path: "file.bin".to_string(),
                 size: 10,
-                lifecycle: FileLifecycle::Verifying {
-                    origin_complete: true,
-                    restore_downloaded_network_bytes: 7,
-                },
+                lifecycle: FileLifecycle::Verifying(VerifyOrigin::Complete {
+                    downloaded_network_bytes: 7,
+                }),
                 progress: FileProgressState {
                     verified_existing_bytes: 10,
                     ..FileProgressState::default()
@@ -328,10 +301,9 @@ mod tests {
         let live_file = &state.files[&FileId::from("file.bin")];
         assert_eq!(
             live_file.lifecycle,
-            FileLifecycle::Verifying {
-                origin_complete: true,
-                restore_downloaded_network_bytes: 7,
-            }
+            FileLifecycle::Verifying(VerifyOrigin::Complete {
+                downloaded_network_bytes: 7,
+            })
         );
         assert_eq!(live_file.progress.verified_existing_bytes, 10);
         assert_eq!(live_file.progress.downloaded_network_bytes, 0);

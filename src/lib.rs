@@ -56,7 +56,7 @@ pub use config::{
     ServiceConfig, ServiceCredentials,
 };
 pub use core::{
-    FileSnapshot, PackageSnapshot, SavedCredentials, SavedMegaSession, SessionId, SessionSnapshot,
+    FileState, PackageSnapshot, SavedCredentials, SavedMegaSession, SessionId, SessionSnapshot,
 };
 pub use dlc::{DlcKeyCache, expand_dlc_path, parse_dlc_data, parse_dlc_file};
 pub use download::{

@@ -1,7 +1,6 @@
 #[cfg(test)]
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::LazyLock;
@@ -82,15 +81,15 @@ pub struct PackageSnapshot {
     pub key: PackageKey,
     pub display_name: String,
     #[serde(default)]
-    pub files: Vec<FileSnapshot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Vec<crate::core::model::FileState>,
+    #[serde(default)]
     pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SessionUrlSnapshot {
     pub url: UrlId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub error: Option<String>,
 }
 
@@ -148,18 +147,6 @@ impl SessionCompletionFacts {
             }
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct FileSnapshot {
-    pub id: FileId,
-    pub package_id: PackageId,
-    pub source_url: UrlId,
-    pub path: String,
-    pub size: u64,
-    pub lifecycle: FileLifecycle,
-    pub progress: FileProgressState,
-    pub accounting: FileAccounting,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
@@ -376,9 +363,36 @@ impl SessionSnapshot {
     }
 
     pub(crate) fn save_to_path(&self, path: &Path) -> std::io::Result<()> {
-        let snapshot = ValidatedSessionSnapshot::new(self)?;
-        let destination = SessionSavePath::new(path)?;
-        snapshot.write_durably(&destination)
+        validate_snapshot(self)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        if path.file_name().is_none() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "session save path must name a file",
+            ));
+        }
+        let parent = crate::fs::parent_or_current_dir(path);
+        crate::fs::ensure_private_dir(parent)?;
+        let bytes = encode_snapshot(path, self)?;
+        let temporary = temporary_save_path(path);
+        crate::fs::write_file_atomic(
+            path,
+            &temporary,
+            &bytes,
+            "temporary session snapshot",
+            crate::fs::DurableTempFileMode::Truncate,
+        )
+    }
+
+    #[must_use]
+    pub fn meta(&self) -> crate::core::model::SessionMeta {
+        crate::core::model::SessionMeta {
+            session_id: self.id.clone(),
+            created: self.created,
+            status: self.status,
+            config: self.config.clone(),
+            credentials: self.credentials.clone(),
+        }
     }
 
     ///
@@ -442,18 +456,6 @@ impl SessionSnapshot {
             })
     }
 
-    pub fn mark_file_complete(&mut self, file_id: &str) {
-        if let Some(file) = self.find_file_mut(file_id) {
-            mark_snapshot_file_complete(file);
-        }
-    }
-
-    pub fn mark_file_error(&mut self, file_id: &str, error: &str) {
-        if let Some(file) = self.find_file_mut(file_id) {
-            mark_snapshot_file_error(file, error);
-        }
-    }
-
     #[cfg(any(feature = "cli", test))]
     pub(crate) fn mark_file_complete_by_id_or_path(&mut self, file_id: &str, path: &str) {
         if let Some(file) = self.find_file_or_legacy_path_mut(file_id, path) {
@@ -488,11 +490,11 @@ impl SessionSnapshot {
     }
 
     #[must_use]
-    pub fn find_file(&self, file_id: &str) -> Option<&FileSnapshot> {
+    pub fn find_file(&self, file_id: &str) -> Option<&crate::core::model::FileState> {
         self.iter_files().find(|file| file.id == file_id)
     }
 
-    pub fn find_file_mut(&mut self, file_id: &str) -> Option<&mut FileSnapshot> {
+    pub fn find_file_mut(&mut self, file_id: &str) -> Option<&mut crate::core::model::FileState> {
         self.packages
             .iter_mut()
             .find_map(|package| package.files.iter_mut().find(|file| file.id == file_id))
@@ -503,7 +505,7 @@ impl SessionSnapshot {
         &mut self,
         file_id: &str,
         path: &str,
-    ) -> Option<&mut FileSnapshot> {
+    ) -> Option<&mut crate::core::model::FileState> {
         let mut legacy_match = None;
         for (pkg_idx, package) in self.packages.iter().enumerate() {
             for (file_idx, file) in package.files.iter().enumerate() {
@@ -518,7 +520,7 @@ impl SessionSnapshot {
         legacy_match.map(|(pkg_idx, file_idx)| &mut self.packages[pkg_idx].files[file_idx])
     }
 
-    pub fn iter_files(&self) -> impl Iterator<Item = &FileSnapshot> {
+    pub fn iter_files(&self) -> impl Iterator<Item = &crate::core::model::FileState> {
         self.packages
             .iter()
             .flat_map(|package| package.files.iter())
@@ -529,69 +531,18 @@ impl SessionSnapshot {
     }
 }
 
-struct ValidatedSessionSnapshot<'a>(&'a SessionSnapshot);
-
-impl<'a> ValidatedSessionSnapshot<'a> {
-    fn new(snapshot: &'a SessionSnapshot) -> std::io::Result<Self> {
-        validate_snapshot(snapshot)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        Ok(Self(snapshot))
-    }
-
-    fn write_durably(self, destination: &SessionSavePath<'_>) -> std::io::Result<()> {
-        fs::create_dir_all(destination.parent)?;
-        #[cfg(unix)]
-        if !destination.parent.as_os_str().is_empty() && destination.parent != Path::new(".") {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(destination.parent, fs::Permissions::from_mode(0o700))?;
-        }
-        let bytes = encode_snapshot(destination.target, self.0)?;
-        let mut temporary_guard = crate::fs::TempFileGuard::new(&destination.temporary);
-        crate::fs::write_durable_temp_file(
-            &destination.temporary,
-            &bytes,
-            "temporary session snapshot",
-            crate::fs::DurableTempFileMode::Truncate,
-        )?;
-        fs::rename(&destination.temporary, destination.target)?;
-        temporary_guard.disarm();
-        crate::fs::sync_directory(destination.parent)
-    }
-}
-
-fn mark_snapshot_file_complete(file: &mut FileSnapshot) {
+#[cfg(any(feature = "cli", test))]
+fn mark_snapshot_file_complete(file: &mut crate::core::model::FileState) {
     file.lifecycle = FileLifecycle::Complete;
     file.progress.visible_completed_bytes = file.size;
     file.accounting = FileAccounting::Preexisting;
 }
 
-fn mark_snapshot_file_error(file: &mut FileSnapshot, error: &str) {
+#[cfg(any(feature = "cli", test))]
+fn mark_snapshot_file_error(file: &mut crate::core::model::FileState, error: &str) {
     file.lifecycle = FileLifecycle::Failed {
         message: error.to_string(),
     };
-}
-
-struct SessionSavePath<'a> {
-    target: &'a Path,
-    parent: &'a Path,
-    temporary: PathBuf,
-}
-
-impl<'a> SessionSavePath<'a> {
-    fn new(path: &'a Path) -> std::io::Result<Self> {
-        if path.file_name().is_none() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "session save path must name a file",
-            ));
-        }
-        let parent = crate::fs::parent_or_current_dir(path);
-        Ok(Self {
-            target: path,
-            parent,
-            temporary: temporary_save_path(path),
-        })
-    }
 }
 
 #[must_use]
@@ -601,10 +552,10 @@ pub fn queued_file_snapshot(
     source_url: UrlId,
     path: impl Into<String>,
     size: u64,
-) -> FileSnapshot {
+) -> crate::core::model::FileState {
     let file_id = file_id.into();
     let path = path.into();
-    FileSnapshot {
+    crate::core::model::FileState {
         id: file_id,
         package_id,
         source_url,
@@ -659,8 +610,7 @@ pub enum SnapshotValidationError {
     },
 }
 
-#[must_use]
-pub fn is_valid_session_id(id: &str) -> bool {
+fn is_valid_session_id(id: &str) -> bool {
     !id.is_empty() && id != "." && !id.contains(['/', '\\', '\0']) && !id.contains("..")
 }
 
@@ -669,11 +619,6 @@ pub fn is_valid_session_id(id: &str) -> bool {
 /// # Errors
 /// Returns the first invariant violation found in the snapshot.
 pub fn validate_snapshot(snapshot: &SessionSnapshot) -> Result<(), SnapshotValidationError> {
-    if !is_valid_session_id(&snapshot.id) {
-        return Err(SnapshotValidationError::InvalidSessionId(
-            snapshot.id.to_string(),
-        ));
-    }
     if snapshot.version != SESSION_VERSION {
         return Err(SnapshotValidationError::UnsupportedVersion(
             snapshot.version,
@@ -747,15 +692,20 @@ mod tests {
 
     #[test]
     fn bare_session_filename_uses_current_directory_as_parent() {
-        let destination = SessionSavePath::new(Path::new("session.postcard")).unwrap();
-
-        assert_eq!(destination.parent, Path::new("."));
-        assert_eq!(destination.target, Path::new("session.postcard"));
+        assert_eq!(
+            crate::fs::parent_or_current_dir(Path::new("session.postcard")),
+            Path::new(".")
+        );
     }
 
     #[test]
-    fn session_save_path_rejects_paths_without_a_filename() {
-        assert!(SessionSavePath::new(Path::new(".")).is_err());
+    fn save_to_path_rejects_paths_without_a_filename() {
+        let mut session = SessionSnapshot::new(DownloadConfig::default(), test_credentials());
+        session.urls.push(SessionUrlSnapshot {
+            url: "https://mega.nz/file/test".into(),
+            error: None,
+        });
+        assert!(session.save_to_path(Path::new(".")).is_err());
     }
 
     #[test]
@@ -831,16 +781,18 @@ mod tests {
             files: Vec::new(),
             error: None,
         });
-        paused.packages[0].files.push(FileSnapshot {
-            id: "folder/file.bin".to_string().into(),
-            package_id: PackageId::for_package_key(&PackageKey::new("Folder")),
-            source_url: "https://mega.nz/folder/root".to_string(),
-            path: "folder/file.bin".to_string(),
-            size: 10,
-            lifecycle: FileLifecycle::Queued,
-            progress: FileProgressState::default(),
-            accounting: FileAccounting::CurrentRun,
-        });
+        paused.packages[0]
+            .files
+            .push(crate::core::model::FileState {
+                id: "folder/file.bin".to_string().into(),
+                package_id: PackageId::for_package_key(&PackageKey::new("Folder")),
+                source_url: "https://mega.nz/folder/root".to_string(),
+                path: "folder/file.bin".to_string(),
+                size: 10,
+                lifecycle: FileLifecycle::Queued,
+                progress: FileProgressState::default(),
+                accounting: FileAccounting::CurrentRun,
+            });
         paused.save().unwrap();
 
         let mut completed = SessionSnapshot::new(DownloadConfig::default(), test_credentials());
@@ -943,7 +895,7 @@ mod tests {
             error: None,
         });
         session.packages[0].files = vec![
-            FileSnapshot {
+            crate::core::model::FileState {
                 id: "folder/a.bin".to_string().into(),
                 package_id,
                 source_url: "https://mega.nz/folder/one".to_string(),
@@ -953,7 +905,7 @@ mod tests {
                 progress: FileProgressState::default(),
                 accounting: FileAccounting::CurrentRun,
             },
-            FileSnapshot {
+            crate::core::model::FileState {
                 id: "folder/b.bin".to_string().into(),
                 package_id,
                 source_url: "https://mega.nz/folder/two".to_string(),

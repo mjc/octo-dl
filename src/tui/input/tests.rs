@@ -2,7 +2,7 @@ use super::super::app::{
     App, ConfirmAction, FileEntry, FileStatus, LoginField, Popup, QuitPolicy, SortField, SortKey,
 };
 use super::*;
-use crate::core::{CoreEvent, PackageCollision, ResolvedFile, ResolvedPackage};
+use crate::core::{CoreEvent, ResolvedFile, ResolvedPackage};
 use crate::test_support::{
     FileFixtureStatus, StateDirectoryGuard, UrlFixtureStatus, package_id, push_file,
     session_snapshot,
@@ -101,7 +101,6 @@ fn resolve_test_package(app: &mut App, source_url: &str, files: Vec<ResolvedFile
             key: crate::core::PackageKey::new(source_url.to_string()),
             display_name: "Test Package".to_string(),
             files,
-            collision: None,
         },
     });
 }
@@ -393,7 +392,6 @@ fn mouse_click_on_package_marker_toggles_expansion() {
                     size: 2,
                 },
             ],
-            collision: None,
         },
     });
     let area = Rect::new(0, 0, 40, 20);
@@ -544,7 +542,6 @@ fn handle_main_input_delete_core_backed_entry() {
                 path: "core.bin".to_string(),
                 size: 10,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileCompleted {
@@ -586,7 +583,6 @@ fn handle_main_input_expands_package_and_file_action_targets_child() {
                     size: 20,
                 },
             ],
-            collision: None,
         },
     });
     app.file_list_state.select(Some(0));
@@ -617,7 +613,6 @@ fn handle_main_input_reset_package_targets_package_row() {
                 path: "file.bin".to_string(),
                 size: 10,
             }],
-            collision: None,
         },
     });
     app.file_list_state.select(Some(0));
@@ -673,7 +668,6 @@ fn handle_sort_popup_keeps_selected_row_identity_when_order_changes() {
                     path: format!("{raw_package_id}.bin"),
                     size: 10,
                 }],
-                collision: None,
             },
         });
     }
@@ -904,11 +898,6 @@ fn handle_main_input_delete_does_not_surface_failed_package_without_files() {
             key: crate::core::PackageKey::new("https://mega.nz/folder/failed".to_string()),
             display_name: "Failed package".to_string(),
             files: Vec::new(),
-            collision: Some(PackageCollision {
-                file_id: "duplicate.bin".to_string().into(),
-                existing_package_id: package_id("existing", "https://mega.nz/folder/failed"),
-                incoming_package_id: package_id("failed-pkg", "https://mega.nz/folder/failed"),
-            }),
         },
     });
     assert!(app.visible_rows().is_empty());
@@ -983,11 +972,6 @@ fn handle_main_input_shift_d_does_not_surface_failed_package_without_files() {
             key: crate::core::PackageKey::new("https://mega.nz/folder/failed".to_string()),
             display_name: "Failed package".to_string(),
             files: Vec::new(),
-            collision: Some(PackageCollision {
-                file_id: "duplicate.bin".to_string().into(),
-                existing_package_id: package_id("existing", "https://mega.nz/folder/failed"),
-                incoming_package_id: package_id("failed-pkg", "https://mega.nz/folder/failed"),
-            }),
         },
     });
     assert!(app.visible_rows().is_empty());
@@ -1195,7 +1179,6 @@ fn handle_main_input_alt_r_pauses_active_file_for_reverify_without_retrying() {
     app.apply_core_event(CoreEvent::FileReuseDetected {
         file_id: "active.bin".to_string().into(),
         reused_bytes: 60,
-        reused_chunks: 1,
     });
     app.set_cancellation_token(crate::core::FileId::from("active.bin"), token.clone());
     app.expand_package(package_id(
@@ -1356,7 +1339,6 @@ fn handle_main_input_alt_r_on_package_verifies_all_files_by_kind() {
     app.apply_core_event(CoreEvent::FileReuseDetected {
         file_id: "file-1.bin".to_string().into(),
         reused_bytes: 25,
-        reused_chunks: 1,
     });
     app.handle_ui_action(UiAction::ReverifyPackage(package_id(
         source_url, source_url,

@@ -2,9 +2,11 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+#[cfg(test)]
+use crate::core::model::FileState;
 use crate::core::model::{
-    DownloadState, FileAccounting, FileId, FileLifecycle, FileProgressState, FileState,
-    FileStateIndex, PackageProgressState, PackageState, PackageStateIndex, SessionMeta, UrlId,
+    DownloadState, FileAccounting, FileId, FileLifecycle, FileProgressState, FileStateIndex,
+    PackageProgressState, PackageState, PackageStateIndex, SessionMeta, UrlId,
 };
 use crate::core::session::SessionSnapshot;
 #[cfg(test)]
@@ -202,17 +204,7 @@ pub fn reconcile_restart(
             },
         );
 
-        for file in package.files {
-            let mut file = FileState {
-                id: file.id,
-                package_id: file.package_id,
-                source_url: file.source_url,
-                path: file.path,
-                size: file.size,
-                lifecycle: file.lifecycle,
-                progress: file.progress,
-                accounting: file.accounting,
-            };
+        for mut file in package.files {
             if file.lifecycle.is_complete() {
                 files.insert(file.id.clone(), file);
                 continue;
@@ -276,9 +268,7 @@ pub fn reconcile_restart(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::session::{
-        FileSnapshot, PackageSnapshot, SessionSnapshot, SessionUrlSnapshot,
-    };
+    use crate::core::session::{PackageSnapshot, SessionSnapshot, SessionUrlSnapshot};
     use crate::core::{PackageId, model::SessionRunStatus};
     use crate::test_support::write_dummy_resume_sidecar_for_path;
     use proptest::{collection::vec, prelude::*};
@@ -302,7 +292,7 @@ mod tests {
                 id: package_id("pkg", "https://mega.nz/file/test"),
                 key: crate::core::PackageKey::new("https://mega.nz/file/test".to_string()),
                 display_name: "pkg".to_string(),
-                files: vec![FileSnapshot {
+                files: vec![FileState {
                     id: "a.bin".to_string().into(),
                     package_id: package_id("pkg", "https://mega.nz/file/test"),
                     source_url: "https://mega.nz/file/test".to_string(),
@@ -322,7 +312,7 @@ mod tests {
     fn push_snapshot_file(snapshot: &mut SessionSnapshot, path: &str, size: u64) {
         let source_url = "https://mega.nz/file/test".to_string();
         let package_id = package_id("pkg", &source_url);
-        snapshot.packages[0].files.push(FileSnapshot {
+        snapshot.packages[0].files.push(FileState {
             id: path.to_string().into(),
             package_id,
             source_url,
@@ -410,7 +400,7 @@ mod tests {
     fn restart_keeps_url_resumable_when_only_some_files_are_preexisting_complete() {
         let mut snapshot = sample_snapshot();
         let package_id = package_id("pkg", "https://mega.nz/file/test");
-        snapshot.packages[0].files.push(FileSnapshot {
+        snapshot.packages[0].files.push(FileState {
             id: "b.bin".to_string().into(),
             package_id,
             source_url: "https://mega.nz/file/test".to_string(),
@@ -618,7 +608,7 @@ mod tests {
                 id: package_id(&source_url, &source_url),
                 key: crate::core::PackageKey::new(source_url.clone()),
                 display_name: source_url.clone(),
-                files: vec![FileSnapshot {
+                files: vec![FileState {
                     id: "a.bin".to_string().into(),
                     package_id: package_id(&source_url, &source_url),
                     source_url: source_url.clone(),
@@ -634,7 +624,7 @@ mod tests {
                 id: package_id("batch-dup", &source_url),
                 key: crate::core::PackageKey::new(source_url.clone()),
                 display_name: "Folder".to_string(),
-                files: vec![FileSnapshot {
+                files: vec![FileState {
                     id: "b.bin".to_string().into(),
                     package_id: package_id("batch-dup", &source_url),
                     source_url: source_url.clone(),

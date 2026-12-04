@@ -549,7 +549,6 @@ mod tests {
                         size: 200,
                     },
                 ],
-                collision: None,
             },
         });
         app.apply_core_event(CoreEvent::FileStarted {
@@ -603,7 +602,6 @@ mod tests {
                         size: 200,
                     },
                 ],
-                collision: None,
             },
         });
 
@@ -855,14 +853,15 @@ mod tests {
                         size: 20,
                     },
                 ],
-                collision: None,
             },
         });
         app.apply_core_event(CoreEvent::FileQueued {
             file_id: "first.bin".to_string().into(),
+            accounting: crate::core::FileAccounting::CurrentRun,
         });
         app.apply_core_event(CoreEvent::FileQueued {
             file_id: "second.bin".to_string().into(),
+            accounting: crate::core::FileAccounting::CurrentRun,
         });
 
         let rendered = render_text(&mut app);
@@ -896,7 +895,6 @@ mod tests {
                         size: 10,
                     },
                 ],
-                collision: None,
             },
         });
         app.expand_package(package_id("pkg-1", "https://mega.nz/folder/pkg"));
@@ -929,7 +927,6 @@ mod tests {
                     path: "Folder Name/file.bin".to_string(),
                     size: 10,
                 }],
-                collision: None,
             },
         });
 
@@ -961,7 +958,6 @@ mod tests {
                         size: 100,
                     },
                 ],
-                collision: None,
             },
         });
         app.apply_core_event(CoreEvent::FileStarted {
@@ -1092,7 +1088,6 @@ mod tests {
                     path: "active.bin".to_string(),
                     size: 20,
                 }],
-                collision: None,
             },
         });
         app.apply_core_event(CoreEvent::FileStarted {
@@ -1123,7 +1118,6 @@ mod tests {
                     path: "verify.bin".to_string(),
                     size: 20,
                 }],
-                collision: None,
             },
         });
         app.apply_core_event(CoreEvent::FileCompleted {
@@ -1159,7 +1153,6 @@ mod tests {
                     path: "active.bin".to_string(),
                     size: 20,
                 }],
-                collision: None,
             },
         });
         app.apply_core_event(CoreEvent::FileFailed {
@@ -1187,7 +1180,6 @@ mod tests {
                     path: "active.bin".to_string(),
                     size: 20,
                 }],
-                collision: None,
             },
         });
         app.apply_core_event(CoreEvent::FileStarted {

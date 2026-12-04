@@ -82,7 +82,6 @@ fn resolve_active_test_file(app: &mut App, source_url: &str, file_id: &str, path
                 path,
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileStarted {
@@ -423,7 +422,7 @@ fn resume_session_requeues_each_source_url_for_merged_package() {
         error: None,
     });
     session.packages[0].files = vec![
-        crate::core::FileSnapshot {
+        crate::core::FileState {
             id: "Merged Folder/a.mkv".to_string().into(),
             package_id,
             source_url: source_a.to_string(),
@@ -433,7 +432,7 @@ fn resume_session_requeues_each_source_url_for_merged_package() {
             progress: crate::core::FileProgressState::default(),
             accounting: crate::core::FileAccounting::CurrentRun,
         },
-        crate::core::FileSnapshot {
+        crate::core::FileState {
             id: "Merged Folder/b.mkv".to_string().into(),
             package_id,
             source_url: source_b.to_string(),
@@ -743,7 +742,6 @@ fn ui_retry_file_recomputes_totals() {
                 path: "error.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileStarted {
@@ -904,7 +902,6 @@ fn ui_delete_core_backed_completed_file_leaves_filesystem_artifacts() {
                 path: file_id.clone(),
                 size: 4,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileCompleted {
@@ -947,7 +944,6 @@ fn ui_delete_completed_package_leaves_filesystem_artifacts() {
                 path: file_id.clone(),
                 size: 4,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileCompleted {
@@ -988,7 +984,6 @@ fn deleted_file_completion_event_is_ignored_and_leaves_artifacts() {
                 path: file_id.clone(),
                 size: 4,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileStarted {
@@ -1041,7 +1036,6 @@ fn deleted_file_stays_deleted_after_cancel_then_completion_events() {
                 path: file_id.clone(),
                 size: 4,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileStarted {
@@ -1096,7 +1090,6 @@ fn deleted_file_error_event_is_ignored_and_leaves_artifacts() {
                 path: file_id.clone(),
                 size: 4,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileStarted {
@@ -1435,7 +1428,6 @@ fn scenario_selection_falls_back_to_parent_package_after_failed_package_recovers
                     path: file_id.to_string(),
                     size: 128,
                 }],
-                collision: None,
             },
         });
     }
@@ -1503,7 +1495,6 @@ fn scenario_reset_ignores_late_completion_until_restarted_attempt_emits_start() 
                 path: "active.bin".to_string(),
                 size: 128,
             }],
-            collision: None,
         },
     });
     harness.app.apply_core_event(CoreEvent::FileStarted {

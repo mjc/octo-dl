@@ -122,7 +122,6 @@ fn collapsed_failed_package_renders_plus_and_serializes_collapsed() {
                     size: 100,
                 },
             ],
-            collision: None,
         },
     });
     app.apply_core_event(crate::core::CoreEvent::FileFailed {

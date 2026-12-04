@@ -97,7 +97,6 @@ fn file_cannot_be_duplicated_by_repeated_events() {
                         size: 10,
                     },
                 ],
-                collision: None,
             },
         },
     );
@@ -133,7 +132,6 @@ fn package_resolved_creates_only_resolved_package_for_submitted_url() {
                     path: "a.bin".to_string(),
                     size: 10,
                 }],
-                collision: None,
             },
         },
     );
@@ -177,7 +175,6 @@ fn package_resolved_tracks_source_url_without_prior_submit() {
                     path: "episode-1.mkv".to_string(),
                     size: 128,
                 }],
-                collision: None,
             },
         },
     );
@@ -238,11 +235,6 @@ fn package_resolved_with_no_files_does_not_leave_resume_url_state() {
                 ),
                 display_name: "Failed package".to_string(),
                 files: Vec::new(),
-                collision: Some(PackageCollision {
-                    file_id: "duplicate.bin".to_string().into(),
-                    existing_package_id: package_id("existing", "https://mega.nz/folder/failed"),
-                    incoming_package_id: package_id("failed-pkg", "https://mega.nz/folder/failed"),
-                }),
             },
         },
     );
@@ -254,11 +246,6 @@ fn package_resolved_with_no_files_does_not_leave_resume_url_state() {
         effect,
         CoreEffect::PersistSession(snapshot)
             if snapshot.urls.is_empty() && snapshot.packages.is_empty()
-    )));
-    assert!(effects.iter().any(|effect| matches!(
-        effect,
-        CoreEffect::PublishStatusMessage(message)
-            if message.contains("duplicate.bin")
     )));
 }
 
@@ -280,7 +267,6 @@ fn package_resolved_emits_persist_effect_by_default() {
                     path: "episode-1.mkv".to_string(),
                     size: 128,
                 }],
-                collision: None,
             },
         },
     );
@@ -310,7 +296,6 @@ fn package_resolved_can_suppress_persist_effect() {
                     path: "episode-1.mkv".to_string(),
                     size: 128,
                 }],
-                collision: None,
             },
         },
     );
@@ -341,11 +326,6 @@ fn empty_package_resolution_can_suppress_early_persist_effect() {
                 ),
                 display_name: "Failed package".to_string(),
                 files: Vec::new(),
-                collision: Some(PackageCollision {
-                    file_id: "duplicate.bin".to_string().into(),
-                    existing_package_id: package_id("existing", "https://mega.nz/folder/failed"),
-                    incoming_package_id: package_id("failed-pkg", "https://mega.nz/folder/failed"),
-                }),
             },
         },
     );
@@ -355,11 +335,6 @@ fn empty_package_resolution_can_suppress_early_persist_effect() {
             .iter()
             .all(|effect| !matches!(effect, CoreEffect::PersistSession(_)))
     );
-    assert!(effects.iter().any(|effect| matches!(
-        effect,
-        CoreEffect::PublishStatusMessage(message)
-            if message.contains("duplicate.bin")
-    )));
 }
 
 #[test]
@@ -408,7 +383,6 @@ fn package_resolved_reuses_existing_nonempty_package_for_same_source_url() {
                     path: "folder/b.bin".to_string(),
                     size: 20,
                 }],
-                collision: None,
             },
         },
     );
@@ -477,7 +451,6 @@ fn package_resolved_placeholder_refresh_does_not_clobber_resolved_display_name()
                     path: "a.bin".to_string(),
                     size: 10,
                 }],
-                collision: None,
             },
         },
     );
@@ -542,7 +515,6 @@ fn package_resolved_reassigns_existing_files_to_new_package_id_for_same_url() {
                     path: "folder/b.bin".to_string(),
                     size: 20,
                 }],
-                collision: None,
             },
         },
     );
@@ -1029,7 +1001,6 @@ fn starting_file_resets_stale_resume_reuse_progress() {
         CoreEvent::FileReuseDetected {
             file_id: "file.bin".to_string().into(),
             reused_bytes: 80,
-            reused_chunks: 2,
         },
     );
 
@@ -1064,7 +1035,6 @@ fn verification_started_resets_visible_progress_without_persisting() {
         CoreEvent::FileReuseDetected {
             file_id: "file.bin".to_string().into(),
             reused_bytes: 60,
-            reused_chunks: 1,
         },
     );
     reduce(
@@ -1086,10 +1056,7 @@ fn verification_started_resets_visible_progress_without_persisting() {
     let file = &state.files["file.bin"];
     assert_eq!(
         file.lifecycle,
-        FileLifecycle::Verifying {
-            origin_complete: false,
-            restore_downloaded_network_bytes: 0,
-        }
+        FileLifecycle::Verifying(VerifyOrigin::Partial)
     );
     assert_eq!(file.progress.visible_completed_bytes, 0);
     assert_eq!(file.progress.verified_existing_bytes, 0);
@@ -1124,10 +1091,7 @@ fn verification_progress_advances_visible_bytes_without_network_or_lifecycle_cha
     let file = &state.files["file.bin"];
     assert_eq!(
         file.lifecycle,
-        FileLifecycle::Verifying {
-            origin_complete: false,
-            restore_downloaded_network_bytes: 0,
-        }
+        FileLifecycle::Verifying(VerifyOrigin::Partial)
     );
     assert_eq!(file.progress.visible_completed_bytes, 45);
     assert_eq!(file.progress.verified_existing_bytes, 0);
@@ -1208,7 +1172,6 @@ fn reuse_then_fresh_progress_does_not_double_count_reused_bytes() {
         CoreEvent::FileReuseDetected {
             file_id: "file.bin".to_string().into(),
             reused_bytes: 40,
-            reused_chunks: 1,
         },
     );
     reduce(
@@ -1251,7 +1214,6 @@ fn fast_trusted_progress_then_reuse_does_not_double_count_completed_bytes() {
         CoreEvent::FileReuseDetected {
             file_id: "file.bin".to_string().into(),
             reused_bytes: 40,
-            reused_chunks: 1,
         },
     );
 
@@ -1319,7 +1281,6 @@ fn cancel_then_file_started_clears_stale_verified_resume_bytes() {
         CoreEvent::FileReuseDetected {
             file_id: "file.bin".to_string().into(),
             reused_bytes: 40,
-            reused_chunks: 1,
         },
     );
     reduce(
@@ -1368,7 +1329,6 @@ fn resume_reverify_clears_network_bytes_in_totals() {
         CoreEvent::FileResumeReverified {
             file_id: "file.bin".to_string().into(),
             verified_bytes: 40,
-            verified_chunks: 1,
         },
     );
 
@@ -1423,7 +1383,6 @@ fn cancel_resume_verification_restores_reused_progress() {
         CoreEvent::FileReuseDetected {
             file_id: "file.bin".to_string().into(),
             reused_bytes: 40,
-            reused_chunks: 1,
         },
     );
     reduce(
@@ -1564,6 +1523,7 @@ fn stale_download_events_cannot_demote_completed_file() {
         &mut state,
         CoreEvent::FileQueued {
             file_id: "file.bin".to_string().into(),
+            accounting: FileAccounting::CurrentRun,
         },
     );
     reduce(
@@ -1609,7 +1569,6 @@ fn package_status_derives_from_mixed_files() {
                         size: 10,
                     },
                 ],
-                collision: None,
             },
         },
     );
@@ -1623,6 +1582,7 @@ fn package_status_derives_from_mixed_files() {
         &mut state,
         CoreEvent::FileQueued {
             file_id: "todo.bin".to_string().into(),
+            accounting: FileAccounting::CurrentRun,
         },
     );
     assert_eq!(
@@ -1699,11 +1659,6 @@ fn progress_events_do_not_emit_session_persist_effect() {
             .iter()
             .any(|effect| matches!(effect, CoreEffect::PersistSession(..)))
     );
-    assert!(
-        effects
-            .iter()
-            .any(|effect| matches!(effect, CoreEffect::PublishViewSnapshot))
-    );
 }
 
 #[test]
@@ -1731,6 +1686,7 @@ fn file_queued_events_do_not_emit_session_persist_effect() {
         &mut state,
         CoreEvent::FileQueued {
             file_id: "file.bin".to_string().into(),
+            accounting: FileAccounting::CurrentRun,
         },
     );
 
@@ -1739,11 +1695,6 @@ fn file_queued_events_do_not_emit_session_persist_effect() {
         !effects
             .iter()
             .any(|effect| matches!(effect, CoreEffect::PersistSession(..)))
-    );
-    assert!(
-        effects
-            .iter()
-            .any(|effect| matches!(effect, CoreEffect::PublishViewSnapshot))
     );
 }
 
@@ -1755,7 +1706,6 @@ fn resume_reuse_events_do_not_emit_session_persist_effect() {
         CoreEvent::FileReuseDetected {
             file_id: "file.bin".to_string().into(),
             reused_bytes: 10,
-            reused_chunks: 1,
         },
     );
 
@@ -1785,6 +1735,7 @@ fn terminal_failed_file_ignores_late_queue_start_and_cancel_events() {
     for event in [
         CoreEvent::FileQueued {
             file_id: file_id.clone(),
+            accounting: FileAccounting::CurrentRun,
         },
         CoreEvent::FileStarted {
             file_id: file_id.clone(),
@@ -1807,12 +1758,11 @@ fn terminal_failed_file_ignores_late_queue_start_and_cancel_events() {
 }
 
 #[test]
-fn empty_package_resolution_removes_existing_files_totals_and_selection() {
+fn empty_package_resolution_removes_existing_files_and_totals() {
     let mut state = sample_state();
     let file_id = FileId::from("file.bin");
     let package_id = state.files[&file_id].package_id;
     let source_url = state.files[&file_id].source_url.clone();
-    state.selection = Some(file_id.clone());
 
     let _ = reduce(
         &mut state,
@@ -1823,31 +1773,13 @@ fn empty_package_resolution_removes_existing_files_totals_and_selection() {
                 key: crate::core::PackageKey::new(source_url.clone()),
                 display_name: "Empty".to_string(),
                 files: Vec::new(),
-                collision: None,
             },
         },
     );
 
     assert!(state.files.is_empty());
-    assert!(state.selection.is_none());
     assert!(!state.urls.contains_key(&source_url));
     assert_eq!(state.totals.run_total_bytes, 0);
-}
-
-#[test]
-fn delete_file_and_delete_package_clear_dangling_selection() {
-    let mut state = sample_state();
-    let file_id = FileId::from("file.bin");
-    state.selection = Some(file_id.clone());
-    let _ = reduce(&mut state, CoreEvent::FileDeleted { file_id });
-    assert!(state.selection.is_none());
-
-    let mut state = sample_state();
-    let file_id = FileId::from("file.bin");
-    let package_id = state.files[&file_id].package_id;
-    state.selection = Some(file_id);
-    let _ = reduce(&mut state, CoreEvent::PackageDeleted { package_id });
-    assert!(state.selection.is_none());
 }
 
 #[test]
@@ -1877,7 +1809,6 @@ fn verification_and_reuse_events_are_ignored_on_invalid_lifecycle_states() {
         CoreEvent::FileReuseDetected {
             file_id: file_id.clone(),
             reused_bytes: 10,
-            reused_chunks: 1,
         },
     );
     let _ = reduce(
@@ -1885,7 +1816,6 @@ fn verification_and_reuse_events_are_ignored_on_invalid_lifecycle_states() {
         CoreEvent::FileResumeReverified {
             file_id: file_id.clone(),
             verified_bytes: 10,
-            verified_chunks: 1,
         },
     );
     assert_eq!(state.files[&file_id].progress.verified_existing_bytes, 0);

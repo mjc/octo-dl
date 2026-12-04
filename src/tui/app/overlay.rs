@@ -23,7 +23,7 @@ impl App {
             let status = match &core_file.lifecycle {
                 crate::core::FileLifecycle::Planned
                 | crate::core::FileLifecycle::Queued
-                | crate::core::FileLifecycle::Verifying { .. } => FileStatus::Queued,
+                | crate::core::FileLifecycle::Verifying(_) => FileStatus::Queued,
                 crate::core::FileLifecycle::Downloading => FileStatus::Downloading,
                 crate::core::FileLifecycle::Complete => FileStatus::Complete,
                 crate::core::FileLifecycle::Failed { message } => {

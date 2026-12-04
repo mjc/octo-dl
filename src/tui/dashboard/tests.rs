@@ -192,7 +192,6 @@ fn resolve_test_package(app: &mut App, display_name: &str, files: Vec<(&str, &st
                     size,
                 })
                 .collect(),
-            collision: None,
         },
     });
 }
@@ -307,7 +306,6 @@ fn dashboard_projection_uses_core_package_totals() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileStarted {
@@ -344,7 +342,6 @@ fn dashboard_projection_allows_full_progress_before_complete_status() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.handle_download_event(crate::tui::event::DownloadEvent::FileStart {
@@ -410,7 +407,6 @@ fn dashboard_package_ignores_stale_inflight_without_target() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.set_reverify_pending(crate::core::FileId::from("file.bin"), true);

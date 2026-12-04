@@ -69,7 +69,6 @@ fn resolve_package(
                     size: *size,
                 })
                 .collect(),
-            collision: None,
         },
     });
     package_id
@@ -214,7 +213,7 @@ fn config_update_is_explicitly_next_run_and_survives_core_events() {
         "Configuration saved; applies to the next download task (current downloads unchanged)"
     );
 
-    app.apply_core_event(CoreEvent::Tick);
+    app.retry_pending_requests();
 
     assert_eq!(app.core_state.session_meta.config, expected);
     assert_eq!(
@@ -432,7 +431,15 @@ fn transfer_rate_smooths_cumulative_samples() {
 fn aggregate_rate_ignores_startup_stall_before_the_first_bytes() {
     let start = Instant::now();
     let mut app = test_app();
-    app.core_state.set_downloading_count_for_test(1);
+    resolve_package(
+        &mut app,
+        "https://mega.nz/file/stall",
+        &[("stall.bin", 2_000_000)],
+    );
+    app.apply_core_event(CoreEvent::FileStarted {
+        file_id: "stall.bin".into(),
+        size: 2_000_000,
+    });
     app.aggregate_rate.reset(0, start);
 
     app.update_speeds_at(start + Duration::from_secs(30));
@@ -468,16 +475,17 @@ fn transfer_rate_does_not_charge_a_leading_gap_when_the_first_sample_arrives_lat
 fn aggregate_rate_uses_progress_since_current_baseline() {
     let start = Instant::now();
     let mut app = test_app();
-    app.insert_test_file(FileEntry {
-        id: "file.bin".to_string().into(),
-        name: "file.bin".to_string(),
+    resolve_package(
+        &mut app,
+        "https://mega.nz/file/baseline",
+        &[("file.bin", 2_000)],
+    );
+    app.apply_core_event(CoreEvent::FileStarted {
+        file_id: "file.bin".into(),
         size: 2_000,
-        downloaded: 1_000,
-        status: FileStatus::Downloading,
     });
     app.total_downloaded = 1_000;
     app.total_network_downloaded = 1_000;
-    app.core_state.set_downloading_count_for_test(1);
     app.aggregate_rate.reset(1_000, start);
 
     app.total_downloaded = app.total_downloaded.saturating_add(100);
@@ -491,15 +499,16 @@ fn aggregate_rate_uses_progress_since_current_baseline() {
 fn aggregate_rate_ignores_reused_bytes() {
     let start = Instant::now();
     let mut app = test_app();
-    app.insert_test_file(FileEntry {
-        id: "file.bin".to_string().into(),
-        name: "file.bin".to_string(),
+    resolve_package(
+        &mut app,
+        "https://mega.nz/file/reused",
+        &[("file.bin", 2_000)],
+    );
+    app.apply_core_event(CoreEvent::FileStarted {
+        file_id: "file.bin".into(),
         size: 2_000,
-        downloaded: 1_000,
-        status: FileStatus::Downloading,
     });
     app.total_downloaded = 1_000;
-    app.core_state.set_downloading_count_for_test(1);
     app.aggregate_rate.reset(0, start);
 
     app.total_downloaded = app.total_downloaded.saturating_add(1_000);
@@ -513,28 +522,23 @@ fn aggregate_rate_ignores_reused_bytes() {
 fn update_speeds_only_initializes_downloading_file_ui() {
     let start = Instant::now();
     let mut app = test_app();
-    app.insert_test_file(FileEntry {
-        id: "downloading.bin".to_string().into(),
-        name: "downloading.bin".to_string(),
+    resolve_package(
+        &mut app,
+        "https://mega.nz/folder/ui-init",
+        &[
+            ("downloading.bin", 2_000),
+            ("queued.bin", 2_000),
+            ("done.bin", 2_000),
+        ],
+    );
+    app.apply_core_event(CoreEvent::FileStarted {
+        file_id: "downloading.bin".into(),
         size: 2_000,
-        downloaded: 1_000,
-        status: FileStatus::Downloading,
     });
-    app.insert_test_file(FileEntry {
-        id: "queued.bin".to_string().into(),
-        name: "queued.bin".to_string(),
-        size: 2_000,
-        downloaded: 0,
-        status: FileStatus::Queued,
+    app.apply_core_event(CoreEvent::FileCompleted {
+        file_id: "done.bin".into(),
     });
-    app.insert_test_file(FileEntry {
-        id: "done.bin".to_string().into(),
-        name: "done.bin".to_string(),
-        size: 2_000,
-        downloaded: 2_000,
-        status: FileStatus::Complete,
-    });
-    app.core_state.set_downloading_count_for_test(1);
+    app.file_ui.clear();
     app.aggregate_rate.reset(1_000, start);
 
     app.update_speeds_at(start + Duration::from_secs(1));
@@ -585,7 +589,6 @@ fn progress_event_updates_visible_file_without_full_visible_sync() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileStarted {
@@ -663,7 +666,6 @@ fn verification_progress_updates_visible_file_without_network_rate() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileCompleted {
@@ -712,7 +714,6 @@ fn completed_file_sync_clears_stale_file_speed() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileStarted {
@@ -751,7 +752,6 @@ fn completed_file_verified_preserves_existing_complete_lifecycle() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileCompleted {
@@ -770,10 +770,9 @@ fn completed_file_verified_preserves_existing_complete_lifecycle() {
     app.refresh_visible_core_file(&file_id);
     assert_eq!(
         app.core_state.files().get(&file_id).unwrap().lifecycle,
-        FileLifecycle::Verifying {
-            origin_complete: true,
-            restore_downloaded_network_bytes: 0,
-        }
+        FileLifecycle::Verifying(crate::core::VerifyOrigin::Complete {
+            downloaded_network_bytes: 0,
+        })
     );
 
     app.handle_completed_file_verified_event(file_id.clone(), 100);
@@ -805,7 +804,6 @@ fn verification_progress_is_ignored_for_skipped_file() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.set_reverify_pending(file_id.clone(), true);
@@ -839,7 +837,6 @@ fn verification_skipped_clears_resume_verification_state() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.mark_verification_inflight(
@@ -881,7 +878,6 @@ fn verification_skipped_restores_completed_file_lifecycle() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileCompleted {
@@ -1414,7 +1410,7 @@ fn full_request_queue_keeps_file_download_ids_pending_until_admitted() {
     assert!(app.status().contains("request queue is full"));
 
     let _ = url_rx.try_recv().expect("queue filler should be removable");
-    app.apply_core_event(CoreEvent::Tick);
+    app.retry_pending_requests();
 
     assert!(!app.queued_file_effects.contains_key(source_url));
     assert!(matches!(
@@ -1451,7 +1447,7 @@ fn full_request_queue_surfaces_url_backpressure_without_losing_tracked_url() {
     assert!(app.pending_url_submissions.contains(&url));
 
     let _ = url_rx.try_recv().expect("queue filler should be removable");
-    app.apply_core_event(CoreEvent::Tick);
+    app.retry_pending_requests();
     assert!(!app.queued_file_effects.contains_key(url.as_str()));
     assert!(!app.pending_url_submissions.contains(&url));
     assert!(matches!(
@@ -1605,7 +1601,7 @@ fn full_request_queue_retries_pending_order_sync_on_the_next_core_tick() {
     assert!(app.status().contains("request queue is full"));
 
     let _ = url_rx.try_recv().expect("queue filler should be removable");
-    app.apply_core_event(CoreEvent::Tick);
+    app.retry_pending_requests();
 
     assert!(matches!(
         url_rx.try_recv().expect("pending order should be retried"),
@@ -1716,7 +1712,6 @@ fn verification_progress_is_ignored_after_verification_finishes() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.sync_visible_files();
@@ -1749,7 +1744,6 @@ fn visible_file_lookup_reads_core_progress_for_core_rows() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileStarted {
@@ -1801,7 +1795,6 @@ fn visible_file_context_prefers_core_state_over_overlay_row() {
                 path: "fresh.bin".to_string(),
                 size: 321,
             }],
-            collision: None,
         },
     });
 
@@ -1879,7 +1872,6 @@ fn file_queued_without_explicit_package_id_reuses_existing_package_for_url() {
                 path: "episode-1.mkv".to_string(),
                 size: 128,
             }],
-            collision: None,
         },
     });
 
@@ -2205,7 +2197,6 @@ fn empty_package_resolution_stays_gone_after_shutdown_restart() {
             key: crate::core::PackageKey::new(url.clone()),
             display_name: "Empty package".to_string(),
             files: Vec::new(),
-            collision: None,
         },
     });
     app.handle_download_event(DownloadEvent::UrlResolved { url });
@@ -2357,7 +2348,6 @@ fn deferred_batch_persistence_waits_for_poll_before_writing_snapshot() {
                     path: "episode-1.mkv".to_string(),
                     size: 128,
                 }],
-                collision: None,
             },
         });
     });
@@ -2406,7 +2396,6 @@ fn bookmarklet_added_url_placeholder_is_visible_with_existing_packages() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
 
@@ -2442,7 +2431,6 @@ fn core_persisted_session_snapshot_is_saved_to_disk() {
                 path: "episode-1.mkv".to_string(),
                 size: 128,
             }],
-            collision: None,
         },
     });
     app.flush_session_persistence();
@@ -2525,7 +2513,6 @@ fn deferred_core_persistence_materializes_before_session_mutation() {
                     path: "episode-1.mkv".to_string(),
                     size: 128,
                 }],
-                collision: None,
             },
         });
         let _ = app.mutate_session_and_save(|session| {
@@ -2603,7 +2590,6 @@ fn deferred_core_persistence_materializes_once_for_nested_batches() {
                         path: "episode-a.mkv".to_string(),
                         size: 128,
                     }],
-                    collision: None,
                 },
             });
             app.apply_core_event(CoreEvent::PackageResolved {
@@ -2617,7 +2603,6 @@ fn deferred_core_persistence_materializes_once_for_nested_batches() {
                         path: "episode-b.mkv".to_string(),
                         size: 256,
                     }],
-                    collision: None,
                 },
             });
         });
@@ -2654,7 +2639,6 @@ fn deferred_visible_sync_does_not_rebuild_visible_rows_during_batch_selection_ca
                     path: "episode-a.mkv".to_string(),
                     size: 128,
                 }],
-                collision: None,
             },
         });
         app.apply_core_event(CoreEvent::PackageResolved {
@@ -2668,7 +2652,6 @@ fn deferred_visible_sync_does_not_rebuild_visible_rows_during_batch_selection_ca
                     path: "episode-b.mkv".to_string(),
                     size: 256,
                 }],
-                collision: None,
             },
         });
     });
@@ -2728,6 +2711,7 @@ fn deferred_core_persistence_skips_snapshot_for_non_persist_events() {
     app.with_deferred_batch_updates(|app| {
         app.apply_core_event(CoreEvent::FileQueued {
             file_id: "episode-1.mkv".to_string().into(),
+            accounting: crate::core::FileAccounting::CurrentRun,
         });
         app.apply_core_event(CoreEvent::FileStarted {
             file_id: "episode-1.mkv".to_string().into(),
@@ -2760,7 +2744,6 @@ fn deferred_core_persistence_materializes_once_for_multiple_session_mutations() 
                     path: "episode-1.mkv".to_string(),
                     size: 128,
                 }],
-                collision: None,
             },
         });
         let _ = app.mutate_session_and_save(|session| {
@@ -2797,7 +2780,6 @@ fn deferred_core_persistence_allows_session_remove_to_override_batch_snapshot() 
                     path: "episode-1.mkv".to_string(),
                     size: 128,
                 }],
-                collision: None,
             },
         });
         let _ = app.mutate_session_and_save(|session| {
@@ -2860,7 +2842,6 @@ fn pending_order_sync_collapses_for_nested_batches() {
                         path: "episode-a.mkv".to_string(),
                         size: 128,
                     }],
-                    collision: None,
                 },
             });
             app.apply_core_event(CoreEvent::PackageResolved {
@@ -2874,7 +2855,6 @@ fn pending_order_sync_collapses_for_nested_batches() {
                         path: "episode-b.mkv".to_string(),
                         size: 256,
                     }],
-                    collision: None,
                 },
             });
         });
@@ -3312,7 +3292,6 @@ fn deleted_package_with_no_remaining_visible_files_is_hidden() {
                 path: "ghost.bin".to_string(),
                 size: 1,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileDeleted {
@@ -3337,7 +3316,6 @@ fn overlay_error_remains_visible_alongside_core_package_rows() {
                 path: "good.bin".to_string(),
                 size: 1,
             }],
-            collision: None,
         },
     });
     app.submit_url("https://mega.nz/folder/bad".to_string());
@@ -4145,7 +4123,6 @@ fn sorted_file_indices_group_by_package_before_status() {
                     size: 10,
                 },
             ],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::PackageResolved {
@@ -4159,11 +4136,11 @@ fn sorted_file_indices_group_by_package_before_status() {
                 path: "b-downloading.bin".to_string(),
                 size: 10,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileQueued {
         file_id: "a-queued.bin".to_string().into(),
+        accounting: crate::core::FileAccounting::CurrentRun,
     });
     app.apply_core_event(CoreEvent::FileCompleted {
         file_id: "a-complete.bin".to_string().into(),
@@ -4228,12 +4205,12 @@ fn expanded_package_orders_files_failed_downloading_queued_complete() {
                     size: 10,
                 },
             ],
-            collision: None,
         },
     });
     app.expand_package(package_id);
     app.apply_core_event(CoreEvent::FileQueued {
         file_id: "queued.bin".to_string().into(),
+        accounting: crate::core::FileAccounting::CurrentRun,
     });
     app.apply_core_event(CoreEvent::FileCompleted {
         file_id: "complete.bin".to_string().into(),
@@ -4286,7 +4263,6 @@ fn pause_downloads_queues_core_backed_active_files() {
                 path: "episode.bin".to_string(),
                 size: 128,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileStarted {
@@ -4327,7 +4303,6 @@ fn sync_visible_files_prunes_stale_file_ui_state() {
                 path: "kept.bin".to_string(),
                 size: 128,
             }],
-            collision: None,
         },
     });
     app.file_ui.insert(
@@ -4376,7 +4351,6 @@ fn sync_visible_files_keeps_package_row_selected_when_failed_package_auto_expand
                     size: 256,
                 },
             ],
-            collision: None,
         },
     });
     app.file_list_state.select(Some(0));
@@ -4497,7 +4471,6 @@ fn perform_reverify_package_action_leaves_zero_verifying_when_queue_blocks() {
                     path: name.to_string(),
                     size: 128,
                 }],
-                collision: None,
             },
         });
         app.apply_core_event(CoreEvent::FileCompleted {

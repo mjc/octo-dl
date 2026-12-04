@@ -1,20 +1,18 @@
-pub mod commands;
 pub mod model;
 pub mod progress;
 pub mod reducer;
 pub mod restart;
 pub mod session;
 
-pub use commands::CoreCommand;
 pub use model::{
     DownloadState, FileAccounting, FileId, FileLifecycle, FileProgressState, FileState, PackageId,
     PackageKey, PackageProgressState, PackageState, PackageStatus, SessionMeta, SessionRunStatus,
-    TotalsState, UrlId, visible_completed_bytes_for_display,
+    TotalsState, UrlId, VerifyOrigin, visible_completed_bytes_for_display,
 };
 pub use progress::{ProgressDelta, RateEstimator};
 pub use reducer::{
-    CoreEffect, CoreEffects, CoreEvent, PackageCollision, ResolvedFile, ResolvedPackage, reduce,
-    snapshot_from_state, state_from_snapshot,
+    CoreEffect, CoreEffects, CoreEvent, ResolvedFile, ResolvedPackage, reduce, snapshot_from_state,
+    state_from_snapshot,
 };
 pub use restart::{
     FilesystemFile, FilesystemSnapshot, PartialFileSnapshot, RestartSnapshot,
@@ -23,7 +21,7 @@ pub use restart::{
 #[cfg(feature = "tui")]
 pub(crate) use session::SessionCompletionFacts;
 pub use session::{
-    FileSnapshot, PackageSnapshot, SavedCredentials, SavedMegaSession, SessionId, SessionSnapshot,
+    PackageSnapshot, SavedCredentials, SavedMegaSession, SessionId, SessionSnapshot,
     SessionUrlSnapshot, SnapshotValidationError, decode_credential_key,
     decrypt_credential_with_key, encrypt_credential_with_key, queued_file_snapshot,
     validate_snapshot,

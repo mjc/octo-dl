@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use crate::core::{
-    FileSnapshot, SessionCompletionFacts, SessionMeta, SessionRunStatus, SessionSnapshot,
-    SessionUrlSnapshot, validate_snapshot,
+    SessionCompletionFacts, SessionRunStatus, SessionSnapshot, SessionUrlSnapshot,
+    validate_snapshot,
 };
 
 #[cfg(test)]
@@ -41,16 +41,6 @@ impl SessionAdapter {
         rebuild_packages(session)
     }
 
-    pub(super) fn meta(session: &SessionSnapshot) -> SessionMeta {
-        SessionMeta {
-            session_id: session.id.clone(),
-            created: session.created,
-            status: session.status,
-            config: session.config.clone(),
-            credentials: session.credentials.clone(),
-        }
-    }
-
     pub(super) fn apply_restart(
         session: &mut SessionSnapshot,
         restart: &crate::core::RestartSnapshot,
@@ -80,10 +70,7 @@ impl SessionAdapter {
                 id: package.id,
                 key: package.key.clone(),
                 display_name: package.display_name.clone(),
-                files: files
-                    .into_iter()
-                    .map(Self::snapshot_file_from_state)
-                    .collect(),
+                files: files.into_iter().cloned().collect(),
                 error: package.error.clone(),
             })
             .collect();
@@ -216,19 +203,6 @@ impl SessionAdapter {
         });
         session.urls.last_mut().expect("url was just pushed")
     }
-
-    fn snapshot_file_from_state(file: &crate::core::FileState) -> FileSnapshot {
-        FileSnapshot {
-            id: file.id.clone(),
-            package_id: file.package_id,
-            source_url: file.source_url.clone(),
-            path: file.path.clone(),
-            size: file.size,
-            lifecycle: file.lifecycle.clone(),
-            progress: file.progress,
-            accounting: file.accounting,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -351,7 +325,7 @@ mod tests {
     #[test]
     fn shutdown_keeps_retained_completed_files_completed() {
         use crate::core::{
-            FileAccounting, FileLifecycle, FileProgressState, FileSnapshot, PackageId, PackageKey,
+            FileAccounting, FileLifecycle, FileProgressState, FileState, PackageId, PackageKey,
             PackageSnapshot,
         };
 
@@ -372,7 +346,7 @@ mod tests {
                 id: package_id,
                 key: package_key,
                 display_name: "pkg".to_string(),
-                files: vec![FileSnapshot {
+                files: vec![FileState {
                     id: "file.bin".into(),
                     package_id,
                     source_url: "https://example.test/done".to_string(),

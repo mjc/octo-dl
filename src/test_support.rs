@@ -3,7 +3,7 @@ use crate::config::DownloadConfig;
 use crate::core::SavedCredentials;
 #[cfg(any(feature = "cli", feature = "tui"))]
 use crate::core::{
-    FileAccounting, FileLifecycle, FileProgressState, FileSnapshot, PackageId, PackageKey,
+    FileAccounting, FileLifecycle, FileProgressState, FileState, PackageId, PackageKey,
     PackageSnapshot, SessionSnapshot, SessionUrlSnapshot,
 };
 use std::path::{Path, PathBuf};
@@ -160,7 +160,7 @@ pub fn push_file(
         ),
     };
 
-    let file = FileSnapshot {
+    let file = FileState {
         id: path.to_string().into(),
         package_id,
         source_url,

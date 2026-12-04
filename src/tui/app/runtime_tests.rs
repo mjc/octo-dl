@@ -27,7 +27,6 @@ async fn reset_attempt_token_is_accepted_before_file_start() {
                 path: file_id.to_string(),
                 size: 128,
             }],
-            collision: None,
         },
     });
     let attempt_id = crate::tui::event::DownloadAttemptId::new(1);
@@ -64,7 +63,6 @@ async fn initial_attempt_token_is_accepted_without_explicit_attempt_id() {
                 path: file_id.to_string(),
                 size: 128,
             }],
-            collision: None,
         },
     });
     assert!(!app.file_runtime.contains_key(&file_id));
@@ -275,7 +273,6 @@ async fn headless_shutdown_waits_for_file_cancellation_events() {
                 path: "episode.bin".to_string(),
                 size: 128,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileStarted {
@@ -408,7 +405,6 @@ async fn headless_shutdown_waits_for_late_download_token_registration() {
                 path: "episode.bin".to_string(),
                 size: 128,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(CoreEvent::FileStarted {
@@ -489,7 +485,6 @@ async fn delayed_token_and_result_from_deleted_attempt_cannot_affect_readded_fil
                 path: file_id.to_string(),
                 size: 128,
             }],
-            collision: None,
         },
     });
     app.handle_file_start_event(
@@ -562,7 +557,6 @@ async fn headless_shutdown_waits_for_late_resume_validation_token_registration()
                 path: "episode.bin".to_string(),
                 size: 128,
             }],
-            collision: None,
         },
     });
     app.handle_resume_validation_started_event(
@@ -922,7 +916,6 @@ fn drain_download_events_coalesces_progress_for_same_file_within_tick() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.apply_core_event(crate::core::CoreEvent::FileStarted {
@@ -968,7 +961,6 @@ fn drain_download_events_applies_verification_progress_without_attempt_id() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.mark_verification_inflight(
@@ -1018,7 +1010,6 @@ fn drain_download_events_starts_resume_validation_from_download_event() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
 
@@ -1063,7 +1054,6 @@ fn drain_download_events_applies_verification_skip() {
                 path: "file.bin".to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.mark_verification_inflight(
@@ -1106,7 +1096,6 @@ fn progress_wakeup_does_not_move_later_progress_before_file_start() {
                     path: file_id.to_string(),
                     size: 100,
                 }],
-                collision: None,
             },
         });
         let attempt_id = crate::tui::event::DownloadAttemptId::new(0);
@@ -1165,7 +1154,6 @@ fn token_for_completed_file_does_not_create_shutdown_work() {
                 path: file_id.to_string(),
                 size: 100,
             }],
-            collision: None,
         },
     });
     app.handle_file_start_event(
@@ -1204,7 +1192,6 @@ fn check_sender_progress_before_terminal(terminal: &str) {
                     path: file_id.to_string(),
                     size: 100,
                 }],
-                collision: None,
             },
         });
         let attempt_id = crate::tui::event::DownloadAttemptId::new(0);
@@ -1312,7 +1299,6 @@ async fn headless_250ms_tick_updates_speeds_and_publishes_live_snapshot() {
                 path: file_id.to_string(),
                 size: 10_000_000,
             }],
-            collision: None,
         },
     });
     app.handle_file_start_event(
@@ -1414,7 +1400,6 @@ async fn headless_250ms_tick_updates_speeds_without_state_tx() {
                 path: file_id.to_string(),
                 size: 10_000_000,
             }],
-            collision: None,
         },
     });
     app.handle_file_start_event(

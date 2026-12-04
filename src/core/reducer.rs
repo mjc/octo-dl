@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use crate::core::model::{
     DownloadState, FileAccounting, FileId, FileLifecycle, FileProgressState, FileState,
     FileStateIndex, PackageId, PackageKey, PackageProgressState, PackageState, PackageStatus,
-    SessionRunStatus, UrlId,
+    SessionRunStatus, UrlId, VerifyOrigin,
 };
 use crate::core::restart::RestartSnapshot;
 use crate::core::session::{SessionCompletionFacts, SessionSnapshot};
@@ -33,20 +33,12 @@ pub struct ResolvedFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PackageCollision {
-    pub file_id: FileId,
-    pub existing_package_id: PackageId,
-    pub incoming_package_id: PackageId,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedPackage {
     pub id: PackageId,
     pub key: PackageKey,
     pub source_url: UrlId,
     pub display_name: String,
     pub files: Vec<ResolvedFile>,
-    pub collision: Option<PackageCollision>,
 }
 
 #[expect(
@@ -70,6 +62,7 @@ pub enum CoreEvent {
     },
     FileQueued {
         file_id: FileId,
+        accounting: FileAccounting,
     },
     FileStarted {
         file_id: FileId,
@@ -97,12 +90,10 @@ pub enum CoreEvent {
     FileReuseDetected {
         file_id: FileId,
         reused_bytes: u64,
-        reused_chunks: usize,
     },
     FileResumeReverified {
         file_id: FileId,
         verified_bytes: u64,
-        verified_chunks: usize,
     },
     FileCompleted {
         file_id: FileId,
@@ -137,7 +128,6 @@ pub enum CoreEvent {
     RestartReconciled {
         snapshot: RestartSnapshot,
     },
-    Tick,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,8 +137,6 @@ pub enum CoreEffect {
     EnqueueFileDownload { file_id: FileId },
     DeleteOutputArtifacts { path: String },
     DeleteResumeArtifacts { path: String },
-    PublishStatusMessage(String),
-    PublishViewSnapshot,
 }
 
 pub type CoreEffects = SmallVec<[CoreEffect; 2]>;
@@ -161,13 +149,6 @@ fn remove_unreferenced_source_url(state: &mut DownloadState, source_url: &str) {
     {
         state.remove_url(source_url);
     }
-}
-
-fn collision_status_effect(collision: &PackageCollision) -> CoreEffect {
-    CoreEffect::PublishStatusMessage(format!(
-        "Package {} rejected file {} because it collides with {}",
-        collision.incoming_package_id, collision.file_id, collision.existing_package_id
-    ))
 }
 
 #[cfg(any(test, debug_assertions))]
@@ -238,10 +219,9 @@ fn complete_file(state: &mut DownloadState, file_id: &FileId) {
             return false;
         }
         let restore_network_bytes = match file.lifecycle {
-            FileLifecycle::Verifying {
-                origin_complete: true,
-                restore_downloaded_network_bytes,
-            } => Some(restore_downloaded_network_bytes),
+            FileLifecycle::Verifying(VerifyOrigin::Complete {
+                downloaded_network_bytes,
+            }) => Some(downloaded_network_bytes),
             _ => None,
         };
         file.lifecycle = FileLifecycle::Complete;
@@ -313,7 +293,7 @@ fn reduce_impl(
                 state.track_url(package.source_url.clone());
             }
             if package.files.is_empty() {
-                handle_empty_package_resolution(state, &package, &mut effects);
+                handle_empty_package_resolution(state, &package);
             } else {
                 let incoming_package_id = package.id;
                 let mut reassigned_progress = PackageProgressState::default();
@@ -349,10 +329,7 @@ fn reduce_impl(
                 let keep_existing_name = previous_package.is_some_and(|(_, preserve)| preserve);
                 let package_display_name = preserved_display_name.unwrap_or(package.display_name);
 
-                let mut package_error = package
-                    .collision
-                    .as_ref()
-                    .map(|collision| format!("path collision on {}", collision.file_id));
+                let mut package_error = None;
                 match state.packages.entry(incoming_package_id) {
                     indexmap::map::Entry::Occupied(mut entry) => {
                         let package_entry = entry.get_mut();
@@ -371,10 +348,6 @@ fn reduce_impl(
                             error: None,
                         });
                     }
-                }
-
-                if let Some(collision) = package.collision.as_ref() {
-                    effects.push(collision_status_effect(collision));
                 }
 
                 for resolved in package.files {
@@ -422,12 +395,16 @@ fn reduce_impl(
                 recompute_session_status(state);
             }
         }
-        CoreEvent::FileQueued { file_id } => {
+        CoreEvent::FileQueued {
+            file_id,
+            accounting,
+        } => {
             mutate_file(state, &file_id, |file| {
                 if file.lifecycle.is_terminal() {
                     return false;
                 }
                 file.lifecycle = FileLifecycle::Queued;
+                file.accounting = accounting;
                 true
             });
         }
@@ -486,24 +463,23 @@ fn reduce_impl(
         }
         CoreEvent::FileVerificationStarted { file_id } => {
             mutate_file(state, &file_id, |file| {
-                let (verified_existing_bytes, origin_complete, restore_network_bytes) =
-                    match file.lifecycle {
-                        FileLifecycle::Complete => (
-                            file.size,
-                            true,
-                            file.progress.downloaded_network_bytes.min(file.size),
-                        ),
-                        FileLifecycle::Queued => (
-                            file.progress.verified_existing_bytes.min(file.size),
-                            false,
-                            0,
-                        ),
-                        _ => (0, false, 0),
-                    };
-                file.lifecycle = FileLifecycle::Verifying {
-                    origin_complete,
-                    restore_downloaded_network_bytes: restore_network_bytes,
+                let (verified_existing_bytes, origin) = match file.lifecycle {
+                    FileLifecycle::Complete => (
+                        file.size,
+                        VerifyOrigin::Complete {
+                            downloaded_network_bytes: file
+                                .progress
+                                .downloaded_network_bytes
+                                .min(file.size),
+                        },
+                    ),
+                    FileLifecycle::Queued => (
+                        file.progress.verified_existing_bytes.min(file.size),
+                        VerifyOrigin::Partial,
+                    ),
+                    _ => (0, VerifyOrigin::Partial),
                 };
+                file.lifecycle = FileLifecycle::Verifying(origin);
                 file.progress = FileProgressState {
                     verified_existing_bytes,
                     downloaded_network_bytes: 0,
@@ -531,7 +507,6 @@ fn reduce_impl(
         CoreEvent::FileReuseDetected {
             file_id,
             reused_bytes,
-            reused_chunks: _,
         } => {
             mutate_file(state, &file_id, |file| {
                 if file.lifecycle.is_terminal() {
@@ -554,7 +529,6 @@ fn reduce_impl(
         CoreEvent::FileResumeReverified {
             file_id,
             verified_bytes,
-            verified_chunks: _,
         } => {
             mutate_file(state, &file_id, |file| {
                 if file.lifecycle.is_terminal() {
@@ -582,22 +556,18 @@ fn reduce_impl(
         CoreEvent::FileCancelled { file_id } => {
             mutate_file(state, &file_id, |file| match file.lifecycle {
                 FileLifecycle::Complete | FileLifecycle::Failed { .. } => false,
-                FileLifecycle::Verifying {
-                    origin_complete: true,
-                    restore_downloaded_network_bytes,
-                } => {
+                FileLifecycle::Verifying(VerifyOrigin::Complete {
+                    downloaded_network_bytes,
+                }) => {
                     file.lifecycle = FileLifecycle::Complete;
                     normalize_completed_file_progress(
                         &mut file.progress,
-                        Some(restore_downloaded_network_bytes),
+                        Some(downloaded_network_bytes),
                         file.size,
                     );
                     true
                 }
-                FileLifecycle::Verifying {
-                    origin_complete: false,
-                    ..
-                }
+                FileLifecycle::Verifying(VerifyOrigin::Partial)
                 | FileLifecycle::Planned
                 | FileLifecycle::Queued
                 | FileLifecycle::Downloading => {
@@ -614,9 +584,6 @@ fn reduce_impl(
         }
         CoreEvent::FileDeleted { file_id } => {
             if let Some(file) = state.files.shift_remove(&file_id) {
-                if state.selection.as_ref() == Some(&file_id) {
-                    state.selection = None;
-                }
                 let before = FileDerivedState::from(&file);
                 let resume_path = (!file.lifecycle.is_complete()).then_some(file.path);
                 remove_totals_contribution(&mut state.totals, before);
@@ -638,9 +605,6 @@ fn reduce_impl(
                 let mut remaining_files = FileStateIndex::default();
                 for (file_id, file) in std::mem::take(&mut state.files) {
                     if file.package_id == package_id {
-                        if state.selection.as_ref() == Some(&file_id) {
-                            state.selection = None;
-                        }
                         let before = FileDerivedState::from(&file);
                         let is_complete = file.lifecycle.is_complete();
                         removed_source_urls.insert(file.source_url);
@@ -711,7 +675,6 @@ fn reduce_impl(
                 effects.push(CoreEffect::EnqueueFileDownload { file_id });
             }
         }
-        CoreEvent::Tick => {}
     }
 
     if full_refresh {
@@ -720,19 +683,11 @@ fn reduce_impl(
     if persist_session {
         effects.push(CoreEffect::PersistSession(snapshot_from_state(state)));
     }
-    effects.push(CoreEffect::PublishViewSnapshot);
     maybe_debug_assert_invariants(state);
     effects
 }
 
-fn handle_empty_package_resolution(
-    state: &mut DownloadState,
-    package: &ResolvedPackage,
-    effects: &mut CoreEffects,
-) {
-    if let Some(collision) = package.collision.as_ref() {
-        effects.push(collision_status_effect(collision));
-    }
+fn handle_empty_package_resolution(state: &mut DownloadState, package: &ResolvedPackage) {
     let removed_package_ids: Vec<_> = state
         .packages
         .iter()
@@ -749,9 +704,6 @@ fn handle_empty_package_resolution(
         let mut remaining_files = FileStateIndex::default();
         for (file_id, file) in std::mem::take(&mut state.files) {
             if removed_package_ids.contains(&file.package_id) {
-                if state.selection.as_ref() == Some(&file_id) {
-                    state.selection = None;
-                }
                 removed_source_urls.insert(file.source_url);
             } else {
                 remaining_files.insert(file_id, file);

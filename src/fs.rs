@@ -5,6 +5,55 @@ use std::borrow::Cow;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn unique_sibling_temp_path(path: &Path, tag: &str) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("tmp");
+    let sequence = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!(
+        ".{file_name}.{tag}.{}.{sequence}",
+        std::process::id()
+    ))
+}
+
+pub(crate) fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
+    let missing = path
+        .ancestors()
+        .take_while(|ancestor| !ancestor.as_os_str().is_empty() && !ancestor.exists())
+        .collect::<Vec<_>>();
+    std::fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    if !path.as_os_str().is_empty() && path != Path::new(".") {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    for created in missing.into_iter().rev() {
+        let parent = parent_or_current_dir(created);
+        if parent != created {
+            sync_directory(parent)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn write_file_atomic(
+    target: &Path,
+    temp_path: &Path,
+    contents: &[u8],
+    description: &str,
+    mode: DurableTempFileMode,
+) -> std::io::Result<()> {
+    let mut guard = TempFileGuard::new(temp_path);
+    write_durable_temp_file(temp_path, contents, description, mode)?;
+    std::fs::rename(temp_path, target)?;
+    guard.disarm();
+    sync_directory(parent_or_current_dir(target))
+}
 use std::time::UNIX_EPOCH;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 

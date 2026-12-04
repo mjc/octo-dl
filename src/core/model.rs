@@ -80,6 +80,7 @@ impl PackageId {
         ))
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn parse_or_key(raw: &str, package_key: &PackageKey) -> Self {
         raw.parse().unwrap_or_else(|_| {
@@ -92,11 +93,6 @@ impl PackageId {
                 scope.as_bytes(),
             ))
         })
-    }
-
-    #[must_use]
-    pub const fn as_uuid(self) -> uuid::Uuid {
-        self.0
     }
 }
 
@@ -493,7 +489,7 @@ pub enum SessionRunStatus {
     Paused,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionMeta {
     pub session_id: super::session::SessionId,
     pub created: DateTime<Utc>,
@@ -510,12 +506,7 @@ impl SessionMeta {
             created: Utc::now(),
             status: SessionRunStatus::InProgress,
             config: DownloadConfig::default(),
-            credentials: SavedCredentials::encrypt_with_key(
-                "",
-                "",
-                None,
-                &crate::config::CredentialKey::generate(),
-            ),
+            credentials: SavedCredentials::default(),
         }
     }
 }
@@ -527,11 +518,7 @@ impl Default for SessionMeta {
             created: DateTime::UNIX_EPOCH,
             status: SessionRunStatus::InProgress,
             config: DownloadConfig::default(),
-            credentials: SavedCredentials {
-                email: String::new(),
-                password: String::new(),
-                mfa: None,
-            },
+            credentials: SavedCredentials::default(),
         }
     }
 }
@@ -568,7 +555,7 @@ impl PackageStatus {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PackageProgressState {
     pub queued: usize,
     pub downloading: usize,
@@ -615,6 +602,13 @@ pub enum FileAccounting {
     Preexisting,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyOrigin {
+    Partial,
+    Complete { downloaded_network_bytes: u64 },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum FileLifecycle {
@@ -622,12 +616,7 @@ pub enum FileLifecycle {
     Planned,
     Queued,
     Downloading,
-    Verifying {
-        #[serde(default)]
-        origin_complete: bool,
-        #[serde(default)]
-        restore_downloaded_network_bytes: u64,
-    },
+    Verifying(VerifyOrigin),
     Complete,
     Failed {
         message: String,
@@ -645,19 +634,11 @@ impl FileLifecycle {
     #[must_use]
     pub const fn accepts_progress_update(&self) -> bool {
         match self {
-            Self::Downloading
-            | Self::Queued
-            | Self::Verifying {
-                origin_complete: false,
-                ..
-            } => true,
+            Self::Downloading | Self::Queued | Self::Verifying(VerifyOrigin::Partial) => true,
             Self::Planned
             | Self::Complete
             | Self::Failed { .. }
-            | Self::Verifying {
-                origin_complete: true,
-                ..
-            } => false,
+            | Self::Verifying(VerifyOrigin::Complete { .. }) => false,
         }
     }
 
@@ -665,7 +646,7 @@ impl FileLifecycle {
     pub const fn is_terminal(&self) -> bool {
         match self {
             Self::Complete | Self::Failed { .. } => true,
-            Self::Planned | Self::Queued | Self::Downloading | Self::Verifying { .. } => false,
+            Self::Planned | Self::Queued | Self::Downloading | Self::Verifying(_) => false,
         }
     }
 
@@ -676,7 +657,7 @@ impl FileLifecycle {
             Self::Planned
             | Self::Queued
             | Self::Downloading
-            | Self::Verifying { .. }
+            | Self::Verifying(_)
             | Self::Failed { .. } => false,
         }
     }
@@ -684,7 +665,7 @@ impl FileLifecycle {
     #[must_use]
     pub const fn is_pending(&self) -> bool {
         match self {
-            Self::Planned | Self::Queued | Self::Verifying { .. } => true,
+            Self::Planned | Self::Queued | Self::Verifying(_) => true,
             Self::Downloading | Self::Complete | Self::Failed { .. } => false,
         }
     }
@@ -695,7 +676,7 @@ impl FileLifecycle {
             Self::Downloading => true,
             Self::Planned
             | Self::Queued
-            | Self::Verifying { .. }
+            | Self::Verifying(_)
             | Self::Complete
             | Self::Failed { .. } => false,
         }
@@ -704,7 +685,7 @@ impl FileLifecycle {
     #[must_use]
     pub const fn is_verifying(&self) -> bool {
         match self {
-            Self::Verifying { .. } => true,
+            Self::Verifying(_) => true,
             Self::Planned
             | Self::Queued
             | Self::Downloading
@@ -720,7 +701,7 @@ impl FileLifecycle {
             Self::Planned
             | Self::Queued
             | Self::Downloading
-            | Self::Verifying { .. }
+            | Self::Verifying(_)
             | Self::Complete => false,
         }
     }
@@ -746,14 +727,12 @@ pub fn visible_completed_bytes_for_display(file: &FileState) -> u64 {
     file.progress.visible_completed_bytes.min(file.size)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageState {
     pub id: PackageId,
     pub key: PackageKey,
     pub display_name: String,
-    #[serde(skip, default)]
     pub progress: PackageProgressState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
@@ -780,31 +759,29 @@ pub type PackageStateIndex = IndexMap<PackageId, PackageState, FxBuildHasher>;
 pub type FileStateIndex = IndexMap<FileId, FileState, FxBuildHasher>;
 pub type UrlStateIndex = IndexMap<UrlId, TrackedUrlState, FxBuildHasher>;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TrackedUrlState {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TotalsState {
     pub run_total_bytes: u64,
     pub run_completed_bytes: u64,
     pub run_file_total: usize,
     pub run_file_completed: usize,
-    #[serde(default)]
     pub run_file_downloading: usize,
+    pub preexisting_complete_bytes: u64,
+    pub preexisting_complete_files: usize,
     pub displayed_network_bytes: u64,
     pub displayed_network_rate_bps: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DownloadState {
     pub(in crate::core) packages: PackageStateIndex,
     pub(in crate::core) files: FileStateIndex,
     pub(in crate::core) urls: UrlStateIndex,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(in crate::core) selection: Option<FileId>,
     pub(in crate::core) totals: TotalsState,
     pub session_meta: SessionMeta,
 }
@@ -857,11 +834,6 @@ impl DownloadState {
     }
 
     #[must_use]
-    pub const fn selection(&self) -> Option<&FileId> {
-        self.selection.as_ref()
-    }
-
-    #[must_use]
     pub const fn totals(&self) -> TotalsState {
         self.totals
     }
@@ -883,24 +855,6 @@ impl DownloadState {
             .collect()
     }
 
-    /// Updates a synthetic file's metadata and rebuilds derived counts inside core ownership.
-    pub fn set_synthetic_file_details(
-        &mut self,
-        file_id: &FileId,
-        source_url: UrlId,
-        size: u64,
-        path: String,
-        accounting: FileAccounting,
-    ) {
-        if let Some(file) = self.files.get_mut(file_id) {
-            file.source_url = source_url;
-            file.size = size;
-            file.path = path;
-            file.accounting = accounting;
-            crate::core::reducer::rebuild_derived_state(self);
-        }
-    }
-
     #[cfg(test)]
     pub fn insert_package_for_test(&mut self, package: PackageState) {
         self.packages.insert(package.id, package);
@@ -909,11 +863,6 @@ impl DownloadState {
     #[cfg(test)]
     pub fn insert_file_for_test(&mut self, file: FileState) {
         self.files.insert(file.id.clone(), file);
-    }
-
-    #[cfg(test)]
-    pub const fn set_downloading_count_for_test(&mut self, count: usize) {
-        self.totals.run_file_downloading = count;
     }
 
     pub fn track_url(&mut self, url: UrlId) {

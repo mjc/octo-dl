@@ -410,7 +410,6 @@ mod tests {
                     path: "episode.bin".to_string(),
                     size: 128,
                 }],
-                collision: None,
             },
         });
         app.apply_core_event(CoreEvent::FileStarted {
@@ -478,7 +477,6 @@ mod tests {
                     path: "episode.bin".to_string(),
                     size: 128,
                 }],
-                collision: None,
             },
         });
         app.apply_core_event(CoreEvent::FileStarted {
@@ -547,7 +545,6 @@ mod tests {
                     path: "episode.bin".to_string(),
                     size: 128,
                 }],
-                collision: None,
             },
         });
         app.handle_resume_validation_started_event(
@@ -616,7 +613,6 @@ mod tests {
                     path: "episode.bin".to_string(),
                     size: 128,
                 }],
-                collision: None,
             },
         });
         app.apply_core_event(CoreEvent::FileStarted {
@@ -660,7 +656,6 @@ mod tests {
                     path: "episode.bin".to_string(),
                     size: 128,
                 }],
-                collision: None,
             },
         });
         app.mark_verification_inflight(
@@ -717,7 +712,6 @@ mod tests {
                     path: "episode.bin".to_string(),
                     size: 128,
                 }],
-                collision: None,
             },
         });
         app.handle_resume_validation_started_event(
