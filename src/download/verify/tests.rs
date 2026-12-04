@@ -174,7 +174,7 @@ async fn run_complete_existing_file_rejects_same_size_corrupt_final_file_test() 
         let target = ResolvedOutputTarget::direct(&output_path_string);
         harness
             .downloader
-            .complete_existing_file(node, &target, &progress)
+            .complete_existing_file(node, &target, progress.as_ref())
             .await
             .unwrap()
     };

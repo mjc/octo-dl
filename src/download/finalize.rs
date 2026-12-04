@@ -1,6 +1,5 @@
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
 
 use crate::config::DownloadConfig;
 use crate::error::{Error, Result};
@@ -21,7 +20,7 @@ pub(super) struct DownloadFinishContext<'a> {
     pub(super) reused_bytes: u64,
     pub(super) stats: &'a DownloadStatsTracker,
     pub(super) chunk_verified: &'a ChunkVerifiedState,
-    pub(super) progress: &'a Arc<dyn DownloadProgress>,
+    pub(super) progress: &'a dyn DownloadProgress,
 }
 
 const fn is_condensed_mac_mismatch(error: &Error) -> bool {
@@ -62,17 +61,51 @@ impl<F: FileSystem> Downloader<F> {
         }
     }
 
-    fn report_part_path_mismatch(ctx: &DownloadFinishContext<'_>, error: Error) -> Error {
-        ctx.progress
-            .on_error(ctx.target.logical_path(), &error.to_string());
-        error
-    }
-
-    async fn finish_verified_download(&self, ctx: DownloadFinishContext<'_>) -> Result<FileStats> {
+    async fn publish_verified_download(&self, ctx: &DownloadFinishContext<'_>) -> Result<()> {
         let logical_path = ctx.target.logical_path();
         let direct_path = ctx.target.direct_path();
         let part_path = ctx.target.part_path();
         let sidecar_path = ctx.target.sidecar_path();
+        self.ensure_part_path_matches_handle(part_path, ctx.part_file)
+            .await?;
+        self.fs
+            .sync_open_file(ctx.part_file)
+            .await
+            .map_err(|error| {
+                Error::Io(crate::fs::contextualize_io_error(
+                    format!("sync partial file before publish for {logical_path}"),
+                    part_path,
+                    error,
+                ))
+            })?;
+        self.fs.rename_file(part_path, direct_path).await?;
+        // Rename publishes the output path; this sync is the separate
+        // durability acknowledgement required before completion.
+        let output_parent = crate::fs::parent_or_current_dir(direct_path);
+        self.fs
+            .sync_directory(output_parent)
+            .await
+            .map_err(|error| {
+                Error::Io(crate::fs::contextualize_io_error(
+                    format!(
+                        "output rename completed but durability acknowledgement failed for {logical_path}"
+                    ),
+                    output_parent,
+                    error,
+                ))
+            })?;
+        delete_sidecar(sidecar_path).await.map_err(|error| {
+            Error::Io(crate::fs::contextualize_io_error(
+                format!("output {logical_path} is durable, but resume sidecar cleanup failed for"),
+                sidecar_path,
+                error,
+            ))
+        })?;
+        Ok(())
+    }
+
+    async fn finish_verified_download(&self, ctx: DownloadFinishContext<'_>) -> Result<FileStats> {
+        let logical_path = ctx.target.logical_path();
         if let Err(error) = ctx
             .chunk_verified
             .finish_sidecar_writer(SidecarWriterShutdown::Abort)
@@ -80,44 +113,9 @@ impl<F: FileSystem> Downloader<F> {
         {
             log::warn!("Resume sidecar writer reported an earlier failure: {error}");
         }
-        if let Err(error) = self
-            .ensure_part_path_matches_handle(part_path, ctx.part_file)
+        self.publish_verified_download(&ctx)
             .await
-        {
-            return Err(Self::report_part_path_mismatch(&ctx, error));
-        }
-        if let Err(error) = self.fs.sync_open_file(ctx.part_file).await {
-            let error = Error::Io(crate::fs::contextualize_io_error(
-                format!("sync partial file before publish for {logical_path}"),
-                part_path,
-                error,
-            ));
-            return Err(Self::report_part_path_mismatch(&ctx, error));
-        }
-        if let Err(error) = self.fs.rename_file(part_path, direct_path).await {
-            return Err(Self::report_part_path_mismatch(&ctx, Error::Io(error)));
-        }
-        // Rename publishes the output path; this sync is the separate
-        // durability acknowledgement required before completion.
-        let output_parent = crate::fs::parent_or_current_dir(direct_path);
-        if let Err(error) = self.fs.sync_directory(output_parent).await {
-            let error = Error::Io(crate::fs::contextualize_io_error(
-                format!(
-                    "output rename completed but durability acknowledgement failed for {logical_path}"
-                ),
-                output_parent,
-                error,
-            ));
-            return Err(Self::report_part_path_mismatch(&ctx, error));
-        }
-        if let Err(error) = delete_sidecar(sidecar_path).await {
-            let error = Error::Io(crate::fs::contextualize_io_error(
-                format!("output {logical_path} is durable, but resume sidecar cleanup failed for"),
-                sidecar_path,
-                error,
-            ));
-            return Err(Self::report_part_path_mismatch(&ctx, error));
-        }
+            .inspect_err(|error| ctx.progress.on_error(logical_path, &error.to_string()))?;
 
         let file_stats = FileStats {
             size: ctx.node.size(),
@@ -267,7 +265,7 @@ mod tests {
                     super::super::resume_tracker::ResumeTracker::new(
                         node.size(),
                         *node.condensed_mac().unwrap(),
-                        vec![None; mega::mega_chunk_boundaries(node.size()).len()],
+                        &vec![None; mega::mega_chunk_boundaries(node.size()).len()],
                     ),
                     super::super::sidecar_writer::LazySidecarWriter::new(
                         sidecar_path.clone(),
@@ -290,7 +288,7 @@ mod tests {
                             reused_bytes: 0,
                             stats: &stats,
                             chunk_verified: &chunk_verified,
-                            progress: &progress,
+                            progress: progress.as_ref(),
                         },
                         Ok(()),
                     )
@@ -332,7 +330,7 @@ mod tests {
             super::super::resume_tracker::ResumeTracker::new(
                 node.size(),
                 *node.condensed_mac().unwrap(),
-                vec![None; mega::mega_chunk_boundaries(node.size()).len()],
+                &vec![None; mega::mega_chunk_boundaries(node.size()).len()],
             ),
             super::super::sidecar_writer::LazySidecarWriter::new(
                 sidecar_path.clone(),
@@ -355,7 +353,7 @@ mod tests {
                     reused_bytes: 0,
                     stats: &stats,
                     chunk_verified: &chunk_verified,
-                    progress: &progress,
+                    progress: progress.as_ref(),
                 },
                 Ok(()),
             )
@@ -397,7 +395,7 @@ mod tests {
             super::super::resume_tracker::ResumeTracker::new(
                 node.size(),
                 *node.condensed_mac().unwrap(),
-                vec![None; mega::mega_chunk_boundaries(node.size()).len()],
+                &vec![None; mega::mega_chunk_boundaries(node.size()).len()],
             ),
             super::super::sidecar_writer::LazySidecarWriter::new(
                 sidecar_path.clone(),
@@ -420,7 +418,7 @@ mod tests {
                     reused_bytes: 0,
                     stats: &stats,
                     chunk_verified: &chunk_verified,
-                    progress: &progress_callback,
+                    progress: progress_callback.as_ref(),
                 },
                 Ok(()),
             )
@@ -463,7 +461,7 @@ mod tests {
             super::super::resume_tracker::ResumeTracker::new(
                 node.size(),
                 *node.condensed_mac().unwrap(),
-                vec![None; mega::mega_chunk_boundaries(node.size()).len()],
+                &vec![None; mega::mega_chunk_boundaries(node.size()).len()],
             ),
             super::super::sidecar_writer::LazySidecarWriter::new(
                 sidecar_path.clone(),
@@ -486,7 +484,7 @@ mod tests {
                     reused_bytes: 0,
                     stats: &stats,
                     chunk_verified: &chunk_verified,
-                    progress: &progress_callback,
+                    progress: progress_callback.as_ref(),
                 },
                 Ok(()),
             )
@@ -540,7 +538,7 @@ mod tests {
         let tracker = super::super::resume_tracker::ResumeTracker::new(
             node.size(),
             *node.condensed_mac().unwrap(),
-            vec![None; mega::mega_chunk_boundaries(node.size()).len()],
+            &vec![None; mega::mega_chunk_boundaries(node.size()).len()],
         );
         let sidecar_writer = super::super::sidecar_writer::LazySidecarWriter::new(
             sidecar_path.clone(),
@@ -565,7 +563,7 @@ mod tests {
                     reused_bytes: 0,
                     stats: &stats,
                     chunk_verified: &chunk_verified,
-                    progress: &progress_callback,
+                    progress: progress_callback.as_ref(),
                 },
                 Err(Error::Download("original network failure".to_string())),
             )
@@ -609,7 +607,7 @@ mod tests {
             super::super::resume_tracker::ResumeTracker::new(
                 node.size(),
                 *node.condensed_mac().unwrap(),
-                vec![None; mega::mega_chunk_boundaries(node.size()).len()],
+                &vec![None; mega::mega_chunk_boundaries(node.size()).len()],
             ),
             super::super::sidecar_writer::LazySidecarWriter::new(
                 sidecar_path.clone(),
@@ -632,7 +630,7 @@ mod tests {
                     reused_bytes: 0,
                     stats: &stats,
                     chunk_verified: &chunk_verified,
-                    progress: &progress_callback,
+                    progress: progress_callback.as_ref(),
                 },
                 Ok(()),
             )
@@ -678,7 +676,7 @@ mod tests {
         let tracker = super::super::resume_tracker::ResumeTracker::new(
             node.size(),
             *node.condensed_mac().unwrap(),
-            vec![None; mega::mega_chunk_boundaries(node.size()).len()],
+            &vec![None; mega::mega_chunk_boundaries(node.size()).len()],
         );
         let sidecar_writer = super::super::sidecar_writer::LazySidecarWriter::new(
             sidecar_path.clone(),
@@ -701,7 +699,7 @@ mod tests {
                     reused_bytes: 0,
                     stats: &stats,
                     chunk_verified: &chunk_verified,
-                    progress: &progress,
+                    progress: progress.as_ref(),
                 },
                 Err(Error::Download("temporary failure".to_string())),
             )

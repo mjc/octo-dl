@@ -64,9 +64,7 @@ pub(crate) use self::collect::{
     InspectedCandidate, PureCollectedCandidate, PureCollectedSource, ResolvedCollectedSource,
     resolve_source_collisions,
 };
-pub use self::downloader::{
-    Downloader, delete_download_artifacts, delete_resume_artifacts, fetch_public_nodes,
-};
+pub use self::downloader::{Downloader, fetch_public_nodes};
 pub use self::inspect::FileStatus;
 pub(crate) use self::inspect::{
     InspectedLocalFile, ObservedLocalFile, classify_observed_local_file,
@@ -74,9 +72,9 @@ pub(crate) use self::inspect::{
 #[cfg(feature = "cli")]
 pub(crate) use self::resume_validation::resume_validation_percent;
 pub use self::resume_validation::{ResumeReuseSource, ResumeReverify};
-#[cfg(any(feature = "tui", test))]
 #[cfg(test)]
 pub(crate) use self::sidecar::sidecar_path;
+pub use self::sidecar::{delete_download_artifacts, delete_resume_artifacts};
 #[cfg(any(feature = "tui", test))]
 pub(crate) use self::sidecar::{delete_output_artifact_sync, delete_resume_artifacts_sync};
 pub(crate) use self::sidecar::{has_resume_sidecar, part_path, resume_sidecar_verified_bytes};

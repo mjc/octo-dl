@@ -1,6 +1,9 @@
+use std::borrow::Cow;
 #[cfg(any(feature = "cli", feature = "tui", test))]
 use std::collections::HashMap;
 use std::collections::HashSet;
+#[cfg(any(feature = "cli", feature = "tui", test))]
+use std::collections::hash_map::Entry;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -16,6 +19,17 @@ pub struct DownloadItem<'a> {
     pub path: String,
     /// Reference to the MEGA node to download.
     pub node: &'a mega::Node,
+}
+
+impl DownloadItem<'_> {
+    /// Converts this borrowed download item into an owned item by cloning its node.
+    #[must_use]
+    pub fn into_owned(self) -> OwnedDownloadItem {
+        OwnedDownloadItem {
+            path: self.path,
+            node: self.node.clone(),
+        }
+    }
 }
 
 /// Result of collecting files from nodes.
@@ -51,10 +65,7 @@ impl CollectedFiles<'_> {
     pub fn into_owned(self) -> Vec<OwnedDownloadItem> {
         self.to_download
             .into_iter()
-            .map(|item| OwnedDownloadItem {
-                path: item.path,
-                node: item.node.clone(),
-            })
+            .map(DownloadItem::into_owned)
             .collect()
     }
 
@@ -64,18 +75,12 @@ impl CollectedFiles<'_> {
         let to_download = self
             .to_download
             .into_iter()
-            .map(|item| OwnedDownloadItem {
-                path: item.path,
-                node: item.node.clone(),
-            })
+            .map(DownloadItem::into_owned)
             .collect();
         let completed = self
             .completed
             .into_iter()
-            .map(|item| OwnedDownloadItem {
-                path: item.path,
-                node: item.node.clone(),
-            })
+            .map(DownloadItem::into_owned)
             .collect();
         (to_download, completed)
     }
@@ -111,10 +116,11 @@ pub fn collect_download_items(nodes: &mega::Nodes) -> Vec<DownloadItem<'_>> {
 }
 
 fn root_file_output_path(single_root_file: bool, name: &str) -> String {
+    let component = safe_path_component(name);
     if single_root_file {
-        single_file_package_path(&safe_path_component(name))
+        single_file_package_path(&component)
     } else {
-        safe_path_component(name)
+        component.into_owned()
     }
 }
 
@@ -276,16 +282,19 @@ where
         let path = path.as_ref();
         let path_key = case_insensitive_path_key(path);
         let handle = handle.as_ref();
-        if let Some(existing) = paths.get(&path_key) {
-            if existing != handle {
-                return Err(OutputPathCollision {
-                    path: path.to_owned(),
-                    existing_handle: existing.clone(),
-                    conflicting_handle: handle.to_owned(),
-                });
+        match paths.entry(path_key) {
+            Entry::Occupied(entry) => {
+                if entry.get() != handle {
+                    return Err(OutputPathCollision {
+                        path: path.to_owned(),
+                        existing_handle: entry.get().clone(),
+                        conflicting_handle: handle.to_owned(),
+                    });
+                }
             }
-        } else {
-            paths.insert(path_key, handle.to_string());
+            Entry::Vacant(entry) => {
+                entry.insert(handle.to_owned());
+            }
         }
     }
     Ok(())
@@ -360,24 +369,24 @@ fn duplicate_path(path: &str, ordinal: usize) -> String {
         .rsplit_once('.')
         .filter(|(stem, _)| !stem.is_empty())
         .map_or((file_name, ""), |(stem, extension)| (stem, extension));
-    let renamed = if extension.is_empty() {
-        format!("{stem} ({ordinal})")
-    } else {
-        format!("{stem} ({ordinal}).{extension}")
-    };
-    if parent.is_empty() {
-        renamed
-    } else {
-        format!("{parent}/{renamed}")
+    match (parent.is_empty(), extension.is_empty()) {
+        (true, true) => format!("{stem} ({ordinal})"),
+        (true, false) => format!("{stem} ({ordinal}).{extension}"),
+        (false, true) => format!("{parent}/{stem} ({ordinal})"),
+        (false, false) => format!("{parent}/{stem} ({ordinal}).{extension}"),
     }
 }
 
 #[cfg(any(feature = "cli", feature = "tui", test))]
-fn next_available_duplicate_path(path: &str, used_paths: &mut HashSet<String>) -> String {
+fn next_available_duplicate_path(
+    path: &str,
+    locations: &HashMap<String, (usize, usize)>,
+) -> (String, String) {
     for ordinal in 2.. {
         let candidate = duplicate_path(path, ordinal);
-        if used_paths.insert(case_insensitive_path_key(&candidate)) {
-            return candidate;
+        let candidate_key = case_insensitive_path_key(&candidate);
+        if !locations.contains_key(&candidate_key) {
+            return (candidate, candidate_key);
         }
     }
     unreachable!("unbounded duplicate suffix search should always find a path")
@@ -396,7 +405,6 @@ fn deduplicate_and_rename_with_metadata<M>(
     metadata_for: fn(&mega::Node) -> RemoteFileMetadata,
 ) -> Vec<PureCollectedSource<'_, M>> {
     let mut resolved = Vec::with_capacity(sources.len());
-    let mut used_paths = HashSet::<String>::new();
     let mut locations = HashMap::<String, (usize, usize)>::new();
     let mut seen_by_original_path = HashMap::<String, Vec<(usize, usize)>>::new();
 
@@ -410,8 +418,7 @@ fn deduplicate_and_rename_with_metadata<M>(
         });
 
         for mut candidate in source.candidates {
-            let original_path = candidate.item.path.clone();
-            let original_key = case_insensitive_path_key(&original_path);
+            let original_key = case_insensitive_path_key(&candidate.item.path);
             let incoming_meta = metadata_for(candidate.item.node);
 
             if let Some(existing_entries) = seen_by_original_path.get(&original_key)
@@ -423,37 +430,38 @@ fn deduplicate_and_rename_with_metadata<M>(
                 continue;
             }
 
-            if let Some(&(existing_source_idx, existing_cand_idx)) = locations.get(&original_key) {
+            let final_key = if let Some(&(existing_source_idx, existing_cand_idx)) =
+                locations.get(&original_key)
+            {
                 let existing_meta = metadata_for(
                     resolved[existing_source_idx].candidates[existing_cand_idx]
                         .item
                         .node,
                 );
                 if incoming_meta.size > existing_meta.size {
-                    let existing_path = resolved[existing_source_idx].candidates[existing_cand_idx]
+                    let existing_path = &resolved[existing_source_idx].candidates
+                        [existing_cand_idx]
                         .item
-                        .path
-                        .clone();
-                    let renamed_existing =
-                        next_available_duplicate_path(&existing_path, &mut used_paths);
+                        .path;
+                    let (renamed_existing, renamed_key) =
+                        next_available_duplicate_path(existing_path, &locations);
                     resolved[existing_source_idx].candidates[existing_cand_idx]
                         .item
-                        .path
-                        .clone_from(&renamed_existing);
-                    locations.insert(
-                        case_insensitive_path_key(&renamed_existing),
-                        (existing_source_idx, existing_cand_idx),
-                    );
+                        .path = renamed_existing;
+                    locations.insert(renamed_key, (existing_source_idx, existing_cand_idx));
+                    original_key.clone()
                 } else {
-                    candidate.item.path =
-                        next_available_duplicate_path(&original_path, &mut used_paths);
+                    let (renamed, renamed_key) =
+                        next_available_duplicate_path(&candidate.item.path, &locations);
+                    candidate.item.path = renamed;
+                    renamed_key
                 }
-            }
+            } else {
+                original_key.clone()
+            };
 
-            let final_key = case_insensitive_path_key(&candidate.item.path);
             let cand_idx = resolved[source_idx].candidates.len();
             resolved[source_idx].candidates.push(candidate);
-            used_paths.insert(final_key.clone());
             locations.insert(final_key, (source_idx, cand_idx));
             seen_by_original_path
                 .entry(original_key)
@@ -472,8 +480,7 @@ pub(super) async fn collect_files_with_downloader<'a, F: FileSystem>(
 ) -> CollectedFiles<'a> {
     let candidates = collect_download_items(nodes)
         .into_iter()
-        .map(|item| PureCollectedCandidate { item, meta: () })
-        .collect();
+        .map(|item| PureCollectedCandidate { item, meta: () });
     let (to_download, completed, skipped, partial) =
         inspect_candidates(downloader, candidates, progress).await;
 
@@ -511,7 +518,7 @@ pub(super) async fn inspect_resolved_sources_with_downloader<'a, F: FileSystem, 
 
 async fn inspect_candidates<'a, F: FileSystem, M>(
     downloader: &Downloader<F>,
-    candidates: Vec<PureCollectedCandidate<'a, M>>,
+    candidates: impl IntoIterator<Item = PureCollectedCandidate<'a, M>>,
     progress: &Arc<dyn DownloadProgress>,
 ) -> (
     Vec<InspectedCandidate<'a, M>>,
@@ -536,7 +543,7 @@ async fn inspect_candidates<'a, F: FileSystem, M>(
         match local {
             InspectedLocalFile::Complete => {
                 match downloader
-                    .complete_existing_file(item.node, &target, progress)
+                    .complete_existing_file(item.node, &target, progress.as_ref())
                     .await
                 {
                     Ok(Some(_)) => {
@@ -610,13 +617,17 @@ fn collect_folder_file_nodes<'a, N: FolderTreeNode, G: FolderTreeGraph<N>>(
         return;
     }
 
-    let (folders, files): (Vec<_>, Vec<_>) = node
-        .child_handles()
-        .iter()
-        .filter_map(|hash| graph.get_tree_node(hash))
-        .partition(|child| child.is_folder_node());
-
-    out.extend(files);
+    let mut folders = Vec::new();
+    for hash in node.child_handles() {
+        let Some(child) = graph.get_tree_node(hash) else {
+            continue;
+        };
+        if child.is_folder_node() {
+            folders.push(child);
+        } else {
+            out.push(child);
+        }
+    }
     for folder in folders {
         collect_folder_file_nodes(graph, folder, visited, out);
     }
@@ -643,20 +654,23 @@ fn collect_files_recursive_with_visited<'a>(
 fn build_path(nodes: &mega::Nodes, file: &mega::Node) -> String {
     build_relative_path(file.name(), file.parent(), |handle| {
         let node = nodes.get_node_by_handle(handle)?;
-        Some((node.name().to_string(), node.parent().map(str::to_string)))
+        Some((node.name(), node.parent()))
     })
 }
 
-fn build_relative_path<F>(file_name: &str, parent: Option<&str>, mut lookup: F) -> String
+fn build_relative_path<'a, F>(
+    file_name: &'a str,
+    mut parent: Option<&'a str>,
+    mut lookup: F,
+) -> String
 where
-    F: FnMut(&str) -> Option<(String, Option<String>)>,
+    F: FnMut(&'a str) -> Option<(&'a str, Option<&'a str>)>,
 {
     let mut components = vec![safe_path_component(file_name)];
-    let mut parent = parent.map(str::to_string);
     let mut visited = HashSet::new();
 
-    while let Some(handle) = parent.as_deref() {
-        if !visited.insert(handle.to_string()) {
+    while let Some(handle) = parent {
+        if !visited.insert(handle) {
             break;
         }
         let Some((name, next_parent)) = lookup(handle) else {
@@ -665,7 +679,7 @@ where
         if next_parent.is_none() {
             break;
         }
-        components.push(safe_path_component(&name));
+        components.push(safe_path_component(name));
         parent = next_parent;
     }
 
@@ -673,24 +687,30 @@ where
     components.join("/")
 }
 
-fn safe_path_component(component: &str) -> String {
-    let sanitized: String = component
+fn safe_path_component(component: &str) -> Cow<'_, str> {
+    let needs_sanitization = component
         .chars()
-        .map(|ch| {
-            if ch == '/' || ch == '\\' || ch.is_control() {
-                '_'
-            } else {
-                ch
-            }
-        })
-        .collect();
+        .any(|ch| ch == '/' || ch == '\\' || ch.is_control());
+    let sanitized = if needs_sanitization {
+        Cow::Owned(
+            component
+                .chars()
+                .map(|ch| {
+                    if ch == '/' || ch == '\\' || ch.is_control() {
+                        '_'
+                    } else {
+                        ch
+                    }
+                })
+                .collect::<String>(),
+        )
+    } else {
+        Cow::Borrowed(component)
+    };
     if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
-        "_".to_string()
-    } else if sanitized
-        .get(..super::path::ARTIFACT_PREFIX.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(super::path::ARTIFACT_PREFIX))
-    {
-        format!("_{sanitized}")
+        Cow::Borrowed("_")
+    } else if super::path::has_reserved_artifact_prefix(&sanitized) {
+        Cow::Owned(format!("_{sanitized}"))
     } else {
         sanitized
     }
@@ -707,9 +727,9 @@ fn infer_package_display_name_for_paths<'a>(
         .map(|root| root.name().to_string())
         .or_else(|| {
             (roots.len() == 1 && roots[0].kind().is_file())
-                .then(|| stemmed_package_name(roots[0].name()))
+                .then(|| stemmed_package_name(roots[0].name()).to_string())
         })
-        .or_else(|| common_collected_root_from_paths(paths))
+        .or_else(|| common_collected_root_from_paths(paths).map(str::to_string))
         .unwrap_or_else(|| "root".to_string())
 }
 
@@ -746,28 +766,26 @@ pub fn infer_package_id(nodes: &mega::Nodes, collected: &CollectedFiles<'_>) -> 
 fn single_file_package_path(file_name: &str) -> String {
     let package_name = stemmed_package_name(file_name);
     let mut path = String::with_capacity(package_name.len() + file_name.len() + 1);
-    path.push_str(&package_name);
+    path.push_str(package_name);
     path.push('/');
     path.push_str(file_name);
     path
 }
 
-fn common_collected_root_from_paths<'a>(paths: impl Iterator<Item = &'a str>) -> Option<String> {
+fn common_collected_root_from_paths<'a>(paths: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     let mut roots = paths
         .filter_map(|path| path.split('/').next())
-        .filter(|root| !root.is_empty())
-        .map(str::to_string);
+        .filter(|root| !root.is_empty());
     let first = roots.next()?;
     roots.all(|root| root == first).then_some(first)
 }
 
-fn stemmed_package_name(file_name: &str) -> String {
+fn stemmed_package_name(file_name: &str) -> &str {
     Path::new(file_name)
         .file_stem()
         .and_then(|stem| stem.to_str())
         .filter(|stem| !stem.is_empty())
         .unwrap_or(file_name)
-        .to_string()
 }
 
 #[cfg(test)]
@@ -796,19 +814,14 @@ mod tests {
 
     #[test]
     fn build_relative_path_handles_deep_nesting() {
-        let mut parents = std::collections::HashMap::new();
-        parents.insert(
-            "folder-b".to_string(),
-            ("b".to_string(), Some("folder-a".to_string())),
-        );
-        parents.insert(
-            "folder-a".to_string(),
-            ("a".to_string(), Some("root".to_string())),
-        );
-        parents.insert("root".to_string(), ("ignored-root".to_string(), None));
+        let parents = std::collections::HashMap::from([
+            ("folder-b", ("b", Some("folder-a"))),
+            ("folder-a", ("a", Some("root"))),
+            ("root", ("ignored-root", None)),
+        ]);
 
         let path = build_relative_path("file.bin", Some("folder-b"), |handle| {
-            parents.get(handle).cloned()
+            parents.get(handle).copied()
         });
 
         assert_eq!(path, "a/b/file.bin");
@@ -816,9 +829,7 @@ mod tests {
 
     #[test]
     fn build_relative_path_sanitizes_traversal_components() {
-        let path = build_relative_path("../outside", Some("folder"), |handle| {
-            Some((handle.to_string(), None))
-        });
+        let path = build_relative_path("../outside", Some("folder"), |handle| Some((handle, None)));
 
         assert!(!path.split('/').any(|component| component == ".."));
         assert!(!path.starts_with('/'));
@@ -1152,16 +1163,14 @@ mod tests {
 
     #[test]
     fn duplicate_path_suffixes_are_reserved_across_packages() {
-        let mut used_paths = HashSet::from([
-            "folder/file.mkv".to_string(),
-            "folder/file (2).mkv".to_string(),
+        let locations = HashMap::from([
+            ("folder/file.mkv".to_string(), (0, 0)),
+            ("folder/file (2).mkv".to_string(), (0, 1)),
         ]);
 
-        assert_eq!(
-            next_available_duplicate_path("folder/file.mkv", &mut used_paths),
-            "folder/file (3).mkv"
-        );
-        assert!(used_paths.contains("folder/file (3).mkv"));
+        let (renamed, renamed_key) = next_available_duplicate_path("folder/file.mkv", &locations);
+        assert_eq!(renamed, "folder/file (3).mkv");
+        assert_eq!(renamed_key, "folder/file (3).mkv");
     }
 
     #[tokio::test]
@@ -1260,7 +1269,7 @@ mod tests {
     fn common_collected_root_requires_all_unfiltered_items_to_share_root() {
         assert_eq!(
             common_collected_root_from_paths(["alpha/one.bin", "alpha/two.bin"].into_iter()),
-            Some("alpha".to_string())
+            Some("alpha")
         );
         assert_eq!(
             common_collected_root_from_paths(["alpha/one.bin", "beta/two.bin"].into_iter()),
@@ -1315,18 +1324,13 @@ mod tests {
 
     #[test]
     fn build_relative_path_breaks_parent_cycles() {
-        let mut parents = HashMap::new();
-        parents.insert(
-            "folder-a".to_string(),
-            ("a".to_string(), Some("folder-b".to_string())),
-        );
-        parents.insert(
-            "folder-b".to_string(),
-            ("b".to_string(), Some("folder-a".to_string())),
-        );
+        let parents = HashMap::from([
+            ("folder-a", ("a", Some("folder-b"))),
+            ("folder-b", ("b", Some("folder-a"))),
+        ]);
 
         let path = build_relative_path("file.bin", Some("folder-a"), |handle| {
-            parents.get(handle).cloned()
+            parents.get(handle).copied()
         });
 
         assert_eq!(path, "b/a/file.bin");
@@ -1427,12 +1431,8 @@ mod tests {
             safe_path_component(".OCTO-DL-ARTIFACT-evil"),
             "_.OCTO-DL-ARTIFACT-evil"
         );
-        assert!(
-            super::super::path::RelativeOutputPath::new(safe_path_component(
-                ".OCTO-DL-ARTIFACT-evil"
-            ))
-            .is_ok()
-        );
+        let sanitized = safe_path_component(".OCTO-DL-ARTIFACT-evil");
+        assert!(super::super::path::RelativeOutputPath::new(Path::new(sanitized.as_ref())).is_ok());
     }
 
     #[tokio::test]

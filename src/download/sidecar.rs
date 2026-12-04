@@ -3,8 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::path::{artifact_path_for_path, has_reserved_artifact_name};
 use super::resume_validation::CURRENT_RESUME_SIDECAR_VERSION;
-use super::sidecar_store::{ResumeSidecar, load_sidecar, load_sidecar_sync};
-use super::sidecar_writer::sidecar_tmp_path;
+use super::sidecar_store::{ResumeSidecar, load_sidecar, load_sidecar_sync, sidecar_tmp_path};
 
 pub(super) fn part_path_for_path(path: &Path) -> PathBuf {
     let mut part = artifact_path_for_path(path).into_os_string();
@@ -66,8 +65,9 @@ pub fn delete_output_artifact_sync(path: &str) -> io::Result<()> {
 #[cfg(any(feature = "tui", test))]
 pub fn delete_resume_artifacts_sync(path: &str) -> io::Result<()> {
     ensure_not_reserved_output_path(path)?;
-    let sidecar = sidecar_path(path);
-    remove_file_if_exists_sync(&part_path(path))?;
+    let part = part_path(path);
+    let sidecar = sidecar_path_from_part(&part);
+    remove_file_if_exists_sync(&part)?;
     remove_file_if_exists_sync(&sidecar)?;
     remove_file_if_exists_sync(&sidecar_tmp_path(&sidecar))?;
     let parent = crate::fs::parent_or_current_dir(&sidecar);
@@ -88,24 +88,35 @@ fn verified_bytes_from_sidecar(sidecar: &ResumeSidecar) -> Option<u64> {
     if sidecar.version != CURRENT_RESUME_SIDECAR_VERSION {
         return None;
     }
-    let boundaries = mega::mega_chunk_boundaries(sidecar.file_size);
-    let mut seen = vec![false; boundaries.len()];
-    Some(
-        sidecar
-            .verified_chunks
-            .iter()
-            .filter_map(|record| {
-                let index = usize::try_from(record.index).ok()?;
-                let boundary = boundaries.get(index)?;
-                let seen_slot = seen.get_mut(index)?;
-                if *seen_slot {
-                    return None;
-                }
-                *seen_slot = true;
-                Some(boundary)
-            })
-            .fold(0u64, |sum, chunk| sum.saturating_add(chunk.length)),
-    )
+    let mut records = sidecar.verified_chunks.iter().peekable();
+    let mut total = 0u64;
+    for (index, chunk) in mega::mega_chunk_boundaries_iter(sidecar.file_size).enumerate() {
+        let Ok(chunk_index) = u32::try_from(index) else {
+            break;
+        };
+        while records
+            .peek()
+            .is_some_and(|record| record.index < chunk_index)
+        {
+            records.next();
+        }
+        if records
+            .peek()
+            .is_some_and(|record| record.index == chunk_index)
+        {
+            total = total.saturating_add(chunk.length);
+            while records
+                .peek()
+                .is_some_and(|record| record.index == chunk_index)
+            {
+                records.next();
+            }
+        }
+        if records.peek().is_none() {
+            break;
+        }
+    }
+    Some(total)
 }
 
 pub fn resume_sidecar_verified_bytes(path: &str) -> Option<u64> {
@@ -120,16 +131,28 @@ pub(super) async fn resume_sidecar_verified_bytes_for_sidecar_async(
     verified_bytes_from_sidecar(&sidecar)
 }
 
-pub(super) async fn delete_resume_artifacts_for_path(path: &str) -> io::Result<()> {
+/// Deletes resumable download artifacts for a final output path.
+///
+/// # Errors
+///
+/// Returns an error when an artifact cannot be removed.
+pub async fn delete_resume_artifacts(path: &str) -> io::Result<()> {
     ensure_not_reserved_output_path(path)?;
-    remove_file_if_exists(&part_path(path)).await?;
-    delete_sidecar(&sidecar_path(path)).await
+    let part = part_path(path);
+    let sidecar = sidecar_path_from_part(&part);
+    remove_file_if_exists(&part).await?;
+    delete_sidecar(&sidecar).await
 }
 
-pub(super) async fn delete_download_artifacts_for_path(path: &str) -> io::Result<()> {
+/// Deletes the final output and resumable download artifacts for a path.
+///
+/// # Errors
+///
+/// Returns an error when an artifact cannot be removed.
+pub async fn delete_download_artifacts(path: &str) -> io::Result<()> {
     ensure_not_reserved_output_path(path)?;
     remove_file_if_exists(Path::new(path)).await?;
-    delete_resume_artifacts_for_path(path).await
+    delete_resume_artifacts(path).await
 }
 
 #[cfg(test)]

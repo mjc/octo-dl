@@ -1,4 +1,5 @@
 use sha2::Digest as _;
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
@@ -6,62 +7,48 @@ use crate::fs::resolve_within_root;
 
 pub(super) const ARTIFACT_PREFIX: &str = ".octo-dl-artifact-";
 
+pub(super) fn has_reserved_artifact_prefix(name: &str) -> bool {
+    name.get(..ARTIFACT_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(ARTIFACT_PREFIX))
+}
+
 pub(super) fn has_reserved_artifact_name(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| {
-        name.to_string_lossy()
-            .get(..ARTIFACT_PREFIX.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(ARTIFACT_PREFIX))
-    })
+    path.file_name()
+        .is_some_and(|name| has_reserved_artifact_prefix(&name.to_string_lossy()))
 }
 
 /// A trusted base directory for downloaded output.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DownloadRoot(PathBuf);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DownloadRoot<'a>(&'a Path);
 
-impl DownloadRoot {
-    pub(super) fn new(path: impl Into<PathBuf>) -> Result<Self, &'static str> {
-        let path = path.into();
+impl<'a> DownloadRoot<'a> {
+    pub(super) fn new(path: &'a Path) -> Result<Self, &'static str> {
         if path.as_os_str().is_empty() {
             return Err("download root must not be empty");
         }
         Ok(Self(path))
     }
 
-    pub(super) fn resolve_absolute(&self, output: &RelativeOutputPath) -> std::io::Result<PathBuf> {
+    pub(super) fn resolve_absolute(
+        &self,
+        output: &RelativeOutputPath<'_>,
+    ) -> std::io::Result<PathBuf> {
         let root = if self.0.is_absolute() {
-            self.0.clone()
+            Cow::Borrowed(self.0)
         } else {
-            std::env::current_dir()?.join(&self.0)
+            Cow::Owned(std::env::current_dir()?.join(self.0))
         };
         let candidate = root.join(output.as_path());
         resolve_within_root(&root, &candidate)
     }
-
-    pub(super) fn validate_existing_ancestors(
-        &self,
-        output: &RelativeOutputPath,
-    ) -> std::io::Result<()> {
-        self.resolve_absolute(output).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::PermissionDenied {
-                std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "output path resolves outside the configured download root",
-                )
-            } else {
-                error
-            }
-        })?;
-        Ok(())
-    }
 }
 
 /// A download output path that cannot escape its configured [`DownloadRoot`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct RelativeOutputPath(PathBuf);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RelativeOutputPath<'a>(&'a Path);
 
-impl RelativeOutputPath {
-    pub(super) fn new(path: impl AsRef<Path>) -> Result<Self, &'static str> {
-        let path = path.as_ref();
+impl<'a> RelativeOutputPath<'a> {
+    pub(super) fn new(path: &'a Path) -> Result<Self, &'static str> {
         if path.as_os_str().is_empty() {
             return Err("relative output path must not be empty");
         }
@@ -92,27 +79,11 @@ impl RelativeOutputPath {
             return Err("relative output path uses a reserved download artifact name");
         }
 
-        Ok(Self(path.to_path_buf()))
+        Ok(Self(path))
     }
 
-    pub(super) fn as_path(&self) -> &Path {
-        &self.0
-    }
-}
-
-/// An output path that has passed reserved-name and configured-root checks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ValidatedOutputPath {
-    Direct(PathBuf),
-    Relative(RelativeOutputPath),
-}
-
-impl ValidatedOutputPath {
-    pub(super) fn as_path(&self) -> &Path {
-        match self {
-            Self::Direct(path) => path,
-            Self::Relative(path) => path.as_path(),
-        }
+    pub(super) const fn as_path(&self) -> &'a Path {
+        self.0
     }
 }
 
@@ -164,9 +135,9 @@ impl ResolvedOutputTarget {
 }
 
 pub fn resolve_output_path_under_root(root: &Path, path: &str) -> std::io::Result<PathBuf> {
-    let root = DownloadRoot::new(root.to_path_buf())
+    let root = DownloadRoot::new(root)
         .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
-    let output = RelativeOutputPath::new(path)
+    let output = RelativeOutputPath::new(Path::new(path))
         .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
     root.resolve_absolute(&output)
 }
@@ -192,14 +163,17 @@ mod tests {
             "../outside/file.bin",
             "nested/../../file.bin",
         ] {
-            assert!(RelativeOutputPath::new(path).is_err(), "accepted {path:?}");
+            assert!(
+                RelativeOutputPath::new(Path::new(path)).is_err(),
+                "accepted {path:?}"
+            );
         }
     }
 
     #[test]
     fn download_root_resolves_only_valid_relative_output() {
-        let root = DownloadRoot::new("/downloads").unwrap();
-        let output = RelativeOutputPath::new("package/file.bin").unwrap();
+        let root = DownloadRoot::new(Path::new("/downloads")).unwrap();
+        let output = RelativeOutputPath::new(Path::new("package/file.bin")).unwrap();
 
         assert_eq!(
             root.resolve_absolute(&output).unwrap(),
@@ -209,13 +183,13 @@ mod tests {
 
     #[test]
     fn empty_roots_and_outputs_are_rejected() {
-        assert!(DownloadRoot::new("").is_err());
-        assert!(RelativeOutputPath::new("").is_err());
+        assert!(DownloadRoot::new(Path::new("")).is_err());
+        assert!(RelativeOutputPath::new(Path::new("")).is_err());
     }
 
     #[test]
     fn output_rejects_reserved_artifact_filename_prefix() {
-        assert!(RelativeOutputPath::new(".octo-dl-artifact-abc").is_err());
-        assert!(RelativeOutputPath::new(".OCTO-DL-ARTIFACT-abc").is_err());
+        assert!(RelativeOutputPath::new(Path::new(".octo-dl-artifact-abc")).is_err());
+        assert!(RelativeOutputPath::new(Path::new(".OCTO-DL-ARTIFACT-abc")).is_err());
     }
 }

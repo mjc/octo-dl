@@ -127,9 +127,7 @@ async fn delete_resume_artifacts_removes_new_artifacts_and_preserves_derived_sib
     tokio::fs::write(&unhashed_part, b"{}").await.unwrap();
     tokio::fs::write(&unhashed_sidecar, b"{}").await.unwrap();
 
-    delete_resume_artifacts_for_path(&paths.file_string)
-        .await
-        .unwrap();
+    delete_resume_artifacts(&paths.file_string).await.unwrap();
 
     assert!(!paths.part.exists());
     assert!(!paths.sidecar.exists());
@@ -140,12 +138,10 @@ async fn delete_resume_artifacts_removes_new_artifacts_and_preserves_derived_sib
 #[tokio::test]
 async fn delete_resume_artifacts_removes_postcard_tmp_leftovers() {
     let paths = TestDownloadPaths::new("file.bin");
-    let tmp_path = super::super::sidecar_writer::sidecar_tmp_path(&paths.sidecar);
+    let tmp_path = super::super::sidecar_store::sidecar_tmp_path(&paths.sidecar);
     tokio::fs::write(&tmp_path, b"tmp").await.unwrap();
 
-    delete_resume_artifacts_for_path(&paths.file_string)
-        .await
-        .unwrap();
+    delete_resume_artifacts(&paths.file_string).await.unwrap();
 
     assert!(!tmp_path.exists());
 }
@@ -153,13 +149,11 @@ async fn delete_resume_artifacts_removes_postcard_tmp_leftovers() {
 #[tokio::test]
 async fn delete_download_artifacts_removes_postcard_tmp_leftovers() {
     let paths = TestDownloadPaths::new("file.bin");
-    let tmp_path = super::super::sidecar_writer::sidecar_tmp_path(&paths.sidecar);
+    let tmp_path = super::super::sidecar_store::sidecar_tmp_path(&paths.sidecar);
     tokio::fs::write(&paths.file, b"final").await.unwrap();
     tokio::fs::write(&tmp_path, b"tmp").await.unwrap();
 
-    delete_download_artifacts_for_path(&paths.file_string)
-        .await
-        .unwrap();
+    delete_download_artifacts(&paths.file_string).await.unwrap();
 
     assert!(!paths.file.exists());
     assert!(!tmp_path.exists());
@@ -185,9 +179,7 @@ async fn deleting_resume_artifacts_preserves_completed_output_with_derived_name(
             .unwrap();
     }
 
-    delete_download_artifacts_for_path(&paths.file_string)
-        .await
-        .unwrap();
+    delete_download_artifacts(&paths.file_string).await.unwrap();
 
     for sibling in completed_siblings {
         assert_eq!(tokio::fs::read(sibling).await.unwrap(), b"verified sibling");
@@ -197,7 +189,7 @@ async fn deleting_resume_artifacts_preserves_completed_output_with_derived_name(
 #[tokio::test]
 async fn delete_sidecar_removes_postcard_tmp_leftovers() {
     let paths = TestDownloadPaths::new("file.bin");
-    let tmp_path = super::super::sidecar_writer::sidecar_tmp_path(&paths.sidecar);
+    let tmp_path = super::super::sidecar_store::sidecar_tmp_path(&paths.sidecar);
     tokio::fs::write(&paths.sidecar, b"{}").await.unwrap();
     tokio::fs::write(&tmp_path, b"tmp").await.unwrap();
 

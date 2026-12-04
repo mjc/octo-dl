@@ -17,12 +17,12 @@ impl ResumeTracker {
     pub(super) fn new(
         file_size: u64,
         expected_condensed_mac: [u8; 8],
-        chunk_macs: Vec<Option<[u8; 16]>>,
+        chunk_macs: &[Option<[u8; 16]>],
     ) -> Self {
         let chunk_count = chunk_macs.len();
         let mut verified = BTreeMap::new();
-        for (position, mac) in chunk_macs.into_iter().enumerate() {
-            let Some(mac) = mac else {
+        for (position, mac) in chunk_macs.iter().enumerate() {
+            let Some(&mac) = mac.as_ref() else {
                 continue;
             };
             let index = u32::try_from(position).expect("verified chunk index fits in u32");
@@ -93,7 +93,7 @@ mod tests {
             initial in proptest::collection::vec(proptest::option::of(any::<[u8; 16]>()), 0..16),
             updates in proptest::collection::vec((0usize..32, any::<[u8; 16]>()), 0..32),
         ) {
-            let mut tracker = ResumeTracker::new(300_000, [9_u8; 8], initial.clone());
+            let mut tracker = ResumeTracker::new(300_000, [9_u8; 8], &initial);
             let mut expected = initial;
 
             for (raw_index, mac) in updates {
@@ -116,7 +116,7 @@ mod tests {
 
     #[test]
     fn resume_tracker_rejects_out_of_range_chunk_indexes() {
-        let mut tracker = ResumeTracker::new(300_000, [9_u8; 8], vec![None; 2]);
+        let mut tracker = ResumeTracker::new(300_000, [9_u8; 8], &[None; 2]);
 
         assert!(!tracker.mark_verified(5, [1_u8; 16]));
         assert!(tracker.snapshot().verified_chunks.is_empty());

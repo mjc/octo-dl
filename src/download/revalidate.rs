@@ -116,65 +116,45 @@ impl<F: FileSystem> Downloader<F> {
             input.sidecar.part_fingerprint.is_some()
         );
 
-        let mut seen_candidate_indexes = vec![false; input.boundaries.len()];
-        let trusted_candidate_bytes = candidates
-            .iter()
-            .filter_map(|candidate| {
-                let seen = seen_candidate_indexes.get_mut(candidate.index)?;
-                if *seen {
-                    return None;
+        let expected_fingerprint = input
+            .sidecar
+            .part_fingerprint
+            .filter(|fingerprint| resume_fingerprint_is_complete(*fingerprint));
+        let fast_trusted = if let Some(expected_fingerprint) = expected_fingerprint {
+            let actual_fingerprint = match input.part_file {
+                Some(file) => self.fs.fingerprint_open_file(file).await,
+                None => self.fs.file_fingerprint(input.part_path).await,
+            };
+            match actual_fingerprint {
+                Some(actual_fingerprint)
+                    if resume_fingerprint_matches(expected_fingerprint, actual_fingerprint) =>
+                {
+                    true
                 }
-                *seen = true;
-                Some(candidate.length)
-            })
-            .sum::<u64>();
-        let part_fingerprint = input.sidecar.part_fingerprint;
-        let Some(expected_fingerprint) =
-            part_fingerprint.filter(|fingerprint| resume_fingerprint_is_complete(*fingerprint))
-        else {
+                Some(actual_fingerprint) => {
+                    log::debug!(
+                        "Resume sidecar for {} has stale part fingerprint; falling back to disk revalidation: expected={expected_fingerprint:?} actual={actual_fingerprint:?}",
+                        input.part_path.display()
+                    );
+                    false
+                }
+                None => {
+                    log::debug!(
+                        "Resume sidecar for {} could not fingerprint part file; falling back to disk revalidation",
+                        input.part_path.display()
+                    );
+                    false
+                }
+            }
+        } else {
             log::debug!(
                 "Resume sidecar for {} has no complete part fingerprint; falling back to disk revalidation",
                 input.part_path.display()
             );
-            return self
-                .revalidate_candidates_from_part(
-                    input,
-                    candidates,
-                    trusted_candidate_bytes,
-                    None,
-                    cancellation_token,
-                )
-                .await;
+            false
         };
-        let actual_fingerprint = match input.part_file {
-            Some(file) => self.fs.fingerprint_open_file(file).await,
-            None => self.fs.file_fingerprint(input.part_path).await,
-        };
-        let Some(actual_fingerprint) = actual_fingerprint else {
-            log::debug!(
-                "Resume sidecar for {} could not fingerprint part file; falling back to disk revalidation",
-                input.part_path.display()
-            );
-            return self
-                .revalidate_candidates_from_part(
-                    input,
-                    candidates,
-                    trusted_candidate_bytes,
-                    expected_fingerprint.allocated_bytes,
-                    cancellation_token,
-                )
-                .await;
-        };
-        let fingerprint_matches =
-            resume_fingerprint_matches(expected_fingerprint, actual_fingerprint);
-        if !fingerprint_matches {
-            log::debug!(
-                "Resume sidecar for {} has stale part fingerprint; falling back to disk revalidation: expected={expected_fingerprint:?} actual={actual_fingerprint:?}",
-                input.part_path.display()
-            );
-        }
 
-        if fingerprint_matches {
+        if fast_trusted {
             for candidate in candidates {
                 trust_resume_candidate(&mut validation, candidate);
             }
@@ -189,39 +169,36 @@ impl<F: FileSystem> Downloader<F> {
                 validation.trusted_count,
                 validation.trusted_bytes
             );
-        } else {
-            validation = self
-                .revalidate_candidates_from_part(
-                    input,
-                    candidates,
-                    trusted_candidate_bytes,
-                    expected_fingerprint.allocated_bytes,
-                    cancellation_token,
-                )
-                .await?;
+            mark_sidecar_source_if_trusted(&mut validation);
+            return Ok(validation);
         }
-        mark_sidecar_source_if_trusted(&mut validation);
-        Ok(validation)
-    }
 
-    pub(super) async fn revalidate_candidates_from_part(
-        &self,
-        input: SidecarValidationInput<'_>,
-        candidates: Vec<TrustedResumeChunkCandidate>,
-        trusted_candidate_bytes: u64,
-        allocated_bytes: Option<u64>,
-        cancellation_token: Option<&CancellationToken>,
-    ) -> Result<ResumeValidation> {
+        let trusted_candidate_bytes = total_candidate_bytes(&candidates, input.boundaries.len());
         revalidate_candidates_from_part(
             &self.fs,
             input,
             candidates,
             trusted_candidate_bytes,
-            allocated_bytes,
+            expected_fingerprint.and_then(|fingerprint| fingerprint.allocated_bytes),
             cancellation_token,
         )
         .await
     }
+}
+
+fn total_candidate_bytes(candidates: &[TrustedResumeChunkCandidate], boundary_count: usize) -> u64 {
+    let mut seen_candidate_indexes = vec![false; boundary_count];
+    candidates
+        .iter()
+        .filter_map(|candidate| {
+            let seen = seen_candidate_indexes.get_mut(candidate.index)?;
+            if *seen {
+                return None;
+            }
+            *seen = true;
+            Some(candidate.length)
+        })
+        .sum()
 }
 
 #[cfg(test)]

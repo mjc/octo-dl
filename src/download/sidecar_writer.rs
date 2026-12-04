@@ -2,14 +2,26 @@ use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use crate::fs::FileFingerprint;
 
-pub(in crate::download) use super::sidecar_store::sidecar_tmp_path;
 use super::sidecar_store::{ResumeSidecar, save_sidecar_atomic_sync};
 #[cfg(test)]
-use super::sidecar_store::{SidecarFailureInjection, SidecarFailurePoint, SidecarWriteStep};
+use super::sidecar_store::{SidecarFailureInjection, SidecarFailurePoint};
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn record_first_failure(slot: &Mutex<Option<io::Error>>, make_error: impl FnOnce() -> io::Error) {
+    let mut failure = lock_unpoisoned(slot);
+    if failure.is_none() {
+        *failure = Some(make_error());
+    }
+}
 
 fn fingerprint_part_sync(path: &Path) -> Option<FileFingerprint> {
     let file = std::fs::OpenOptions::new().read(true).open(path).ok()?;
@@ -117,40 +129,14 @@ impl SidecarWriterWorker {
             &snapshot,
             #[cfg(test)]
             self.failure_injection.as_ref(),
-            |step| {
-                #[cfg(test)]
-                {
-                    let point = match step {
-                        SidecarWriteStep::Write => SidecarFailurePoint::Write,
-                        SidecarWriteStep::FileSync => SidecarFailurePoint::FileSync,
-                        SidecarWriteStep::Rename => SidecarFailurePoint::Rename,
-                        SidecarWriteStep::DirectorySync => SidecarFailurePoint::DirectorySync,
-                    };
-                    super::sidecar_store::inject_failure(self.failure_injection.as_ref(), point)
-                }
-                #[cfg(not(test))]
-                {
-                    let _ = step;
-                    Ok(())
-                }
-            },
         ) {
             log::warn!(
                 "Failed to persist resume sidecar {} after verified chunk sync: {err}",
                 self.path.display()
             );
-            let mut failure = self
-                .failure
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if failure.is_none() {
-                *failure = Some(crate::fs::contextualize_io_error(
-                    "persist resume sidecar",
-                    &self.path,
-                    err,
-                ));
-            }
-            drop(failure);
+            record_first_failure(&self.failure, || {
+                crate::fs::contextualize_io_error("persist resume sidecar", &self.path, err)
+            });
             return false;
         }
         self.last_persisted_generation = Some(generation);
@@ -163,9 +149,7 @@ impl SidecarWriterWorker {
         loop {
             let request = {
                 let (lock, condvar) = &*self.queue;
-                let guard = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let guard = lock_unpoisoned(lock);
                 let mut guard = condvar
                     .wait_while(guard, |queue| {
                         queue.pending.is_none() && !queue.finish_requested && !queue.abort_requested
@@ -186,31 +170,12 @@ impl SidecarWriterWorker {
                 self.failure_injection.as_ref(),
                 SidecarFailurePoint::WorkerDisconnect,
             ) {
-                let mut failure = self
-                    .failure
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if failure.is_none() {
-                    *failure = Some(error);
-                }
-                drop(failure);
-                let mut queue = self
-                    .queue
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                queue.abort_requested = true;
-                drop(queue);
+                record_first_failure(&self.failure, || error);
+                lock_unpoisoned(&self.queue.0).abort_requested = true;
                 return;
             }
             if !self.persist_snapshot(request.generation, request.snapshot, request.allow_equal) {
-                let mut queue = self
-                    .queue
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                queue.abort_requested = true;
-                drop(queue);
+                lock_unpoisoned(&self.queue.0).abort_requested = true;
                 break;
             }
         }
@@ -300,15 +265,11 @@ impl LazySidecarWriter {
         snapshot: ResumeSidecar,
         allow_equal: bool,
     ) {
-        self.queue
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(SidecarWriteRequest {
-                generation,
-                snapshot,
-                allow_equal,
-            });
+        lock_unpoisoned(&self.queue.0).push(SidecarWriteRequest {
+            generation,
+            snapshot,
+            allow_equal,
+        });
         self.queue.1.notify_one();
     }
 
@@ -334,11 +295,7 @@ impl LazySidecarWriter {
             SidecarWriterShutdown::Flush => false,
         };
         let exited_early = {
-            let mut queue = self
-                .queue
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut queue = lock_unpoisoned(&self.queue.0);
             let already_aborted = queue.abort_requested;
             if abort {
                 queue.abort_requested = true;
@@ -351,58 +308,34 @@ impl LazySidecarWriter {
             !abort && already_aborted
         };
         if exited_early {
-            let mut failure = self
-                .failure
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if failure.is_none() {
-                *failure = Some(io::Error::new(
+            record_first_failure(&self.failure, || {
+                io::Error::new(
                     io::ErrorKind::BrokenPipe,
                     "sidecar writer worker exited before flush",
-                ));
-            }
+                )
+            });
         }
-        let worker = self
-            .worker
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let worker = lock_unpoisoned(&self.worker).take();
         if let Some(worker) = worker {
             let joined = tokio::task::spawn_blocking(move || worker.join()).await;
             if joined.is_err() || joined.is_ok_and(|result| result.is_err()) {
-                let mut failure = self
-                    .failure
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if failure.is_none() {
-                    *failure = Some(io::Error::other("sidecar writer worker panicked"));
-                }
+                record_first_failure(&self.failure, || {
+                    io::Error::other("sidecar writer worker panicked")
+                });
             }
         }
-        self.failure
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .map_or(Ok(()), Err)
+        lock_unpoisoned(&self.failure).take().map_or(Ok(()), Err)
     }
 }
 
 impl Drop for LazySidecarWriter {
     fn drop(&mut self) {
-        let mut queue = self
-            .queue
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut queue = lock_unpoisoned(&self.queue.0);
         queue.abort_requested = true;
         queue.pending = None;
         self.queue.1.notify_all();
         drop(queue);
-        let worker = self
-            .worker
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let worker = lock_unpoisoned(&self.worker).take();
         if let Some(worker) = worker {
             let _ = worker.join();
         }

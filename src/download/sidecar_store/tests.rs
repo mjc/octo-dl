@@ -123,15 +123,11 @@ fn sidecar_save_cleans_up_temp_file_on_write_failure() {
     let temp_path = sidecar_tmp_path(&paths.sidecar);
     let sidecar = sidecar_for_chunk(42, [9u8; 8], 0, [1u8; 16]);
 
-    let error = save_sidecar_atomic_sync(&paths.sidecar, &sidecar, None, |step| {
-        if matches!(step, SidecarWriteStep::Write) {
-            return Err(std::io::Error::other("injected write step failure"));
-        }
-        Ok(())
-    })
-    .expect_err("injected write failure must surface");
+    let injection = Arc::new(Mutex::new(Some(SidecarFailurePoint::Write)));
+    let error = save_sidecar_atomic_sync(&paths.sidecar, &sidecar, Some(&injection))
+        .expect_err("injected write failure must surface");
 
-    assert!(error.to_string().contains("injected write step failure"));
+    assert!(error.to_string().contains("injected Write failure"));
     assert!(
         !temp_path.exists(),
         "temporary sidecar must be removed on failure"

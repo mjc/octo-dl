@@ -76,10 +76,9 @@ impl RevalidationAccumulator {
 
 struct BlockingRevalidationTask {
     file: std::fs::File,
-    boundaries: Vec<mega::MegaChunk>,
     aes_key: [u8; 16],
     aes_iv: [u8; 8],
-    candidates: Vec<TrustedResumeChunkCandidate>,
+    candidates: Vec<(TrustedResumeChunkCandidate, Option<mega::MegaChunk>)>,
     trusted_candidate_bytes: u64,
     validation: ResumeValidation,
     cancellation_token: Option<CancellationToken>,
@@ -90,11 +89,7 @@ fn revalidate_candidates_blocking(
     task: BlockingRevalidationTask,
 ) -> Result<(ResumeValidation, usize, usize)> {
     let BlockingRevalidationTask {
-        #[cfg(not(unix))]
-        mut file,
-        #[cfg(unix)]
         file,
-        boundaries,
         aes_key,
         aes_iv,
         candidates,
@@ -106,7 +101,7 @@ fn revalidate_candidates_blocking(
     let mut buffer = vec![0; REVALIDATION_BUFFER_BYTES];
     let mut accumulator = RevalidationAccumulator::new(validation);
 
-    for candidate in candidates {
+    for (candidate, boundary) in candidates {
         if cancellation_token
             .as_ref()
             .is_some_and(CancellationToken::is_cancelled)
@@ -117,25 +112,16 @@ fn revalidate_candidates_blocking(
             continue;
         }
 
-        let trusted = match boundaries.get(candidate.index) {
+        let trusted = match boundary {
             None => false,
-            Some(&boundary) => {
+            Some(boundary) => {
                 match compute_chunk_mac_blocking(
                     boundary,
                     &aes_key,
                     aes_iv,
                     &mut buffer,
                     cancellation_token.as_ref(),
-                    |offset, read_buffer| {
-                        #[cfg(unix)]
-                        {
-                            read_exact_at_std_file(&file, offset, read_buffer)
-                        }
-                        #[cfg(not(unix))]
-                        {
-                            read_exact_at_std_file(&mut file, offset, read_buffer)
-                        }
-                    },
+                    |offset, read_buffer| read_exact_at_std_file(&file, offset, read_buffer),
                     |read_len_u64| {
                         if let Some(tx) = progress_tx.as_ref()
                             && tx
@@ -186,9 +172,15 @@ async fn revalidate_candidates_from_open_file(
         .progress
         .map(|_| mpsc::channel::<RevalidationProgressEvent>(256))
         .unzip();
+    let candidates = candidates
+        .into_iter()
+        .map(|candidate| {
+            let boundary = input.boundaries.get(candidate.index).copied();
+            (candidate, boundary)
+        })
+        .collect();
     let task = BlockingRevalidationTask {
         file: std_file,
-        boundaries: input.boundaries.to_vec(),
         aes_key: *input.aes_key,
         aes_iv: *input.aes_iv,
         candidates,

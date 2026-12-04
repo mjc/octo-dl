@@ -92,8 +92,12 @@ impl<F: FileSystem> Downloader<F> {
             progress.on_resume_reused(path, resume_validation.trusted_count, trusted_bytes);
         }
 
-        let trusted_for_download: Arc<[Option<[u8; 16]>]> =
-            resume_validation.trusted_chunks.clone().into();
+        let resume_tracker = ResumeTracker::new(
+            node.size(),
+            expected_condensed_mac,
+            &resume_validation.trusted_chunks,
+        );
+        let trusted_for_download: Arc<[Option<[u8; 16]>]> = resume_validation.trusted_chunks.into();
         let callback_state = Arc::new(DownloadCallbackState::new(
             ProgressCallbackState::new(
                 path.to_string(),
@@ -102,11 +106,7 @@ impl<F: FileSystem> Downloader<F> {
                 Arc::clone(progress),
             ),
             ChunkVerifiedState::new(
-                ResumeTracker::new(
-                    node.size(),
-                    expected_condensed_mac,
-                    resume_validation.trusted_chunks,
-                ),
+                resume_tracker,
                 LazySidecarWriter::new(sidecar_path.to_path_buf(), part_path.to_path_buf())?,
             ),
         ));

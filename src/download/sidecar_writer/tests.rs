@@ -186,7 +186,7 @@ async fn sidecar_writer_rejects_preexisting_temp_symlink() {
 
     let dir = tempfile::tempdir().unwrap();
     let sidecar_path = dir.path().join("file.bin.part.postcard");
-    let temp_path = super::sidecar_tmp_path(&sidecar_path);
+    let temp_path = super::super::sidecar_store::sidecar_tmp_path(&sidecar_path);
     let target_path = dir.path().join("target");
     let part_path = dir.path().join("file.bin.part");
     let snapshot = sidecar_for_chunk(42, [9u8; 8], 0, [1u8; 16]);

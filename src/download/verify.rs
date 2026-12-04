@@ -1,6 +1,4 @@
-use std::fmt::Write as _;
 use std::path::Path;
-use std::sync::Arc;
 
 use tokio_util::compat::TokioAsyncReadCompatExt;
 use tokio_util::sync::CancellationToken;
@@ -38,25 +36,23 @@ pub(super) enum ChunkMacError {
     Io(std::io::Error),
 }
 
-#[cfg(unix)]
 pub(super) fn read_exact_at_std_file(
     file: &std::fs::File,
     offset: u64,
     buf: &mut [u8],
 ) -> std::io::Result<()> {
-    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
-}
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+    }
+    #[cfg(not(unix))]
+    {
+        use std::io::{Read, Seek};
 
-#[cfg(not(unix))]
-pub(super) fn read_exact_at_std_file(
-    file: &mut std::fs::File,
-    offset: u64,
-    buf: &mut [u8],
-) -> std::io::Result<()> {
-    use std::io::{Read, Seek};
-
-    file.seek(std::io::SeekFrom::Start(offset))?;
-    file.read_exact(buf)
+        let mut file = file;
+        file.seek(std::io::SeekFrom::Start(offset))?;
+        file.read_exact(buf)
+    }
 }
 
 pub(super) fn compute_chunk_mac_blocking<F, P>(
@@ -113,9 +109,6 @@ async fn compute_completed_file_mac_from_file(
     };
     let handle = tokio::task::spawn_blocking(move || -> Result<[u8; 8]> {
         let mut condensed_mac = mega::MegaCondensedMac::new(&aes_key);
-        #[cfg(not(unix))]
-        let mut file = std::fs::File::open(&final_path)?;
-        #[cfg(unix)]
         let file = std::fs::File::open(&final_path)?;
         let mut buffer = vec![0; REVALIDATION_BUFFER_BYTES];
         for boundary in mega::mega_chunk_boundaries_iter(file_size) {
@@ -125,16 +118,7 @@ async fn compute_completed_file_mac_from_file(
                 aes_iv,
                 &mut buffer,
                 None,
-                |offset, read_buffer| {
-                    #[cfg(unix)]
-                    {
-                        read_exact_at_std_file(&file, offset, read_buffer)
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        read_exact_at_std_file(&mut file, offset, read_buffer)
-                    }
-                },
+                |offset, read_buffer| read_exact_at_std_file(&file, offset, read_buffer),
                 |read_len| {
                     if let Some(tx) = progress_tx.as_ref() {
                         let _ = tx.blocking_send(read_len);
@@ -167,7 +151,7 @@ impl<F: FileSystem> Downloader<F> {
         &self,
         node: &mega::Node,
         target: &ResolvedOutputTarget,
-        progress: &Arc<dyn DownloadProgress>,
+        progress: &dyn DownloadProgress,
     ) -> Result<Option<FileStats>> {
         self.validate_config()?;
         let logical_path = target.logical_path();
@@ -180,7 +164,7 @@ impl<F: FileSystem> Downloader<F> {
         {
             return Ok(None);
         }
-        match self.verify_completed_file_target(node, target, None).await {
+        match Self::verify_completed_file_mac(node, target, None).await {
             Ok(verified) => {
                 let stats = FileStats {
                     size: verified.bytes,
@@ -243,60 +227,41 @@ impl<F: FileSystem> Downloader<F> {
         progress: Option<&dyn DownloadProgress>,
     ) -> Result<CompletedFileVerify> {
         let logical_path = target.logical_path();
-        let final_path = target.direct_path();
-        let size = self.fs.file_size(final_path).await.ok_or_else(|| {
-            let mut message =
-                String::with_capacity("Completed file is missing: ".len() + logical_path.len());
-            message.push_str("Completed file is missing: ");
-            message.push_str(logical_path);
-            Error::Download(message)
-        })?;
+        let size = self
+            .fs
+            .file_size(target.direct_path())
+            .await
+            .ok_or_else(|| Error::Download(format!("Completed file is missing: {logical_path}")))?;
         if size != node.size() {
-            let mut message = String::with_capacity(
-                "Completed file size mismatch for : local= remote=".len() + logical_path.len() + 40,
-            );
-            let _ = write!(
-                message,
+            return Err(Error::Download(format!(
                 "Completed file size mismatch for {logical_path}: local={size} remote={}",
                 node.size()
-            );
-            return Err(Error::Download(message));
+            )));
         }
+        Self::verify_completed_file_mac(node, target, progress).await
+    }
 
+    async fn verify_completed_file_mac(
+        node: &mega::Node,
+        target: &ResolvedOutputTarget,
+        progress: Option<&dyn DownloadProgress>,
+    ) -> Result<CompletedFileVerify> {
+        let logical_path = target.logical_path();
         let aes_iv = node.aes_iv().ok_or(mega::Error::MissingNodeAesIv)?;
-        let expected_mac = *node
-            .condensed_mac()
-            .ok_or(mega::Error::MissingCondensedMac)?;
-        let actual_mac = self
-            .compute_completed_file_mac(
-                final_path,
-                node,
-                *aes_iv,
-                progress.map(|p| (logical_path, p)),
-            )
-            .await?;
-        if actual_mac != expected_mac {
+        let expected = expected_mac(node)?;
+        let actual_mac = compute_completed_file_mac_from_file(
+            target.direct_path(),
+            node.size(),
+            node.aes_key(),
+            aes_iv,
+            progress.map(|p| (logical_path, p)),
+        )
+        .await?;
+        if actual_mac != expected {
             return Err(Error::Mega(mega::Error::CondensedMacMismatch));
         }
 
-        Ok(CompletedFileVerify { bytes: size })
-    }
-
-    async fn compute_completed_file_mac(
-        &self,
-        final_path: &Path,
-        node: &mega::Node,
-        aes_iv: [u8; 8],
-        progress: Option<(&str, &dyn DownloadProgress)>,
-    ) -> Result<[u8; 8]> {
-        compute_completed_file_mac_from_file(
-            final_path,
-            node.size(),
-            node.aes_key(),
-            &aes_iv,
-            progress,
-        )
-        .await
+        Ok(CompletedFileVerify { bytes: node.size() })
     }
 }
 

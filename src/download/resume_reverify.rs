@@ -5,9 +5,8 @@ use crate::fs::FileSystem;
 
 use super::callbacks::DownloadProgress;
 use super::downloader::Downloader;
-use super::resume_tracker::ResumeTracker;
-use super::resume_validation::{ResumeReverify, ResumeValidation};
-use super::sidecar_store::save_sidecar_atomic;
+use super::resume_validation::{CURRENT_RESUME_SIDECAR_VERSION, ResumeReverify, ResumeValidation};
+use super::sidecar_store::{ResumeSidecar, VerifiedChunks, save_sidecar_atomic};
 use super::verify::expected_mac;
 
 impl<F: FileSystem> Downloader<F> {
@@ -84,15 +83,16 @@ async fn persist_revalidated_sidecar<F: FileSystem>(
     expected_condensed_mac: [u8; 8],
     validation: &ResumeValidation,
 ) -> Result<()> {
-    let mut snapshot = ResumeTracker::new(
-        file_size,
-        expected_condensed_mac,
-        validation.trusted_chunks.clone(),
-    )
-    .snapshot();
-    snapshot.part_fingerprint = match part_file {
+    let part_fingerprint = match part_file {
         Some(file) => fs.fingerprint_open_file(file).await,
         None => fs.file_fingerprint(part_path).await,
+    };
+    let snapshot = ResumeSidecar {
+        version: CURRENT_RESUME_SIDECAR_VERSION,
+        file_size,
+        expected_condensed_mac,
+        verified_chunks: VerifiedChunks::from_chunk_macs(&validation.trusted_chunks),
+        part_fingerprint,
     };
     save_sidecar_atomic(sidecar_path, &snapshot).await?;
     Ok(())

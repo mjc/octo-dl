@@ -60,7 +60,10 @@ impl<F: FileSystem> Downloader<F> {
         // trusted path. With no configured root, preserve the historical
         // direct-path API for library callers.
         let target = self.resolve_output_target(path)?;
-        if let Some(stats) = self.complete_existing_file(node, &target, progress).await? {
+        if let Some(stats) = self
+            .complete_existing_file(node, &target, progress.as_ref())
+            .await?
+        {
             return Ok(stats);
         }
 
@@ -81,30 +84,19 @@ impl<F: FileSystem> Downloader<F> {
         let validated_part_file = part_file.try_clone().await?;
         let callbacks: Arc<dyn mega::ParallelDownloadCallbacks> = callback_state.clone();
 
-        let download_result = if let Some(token) = cancellation_token {
-            let download_fut = self
-                .client
-                .download_node_parallel_resumable_to_file_with_callbacks(
-                    node,
-                    part_file,
-                    self.config.chunks_per_file.get(),
-                    Some(self.config.mega_chunks_per_request.get()),
-                    Arc::clone(&trusted_for_download),
-                    Some(callbacks),
-                );
-            await_download_or_cancel(download_fut, token).await
-        } else {
-            self.client
-                .download_node_parallel_resumable_to_file_with_callbacks(
-                    node,
-                    part_file,
-                    self.config.chunks_per_file.get(),
-                    Some(self.config.mega_chunks_per_request.get()),
-                    trusted_for_download,
-                    Some(callbacks),
-                )
-                .await
-                .map_err(crate::error::Error::Mega)
+        let download_fut = self
+            .client
+            .download_node_parallel_resumable_to_file_with_callbacks(
+                node,
+                part_file,
+                self.config.chunks_per_file.get(),
+                Some(self.config.mega_chunks_per_request.get()),
+                trusted_for_download,
+                Some(callbacks),
+            );
+        let download_result = match cancellation_token {
+            Some(token) => await_download_or_cancel(download_fut, token).await,
+            None => download_fut.await.map_err(crate::error::Error::Mega),
         };
         let result = self
             .finish_download_result(
@@ -115,7 +107,7 @@ impl<F: FileSystem> Downloader<F> {
                     reused_bytes: trusted_bytes,
                     stats: &callback_state.progress.stats,
                     chunk_verified: &callback_state.chunk_verified,
-                    progress,
+                    progress: progress.as_ref(),
                 },
                 download_result,
             )

@@ -56,6 +56,20 @@ impl VerifiedChunks {
                 .collect(),
         )
     }
+
+    pub(in crate::download) fn from_chunk_macs(chunk_macs: &[Option<[u8; 16]>]) -> Self {
+        Self(
+            chunk_macs
+                .iter()
+                .enumerate()
+                .filter_map(|(position, mac)| {
+                    let mac = (*mac)?;
+                    let index = u32::try_from(position).expect("verified chunk index fits in u32");
+                    Some(VerifiedChunkRecord { index, mac })
+                })
+                .collect(),
+        )
+    }
 }
 
 impl std::ops::Deref for VerifiedChunks {
@@ -152,14 +166,13 @@ pub(super) fn reject_symlink(path: &Path, metadata: &std::fs::Metadata) -> io::R
 
 pub(super) async fn save_sidecar_atomic(path: &Path, sidecar: &ResumeSidecar) -> io::Result<()> {
     let path = path.to_path_buf();
-    let sidecar = sidecar.clone();
+    let data = serialize_sidecar(sidecar)?;
     tokio::task::spawn_blocking(move || {
-        save_sidecar_atomic_sync(
+        save_sidecar_bytes_atomic_sync(
             &path,
-            &sidecar,
+            &data,
             #[cfg(test)]
             None,
-            |_| Ok(()),
         )
     })
     .await
@@ -174,14 +187,6 @@ pub(super) enum SidecarFailurePoint {
     Rename,
     DirectorySync,
     WorkerDisconnect,
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum SidecarWriteStep {
-    Write,
-    FileSync,
-    Rename,
-    DirectorySync,
 }
 
 #[cfg(test)]
@@ -209,7 +214,20 @@ pub(super) fn save_sidecar_atomic_sync(
     path: &Path,
     sidecar: &ResumeSidecar,
     #[cfg(test)] injection: Option<&SidecarFailureInjection>,
-    mut before: impl FnMut(SidecarWriteStep) -> io::Result<()>,
+) -> io::Result<()> {
+    let data = serialize_sidecar(sidecar)?;
+    save_sidecar_bytes_atomic_sync(
+        path,
+        &data,
+        #[cfg(test)]
+        injection,
+    )
+}
+
+fn save_sidecar_bytes_atomic_sync(
+    path: &Path,
+    data: &[u8],
+    #[cfg(test)] injection: Option<&SidecarFailureInjection>,
 ) -> io::Result<()> {
     let tmp = sidecar_tmp_path(path);
     match std::fs::symlink_metadata(&tmp) {
@@ -217,7 +235,6 @@ pub(super) fn save_sidecar_atomic_sync(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let data = serialize_sidecar(sidecar)?;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -228,30 +245,15 @@ pub(super) fn save_sidecar_atomic_sync(
     let mut file = options.open(&tmp)?;
     let result = (|| -> io::Result<()> {
         #[cfg(test)]
-        {
-            if let Some(injection) = injection {
-                inject_failure(Some(injection), SidecarFailurePoint::Write)?;
-            }
-        }
-        before(SidecarWriteStep::Write)?;
-        std::io::Write::write_all(&mut file, &data)?;
+        inject_failure(injection, SidecarFailurePoint::Write)?;
+        std::io::Write::write_all(&mut file, data)?;
         std::io::Write::flush(&mut file)?;
         #[cfg(test)]
-        {
-            if let Some(injection) = injection {
-                inject_failure(Some(injection), SidecarFailurePoint::FileSync)?;
-            }
-        }
-        before(SidecarWriteStep::FileSync)?;
+        inject_failure(injection, SidecarFailurePoint::FileSync)?;
         file.sync_data()?;
         drop(file);
         #[cfg(test)]
-        {
-            if let Some(injection) = injection {
-                inject_failure(Some(injection), SidecarFailurePoint::Rename)?;
-            }
-        }
-        before(SidecarWriteStep::Rename)?;
+        inject_failure(injection, SidecarFailurePoint::Rename)?;
         std::fs::rename(&tmp, path)?;
         Ok(())
     })();
@@ -262,12 +264,7 @@ pub(super) fn save_sidecar_atomic_sync(
 
     let parent = crate::fs::parent_or_current_dir(path);
     #[cfg(test)]
-    {
-        if let Some(injection) = injection {
-            inject_failure(Some(injection), SidecarFailurePoint::DirectorySync)?;
-        }
-    }
-    before(SidecarWriteStep::DirectorySync)?;
+    inject_failure(injection, SidecarFailurePoint::DirectorySync)?;
     crate::fs::sync_directory(parent)
 }
 

@@ -14,10 +14,8 @@ use super::collect::{
 };
 use super::inspect::{InspectedLocalFile, inspect_local_file as inspect_local_file_with_fs};
 use super::path::{
-    DownloadRoot, RelativeOutputPath, ResolvedOutputTarget, ValidatedOutputPath,
-    has_reserved_artifact_name,
+    DownloadRoot, RelativeOutputPath, ResolvedOutputTarget, has_reserved_artifact_name,
 };
-use super::sidecar;
 
 /// Fetches public-link metadata with a fresh anonymous MEGA client.
 ///
@@ -32,24 +30,6 @@ use super::sidecar;
 pub async fn fetch_public_nodes(http: &reqwest::Client, url: &str) -> Result<mega::Nodes> {
     let client = mega::Client::builder().build(http.clone())?;
     client.fetch_public_nodes(url).await.map_err(Error::Mega)
-}
-
-/// Deletes resumable download artifacts for a final output path.
-///
-/// # Errors
-///
-/// Returns an error when an artifact cannot be removed.
-pub async fn delete_resume_artifacts(path: &str) -> io::Result<()> {
-    sidecar::delete_resume_artifacts_for_path(path).await
-}
-
-/// Deletes the final output and resumable download artifacts for a path.
-///
-/// # Errors
-///
-/// Returns an error when an artifact cannot be removed.
-pub async fn delete_download_artifacts(path: &str) -> io::Result<()> {
-    sidecar::delete_download_artifacts_for_path(path).await
 }
 
 /// Core downloader that handles MEGA file downloads.
@@ -77,46 +57,33 @@ impl<F: FileSystem> Downloader<F> {
         self.config.validate().map_err(Error::from)
     }
 
-    /// Validates a configured relative output path without allowing it to
-    /// escape the configured download root.
-    pub(super) fn validate_output_path(&self, path: &str) -> Result<ValidatedOutputPath> {
-        if has_reserved_artifact_name(std::path::Path::new(path)) {
+    /// Validates an output path and resolves its direct filesystem target in a
+    /// single pass without allowing it to escape the configured download root.
+    pub(super) fn resolve_output_target(&self, path: &str) -> Result<ResolvedOutputTarget> {
+        let output_path = std::path::Path::new(path);
+        if has_reserved_artifact_name(output_path) {
             return Err(Error::Download(
                 "output path uses a reserved download artifact name".into(),
             ));
         }
-        let Some(root) = self.config.path.as_deref() else {
-            return Ok(ValidatedOutputPath::Direct(std::path::PathBuf::from(path)));
-        };
-        let root = DownloadRoot::new(root).map_err(|message| Error::Download(message.into()))?;
-        let output =
-            RelativeOutputPath::new(path).map_err(|message| Error::Download(message.into()))?;
-        root.validate_existing_ancestors(&output)
-            .map_err(|error| Error::Download(error.to_string()))?;
-        Ok(ValidatedOutputPath::Relative(output))
-    }
-
-    pub(super) fn resolve_output_path_for_direct_io(
-        &self,
-        path: &ValidatedOutputPath,
-    ) -> Result<std::path::PathBuf> {
-        match path {
-            ValidatedOutputPath::Direct(_) => Ok(path.as_path().to_path_buf()),
-            ValidatedOutputPath::Relative(path) => {
-                let root = self.config.path.as_deref().ok_or_else(|| {
-                    Error::Download("validated relative output path has no download root".into())
-                })?;
-                let root =
-                    DownloadRoot::new(root).map_err(|message| Error::Download(message.into()))?;
-                root.resolve_absolute(path)
-                    .map_err(|error| Error::Download(error.to_string()))
+        let direct_path = match self.config.path.as_deref() {
+            None => output_path.to_path_buf(),
+            Some(root) => {
+                let root = DownloadRoot::new(std::path::Path::new(root))
+                    .map_err(|message| Error::Download(message.into()))?;
+                let output = RelativeOutputPath::new(output_path)
+                    .map_err(|message| Error::Download(message.into()))?;
+                root.resolve_absolute(&output).map_err(|error| {
+                    if error.kind() == io::ErrorKind::PermissionDenied {
+                        Error::Download(
+                            "output path resolves outside the configured download root".into(),
+                        )
+                    } else {
+                        Error::Download(error.to_string())
+                    }
+                })?
             }
-        }
-    }
-
-    pub(super) fn resolve_output_target(&self, path: &str) -> Result<ResolvedOutputTarget> {
-        let validated = self.validate_output_path(path)?;
-        let direct_path = self.resolve_output_path_for_direct_io(&validated)?;
+        };
         Ok(ResolvedOutputTarget::from_direct_path(path, direct_path))
     }
 
@@ -238,14 +205,15 @@ mod tests {
 
         assert!(
             downloader
-                .validate_output_path("linked/payload.bin")
+                .resolve_output_target("linked/payload.bin")
                 .is_err(),
             "a path resolving through a symlink outside the configured root must be rejected"
         );
-        let valid_path = downloader
-            .validate_output_path("nested/payload.bin")
+        let valid_target = downloader
+            .resolve_output_target("nested/payload.bin")
             .expect("safe relative path should be accepted");
-        assert_eq!(valid_path.as_path(), Path::new("nested/payload.bin"));
+        assert_eq!(valid_target.logical_path(), "nested/payload.bin");
+        assert!(valid_target.direct_path().ends_with("nested/payload.bin"));
     }
 
     #[cfg(unix)]

@@ -45,7 +45,7 @@ fn download_callbacks_request_durable_chunk_syncs() {
     let callbacks = DownloadCallbackState::new(
         ProgressCallbackState::new("file.bin".to_string(), 1024, 0, Arc::new(NoProgress)),
         ChunkVerifiedState::new(
-            ResumeTracker::new(1024, [0; 8], vec![None; 1]),
+            ResumeTracker::new(1024, [0; 8], &[None; 1]),
             LazySidecarWriter::new("file.bin.part.postcard".into(), "file.bin.part".into())
                 .expect("sidecar writer should start"),
         ),
@@ -88,7 +88,7 @@ async fn chunk_verified_persists_sidecar_after_each_chunk() {
         .expect("sidecar writer should start");
     let persist_events = writer.persist_event_listener();
     let verified = ChunkVerifiedState::new(
-        ResumeTracker::new(file_size, [9_u8; 8], vec![None; boundaries.len()]),
+        ResumeTracker::new(file_size, [9_u8; 8], &vec![None; boundaries.len()]),
         writer,
     );
 
@@ -134,7 +134,7 @@ async fn chunk_verified_flush_persists_queued_sidecar_updates() {
         .unwrap();
 
     let verified = ChunkVerifiedState::new(
-        ResumeTracker::new(file_size, [9_u8; 8], vec![None; boundaries.len()]),
+        ResumeTracker::new(file_size, [9_u8; 8], &vec![None; boundaries.len()]),
         LazySidecarWriter::new(sidecar_path.clone(), part_path.clone())
             .expect("sidecar writer should start"),
     );
@@ -168,7 +168,7 @@ async fn chunk_verified_replaces_existing_sidecar_record_without_duplication() {
         .unwrap();
 
     let verified = ChunkVerifiedState::new(
-        ResumeTracker::new(300_000, [9_u8; 8], vec![None; 1]),
+        ResumeTracker::new(300_000, [9_u8; 8], &[None; 1]),
         LazySidecarWriter::new(sidecar_path.clone(), part_path)
             .expect("sidecar writer should start"),
     );
@@ -200,7 +200,7 @@ async fn chunk_verified_flush_keeps_sidecar_chunks_sorted_after_out_of_order_mar
         .unwrap();
 
     let verified = ChunkVerifiedState::new(
-        ResumeTracker::new(file_size, [9_u8; 8], vec![None; boundaries.len()]),
+        ResumeTracker::new(file_size, [9_u8; 8], &vec![None; boundaries.len()]),
         LazySidecarWriter::new(sidecar_path.clone(), part_path)
             .expect("sidecar writer should start"),
     );
