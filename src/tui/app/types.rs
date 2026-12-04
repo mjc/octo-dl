@@ -5,19 +5,18 @@ use crate::DownloadConfig;
 use crate::core::{FileId, PackageId};
 use crate::tui::dashboard::SharedDashboardSnapshot;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Popup {
     None,
     Login,
     Config,
-    Confirm,
+    Confirm(ConfirmAction),
     Sort,
     Help,
     ErrorDetail,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConfirmAction {
     DeleteFile(FileId),
     DeletePackage(PackageId),

@@ -84,12 +84,10 @@ pub(super) fn select_last_file(app: &mut App) {
 pub(super) fn reset_selected(app: &mut App) {
     match app.selected_row() {
         Some(TuiRow::Package(package_id)) => {
-            app.pending_confirmation = Some(ConfirmAction::ResetPackage(package_id));
-            app.popup = Popup::Confirm;
+            app.popup = Popup::Confirm(ConfirmAction::ResetPackage(package_id));
         }
         Some(TuiRow::File { file_id, .. }) => {
-            app.pending_confirmation = Some(ConfirmAction::ResetFile(file_id));
-            app.popup = Popup::Confirm;
+            app.popup = Popup::Confirm(ConfirmAction::ResetFile(file_id));
         }
         None => {}
     }
@@ -98,12 +96,10 @@ pub(super) fn reset_selected(app: &mut App) {
 pub(super) fn delete_selected(app: &mut App) {
     match app.selected_row() {
         Some(TuiRow::Package(package_id)) => {
-            app.pending_confirmation = Some(ConfirmAction::DeletePackage(package_id));
-            app.popup = Popup::Confirm;
+            app.popup = Popup::Confirm(ConfirmAction::DeletePackage(package_id));
         }
         Some(TuiRow::File { file_id, .. }) => {
-            app.pending_confirmation = Some(ConfirmAction::DeleteFile(file_id));
-            app.popup = Popup::Confirm;
+            app.popup = Popup::Confirm(ConfirmAction::DeleteFile(file_id));
         }
         None => {}
     }

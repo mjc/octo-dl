@@ -249,7 +249,7 @@ pub fn handle_paste(app: &mut App, text: &str) {
                 app.login.error = None;
             }
         }
-        Popup::Config | Popup::Confirm | Popup::Sort | Popup::Help | Popup::ErrorDetail => {}
+        Popup::Config | Popup::Confirm(_) | Popup::Sort | Popup::Help | Popup::ErrorDetail => {}
         Popup::None => {
             // Append pasted text to URL input, replacing newlines with spaces
             if !app.url_input_active {

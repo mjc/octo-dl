@@ -1348,7 +1348,7 @@ impl ScenarioHarness {
                 .expect("cursor position should be readable"),
             selected_row: self.app.selected_row(),
             url_input_active: self.app.url_input_active,
-            popup: self.app.popup,
+            popup: self.app.popup.clone(),
             status: self.app.status.clone(),
         }
     }

@@ -27,7 +27,7 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
     match app.popup {
         Popup::None => {}
         Popup::Login => popup::draw_login_popup(frame, app),
-        Popup::Confirm => popup::draw_confirm_popup(frame, app),
+        Popup::Confirm(_) => popup::draw_confirm_popup(frame, app),
         Popup::Config => popup::draw_config_popup(frame, app),
         Popup::Sort => popup::draw_sort_popup(frame, app),
         Popup::Help => popup::draw_help_popup(frame),
@@ -825,8 +825,7 @@ mod tests {
             downloaded: 0,
             status: FileStatus::Queued,
         });
-        app.popup = Popup::Confirm;
-        app.pending_confirmation = Some(ConfirmAction::DeleteFile("danger.bin".to_string().into()));
+        app.popup = Popup::Confirm(ConfirmAction::DeleteFile("danger.bin".to_string().into()));
 
         let rendered = render_text(&mut app);
 

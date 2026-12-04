@@ -3,7 +3,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Row, Table, Wrap};
 
-use crate::tui::app::{App, ConfigField, ConfirmAction, LoginField, SortField, SortKey};
+use crate::tui::app::{App, ConfigField, ConfirmAction, LoginField, Popup, SortField, SortKey};
 
 use super::truncate_end;
 
@@ -278,14 +278,14 @@ pub(super) fn draw_confirm_popup(frame: &mut ratatui::Frame, app: &App) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let (action, target, name) = match app.pending_confirmation.as_ref() {
-        Some(ConfirmAction::DeleteFile(id)) => (
+    let (action, target, name) = match &app.popup {
+        Popup::Confirm(ConfirmAction::DeleteFile(id)) => (
             "Delete",
             "file",
             app.visible_file_ref(id)
                 .map_or_else(|| id.to_string(), |file| file.name().to_string()),
         ),
-        Some(ConfirmAction::DeletePackage(id)) => (
+        Popup::Confirm(ConfirmAction::DeletePackage(id)) => (
             "Delete",
             "package",
             app.core_state
@@ -293,13 +293,13 @@ pub(super) fn draw_confirm_popup(frame: &mut ratatui::Frame, app: &App) {
                 .get(id)
                 .map_or_else(|| id.to_string(), |package| package.display_name.clone()),
         ),
-        Some(ConfirmAction::ResetFile(id)) => (
+        Popup::Confirm(ConfirmAction::ResetFile(id)) => (
             "Reset",
             "file",
             app.visible_file_ref(id)
                 .map_or_else(|| id.to_string(), |file| file.name().to_string()),
         ),
-        Some(ConfirmAction::ResetPackage(id)) => (
+        Popup::Confirm(ConfirmAction::ResetPackage(id)) => (
             "Reset",
             "package",
             app.core_state
@@ -307,7 +307,7 @@ pub(super) fn draw_confirm_popup(frame: &mut ratatui::Frame, app: &App) {
                 .get(id)
                 .map_or_else(|| id.to_string(), |package| package.display_name.clone()),
         ),
-        None => ("Confirm", "item", String::new()),
+        _ => ("Confirm", "item", String::new()),
     };
 
     let lines = vec![

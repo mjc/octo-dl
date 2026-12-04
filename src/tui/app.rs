@@ -92,7 +92,6 @@ pub(super) enum PendingSessionPersistence {
 
 pub struct App {
     pub popup: Popup,
-    pub pending_confirmation: Option<ConfirmAction>,
     pub should_quit: bool,
     pub quit_policy: QuitPolicy,
     // Auth

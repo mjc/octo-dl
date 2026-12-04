@@ -123,7 +123,6 @@ impl App {
         let (token_tx, token_rx) = mpsc::channel::<super::TokenMessage>(256);
         Self {
             popup: super::Popup::None,
-            pending_confirmation: None,
             should_quit: false,
             quit_policy: super::QuitPolicy::from_bool(quit_enabled),
             login: super::LoginState::new(),

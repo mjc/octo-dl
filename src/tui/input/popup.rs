@@ -24,7 +24,7 @@ pub(super) fn handle_popup_input(app: &mut App, key: KeyEvent) -> bool {
             handle_config_input(app, key);
             true
         }
-        Popup::Confirm => {
+        Popup::Confirm(_) => {
             handle_confirm_input(app, key);
             true
         }
@@ -198,30 +198,28 @@ fn update_active_config_field(app: &mut App, field: ConfigField, increment: bool
 }
 
 fn handle_confirm_input(app: &mut App, key: KeyEvent) {
+    let Popup::Confirm(action) = app.popup.clone() else {
+        return;
+    };
     match key.code {
         KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
-            if let Some(action) = app.pending_confirmation.take() {
-                app.popup = Popup::None;
-                match action {
-                    ConfirmAction::DeleteFile(id) => {
-                        app.handle_ui_action(UiAction::DeleteFile(id));
-                    }
-                    ConfirmAction::DeletePackage(id) => {
-                        app.handle_ui_action(UiAction::DeletePackage(id));
-                    }
-                    ConfirmAction::ResetFile(id) => {
-                        app.handle_ui_action(UiAction::ResetFile(id));
-                    }
-                    ConfirmAction::ResetPackage(id) => {
-                        app.handle_ui_action(UiAction::ResetPackage(id));
-                    }
+            app.popup = Popup::None;
+            match action {
+                ConfirmAction::DeleteFile(id) => {
+                    app.handle_ui_action(UiAction::DeleteFile(id));
                 }
-            } else {
-                app.popup = Popup::None;
+                ConfirmAction::DeletePackage(id) => {
+                    app.handle_ui_action(UiAction::DeletePackage(id));
+                }
+                ConfirmAction::ResetFile(id) => {
+                    app.handle_ui_action(UiAction::ResetFile(id));
+                }
+                ConfirmAction::ResetPackage(id) => {
+                    app.handle_ui_action(UiAction::ResetPackage(id));
+                }
             }
         }
         KeyCode::Char('n' | 'N') | KeyCode::Esc => {
-            app.pending_confirmation = None;
             app.popup = Popup::None;
         }
         _ => {}

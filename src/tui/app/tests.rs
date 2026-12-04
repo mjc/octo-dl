@@ -226,7 +226,7 @@ fn config_update_persists_accepted_values_to_service_config() {
 fn app_initial_state() {
     let app = test_app();
     assert_eq!(app.popup, Popup::None);
-    assert_eq!(app.pending_confirmation, None);
+    assert_eq!(app.popup, Popup::None);
     assert!(!app.should_quit);
     assert!(!app.authenticated);
     assert!(app.url_input.is_empty());

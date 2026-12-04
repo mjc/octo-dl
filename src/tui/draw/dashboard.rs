@@ -139,7 +139,7 @@ impl DashboardView for App {
     }
 
     fn popup(&self) -> Popup {
-        self.popup
+        self.popup.clone()
     }
 
     fn sort_label(&self) -> Option<&str> {
@@ -319,7 +319,7 @@ impl DashboardView for DownloadDashboardState {
     }
 
     fn popup(&self) -> Popup {
-        self.popup
+        self.popup.clone()
     }
 
     fn sort_label(&self) -> Option<&str> {
