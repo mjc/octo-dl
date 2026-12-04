@@ -35,8 +35,8 @@ use super::{
     App, DownloadEvent, ExpandedPackages, FileIdMap, FileUiMap, NoCredentialsFallback, Popup,
     SharedAppState, SharedStateChannels, UiAction,
 };
-use crate::tui::event::DownloadEventSender;
 use crate::tui::event::DownloadRequest;
+use crate::tui::event::{DownloadEventSender, LoginOutcome};
 
 const AUTO_LOGIN_IDLE_DELAY: Duration = Duration::from_millis(750);
 
@@ -432,12 +432,10 @@ impl App {
             let http = match crate::download::build_http_client() {
                 Ok(http) => http,
                 Err(e) => {
-                    let _ = tx.send(DownloadEvent::LoginResult {
-                        success: false,
-                        error: Some(format!("Failed to build HTTP client: {e}")),
-                        saved_session: None,
+                    let _ = tx.send(DownloadEvent::LoginResult(LoginOutcome::Failure {
+                        error: format!("Failed to build HTTP client: {e}"),
                         clear_saved_session: false,
-                    });
+                    }));
                     return;
                 }
             };
@@ -447,12 +445,10 @@ impl App {
             let mut mega_client = match build_client() {
                 Ok(client) => client,
                 Err(e) => {
-                    let _ = tx.send(DownloadEvent::LoginResult {
-                        success: false,
-                        error: Some(format!("Failed to create MEGA client: {e}")),
-                        saved_session: None,
+                    let _ = tx.send(DownloadEvent::LoginResult(LoginOutcome::Failure {
+                        error: format!("Failed to create MEGA client: {e}"),
                         clear_saved_session: false,
-                    });
+                    }));
                     return;
                 }
             };
@@ -472,12 +468,10 @@ impl App {
                             mega_client,
                             http,
                         ));
-                        let _ = tx.send(DownloadEvent::LoginResult {
-                            success: true,
-                            error: None,
+                        let _ = tx.send(DownloadEvent::LoginResult(LoginOutcome::Success {
                             saved_session,
                             clear_saved_session: false,
-                        });
+                        }));
                         return;
                     }
                     Err(_) => {
@@ -488,34 +482,28 @@ impl App {
                 mega_client = match build_client() {
                     Ok(client) => client,
                     Err(e) => {
-                        let _ = tx.send(DownloadEvent::LoginResult {
-                            success: false,
-                            error: Some(format!("Failed to create MEGA client: {e}")),
-                            saved_session: None,
+                        let _ = tx.send(DownloadEvent::LoginResult(LoginOutcome::Failure {
+                            error: format!("Failed to create MEGA client: {e}"),
                             clear_saved_session,
-                        });
+                        }));
                         return;
                     }
                 };
             }
 
             if email.is_empty() || password.is_empty() {
-                let _ = tx.send(DownloadEvent::LoginResult {
-                    success: false,
-                    error: Some("No saved credentials available".to_string()),
-                    saved_session: None,
+                let _ = tx.send(DownloadEvent::LoginResult(LoginOutcome::Failure {
+                    error: "No saved credentials available".to_string(),
                     clear_saved_session,
-                });
+                }));
                 return;
             }
 
             if let Err(e) = mega_client.login(&email, &password, mfa.as_deref()).await {
-                let _ = tx.send(DownloadEvent::LoginResult {
-                    success: false,
-                    error: Some(e.to_string()),
-                    saved_session: None,
+                let _ = tx.send(DownloadEvent::LoginResult(LoginOutcome::Failure {
+                    error: e.to_string(),
                     clear_saved_session,
-                });
+                }));
                 return;
             }
 
@@ -529,12 +517,10 @@ impl App {
                 mega_client,
                 http,
             ));
-            let _ = tx.send(DownloadEvent::LoginResult {
-                success: true,
-                error: None,
+            let _ = tx.send(DownloadEvent::LoginResult(LoginOutcome::Success {
                 saved_session,
                 clear_saved_session,
-            });
+            }));
         });
     }
 

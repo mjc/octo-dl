@@ -10,9 +10,10 @@ use sysinfo::{ProcessesToUpdate, System};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::tui::event::LoginOutcome;
 use crate::{
     DownloadConfig,
-    core::{FileId, SavedCredentials, SavedMegaSession, SessionSnapshot, SessionUrlSnapshot},
+    core::{FileId, SavedCredentials, SessionSnapshot, SessionUrlSnapshot},
     format_bytes,
     tui::dashboard::{DashboardUiMode, SharedDashboardSnapshot},
 };
@@ -316,13 +317,17 @@ impl App {
         ))
     }
 
-    pub(crate) fn complete_login(
-        &mut self,
-        success: bool,
-        error: Option<String>,
-        saved_session: Option<SavedMegaSession>,
-        clear_saved_session: bool,
-    ) {
+    pub(crate) fn complete_login(&mut self, outcome: LoginOutcome) {
+        let (success, error, saved_session, clear_saved_session) = match outcome {
+            LoginOutcome::Success {
+                saved_session,
+                clear_saved_session,
+            } => (true, None, saved_session, clear_saved_session),
+            LoginOutcome::Failure {
+                error,
+                clear_saved_session,
+            } => (false, Some(error), None, clear_saved_session),
+        };
         self.login.logging_in = false;
         if !success {
             self.client_rx = None;
@@ -475,18 +480,14 @@ impl App {
 
     pub(crate) fn handle_download_event(&mut self, event: DownloadEvent) {
         match event {
-            DownloadEvent::LoginResult {
-                success,
-                error,
-                saved_session,
-                clear_saved_session,
-            } => {
-                if success {
-                    log::info!("Login successful");
-                } else {
-                    log::error!("Login failed: {}", error.as_deref().unwrap_or("unknown"));
+            DownloadEvent::LoginResult(outcome) => {
+                match &outcome {
+                    LoginOutcome::Success { .. } => log::info!("Login successful"),
+                    LoginOutcome::Failure { error, .. } => {
+                        log::error!("Login failed: {error}");
+                    }
                 }
-                self.complete_login(success, error, saved_session, clear_saved_session);
+                self.complete_login(outcome);
             }
             DownloadEvent::FilesCollected {
                 total,

@@ -24,7 +24,7 @@ use crate::{
     tui::{
         DashboardUiMode,
         app::VerificationTarget,
-        event::{DownloadEvent, FileOrigin, QueuedFile},
+        event::{DownloadEvent, FileOrigin, LoginOutcome, QueuedFile},
         visible::TuiRow,
     },
 };
@@ -2948,12 +2948,10 @@ fn download_status_message_uses_core_downloading_totals() {
 fn login_failure_status_adds_single_context_prefix() {
     let mut app = test_app();
 
-    app.complete_login(
-        false,
-        Some("invalid RSA private key format".to_string()),
-        None,
-        false,
-    );
+    app.complete_login(LoginOutcome::Failure {
+        error: "invalid RSA private key format".to_string(),
+        clear_saved_session: false,
+    });
 
     assert_eq!(
         app.login.error.as_deref(),
@@ -2969,7 +2967,10 @@ fn failed_login_clears_in_flight_guard_for_retry() {
     app.client_rx = Some(client_rx);
     app.login.logging_in = true;
 
-    app.complete_login(false, Some("invalid credentials".to_string()), None, false);
+    app.complete_login(LoginOutcome::Failure {
+        error: "invalid credentials".to_string(),
+        clear_saved_session: false,
+    });
 
     assert!(!app.login.logging_in);
     assert!(app.client_rx.is_none());

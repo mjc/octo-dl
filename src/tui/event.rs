@@ -497,7 +497,7 @@ const fn download_event_name(event: &DownloadEvent) -> &'static str {
         DownloadEvent::FileCancelled { .. } => "file cancellation",
         DownloadEvent::FileError { .. } => "file error",
         DownloadEvent::ScopeError { .. } => "scope error",
-        DownloadEvent::LoginResult { .. } => "login result",
+        DownloadEvent::LoginResult(_) => "login result",
         DownloadEvent::FilesCollected { .. } => "files collected",
         DownloadEvent::UrlQueued { .. } => "URL queued",
         DownloadEvent::FileQueued(_) => "file queued",
@@ -531,6 +531,18 @@ pub struct DownloadChannels {
     pub token_tx: mpsc::Sender<TokenMessage>,
     pub pause_rx: tokio::sync::watch::Receiver<bool>,
     pub task_cancellation: CancellationToken,
+}
+
+#[derive(Debug)]
+pub enum LoginOutcome {
+    Success {
+        saved_session: Option<crate::core::SavedMegaSession>,
+        clear_saved_session: bool,
+    },
+    Failure {
+        error: String,
+        clear_saved_session: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -628,12 +640,7 @@ pub enum DownloadEvent {
         scope: String,
         error: String,
     },
-    LoginResult {
-        success: bool,
-        error: Option<String>,
-        saved_session: Option<crate::core::SavedMegaSession>,
-        clear_saved_session: bool,
-    },
+    LoginResult(LoginOutcome),
     FilesCollected {
         total: usize,
         skipped: usize,
