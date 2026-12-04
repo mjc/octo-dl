@@ -1,0 +1,661 @@
+mod snapshot;
+#[cfg(test)]
+mod tests;
+
+use std::str::FromStr;
+use std::sync::Arc;
+
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::widgets::{Block, Borders, ListState};
+use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
+
+use crate::DownloadConfig;
+use crate::core::{FileId, PackageId, PackageStatus};
+
+use super::app::{ExpansionOverride, FileStatus, Popup, StatusBanner};
+
+pub(in crate::tui) use snapshot::package_label_for_file_ref;
+#[cfg(test)]
+pub(in crate::tui) use snapshot::record_package_stats_call;
+#[cfg(test)]
+use snapshot::{core_package_stats_call_count, reset_core_package_stats_call_count};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DashboardLayout {
+    pub(super) progress: Rect,
+    pub(super) list: Rect,
+    pub(super) list_inner: Rect,
+    pub(super) status: Rect,
+    pub(super) controls: Rect,
+}
+
+impl DashboardLayout {
+    pub(super) fn list_row_at(
+        &self,
+        column: u16,
+        row: u16,
+        offset: usize,
+        row_count: usize,
+    ) -> Option<usize> {
+        if row_count == 0
+            || column < self.list_inner.x
+            || column >= self.list_inner.x.saturating_add(self.list_inner.width)
+            || row < self.list_inner.y
+            || row >= self.list_inner.y.saturating_add(self.list_inner.height)
+        {
+            return None;
+        }
+        let index = offset.saturating_add(usize::from(row - self.list_inner.y));
+        (index < row_count).then_some(index)
+    }
+}
+
+pub(super) fn dashboard_layout(area: Rect) -> DashboardLayout {
+    let inner = Block::default().borders(Borders::ALL).inner(area);
+    let panels = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(5),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+    DashboardLayout {
+        progress: panels[0],
+        list: panels[1],
+        list_inner: Block::default().borders(Borders::ALL).inner(panels[1]),
+        status: panels[2],
+        controls: panels[3],
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DashboardUiMode {
+    Headless,
+    Tui,
+    Attached,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DashboardRow {
+    Package {
+        package_id: String,
+    },
+    File {
+        package_id: Option<String>,
+        file_id: String,
+    },
+}
+
+impl DashboardRow {
+    fn is_package(&self, target_id: &str) -> bool {
+        match self {
+            Self::Package { package_id } => package_id == target_id,
+            Self::File { .. } => false,
+        }
+    }
+
+    fn is_file_of(&self, target_id: &str) -> bool {
+        match self {
+            Self::Package { .. } => false,
+            Self::File { package_id, .. } => package_id.as_deref() == Some(target_id),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DashboardFileStatus {
+    Queued,
+    Downloading,
+    Verifying,
+    Complete,
+    Error { message: String },
+}
+
+impl DashboardFileStatus {
+    #[must_use]
+    pub const fn is_downloading(&self) -> bool {
+        match self {
+            Self::Downloading => true,
+            Self::Queued | Self::Verifying | Self::Complete | Self::Error { .. } => false,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.is_downloading() || self.is_verifying()
+    }
+
+    #[must_use]
+    pub const fn is_queued(&self) -> bool {
+        match self {
+            Self::Queued => true,
+            Self::Downloading | Self::Verifying | Self::Complete | Self::Error { .. } => false,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_error(&self) -> bool {
+        match self {
+            Self::Error { .. } => true,
+            Self::Queued | Self::Downloading | Self::Verifying | Self::Complete => false,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_verifying(&self) -> bool {
+        match self {
+            Self::Verifying => true,
+            Self::Queued | Self::Downloading | Self::Complete | Self::Error { .. } => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashboardPackageRow {
+    pub id: String,
+    pub source_url: String,
+    pub display_name: String,
+    pub status: PackageStatus,
+    pub file_ids: Vec<String>,
+    pub present_files: usize,
+    pub completed_files: usize,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: u64,
+    pub expanded: bool,
+    #[serde(default)]
+    pub folder_label: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashboardFileRow {
+    pub id: String,
+    pub package_id: Option<String>,
+    pub name: String,
+    pub size: u64,
+    pub downloaded: u64,
+    pub speed: u64,
+    pub status: DashboardFileStatus,
+    #[serde(default)]
+    pub package_label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashboardTotals {
+    pub total_downloaded: u64,
+    pub total_size: u64,
+    pub files_completed: usize,
+    pub files_total: usize,
+    pub current_speed: u64,
+    pub run_total_bytes: u64,
+    pub run_completed_bytes: u64,
+    pub run_file_total: usize,
+    pub run_file_completed: usize,
+}
+
+impl DashboardTotals {
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            total_downloaded: 0,
+            total_size: 0,
+            files_completed: 0,
+            files_total: 0,
+            current_speed: 0,
+            run_total_bytes: 0,
+            run_completed_bytes: 0,
+            run_file_total: 0,
+            run_file_completed: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DashboardMetrics {
+    pub cpu_usage: f32,
+    pub memory_rss: u64,
+    pub api_port: Option<u16>,
+}
+
+impl DashboardMetrics {
+    #[must_use]
+    pub const fn empty(api_port: Option<u16>) -> Self {
+        Self {
+            cpu_usage: 0.0,
+            memory_rss: 0,
+            api_port,
+        }
+    }
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "These flags are independent fields in the public dashboard snapshot"
+)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DownloadDashboardState {
+    pub authenticated: bool,
+    pub paused: bool,
+    pub logging_in: bool,
+    #[serde(default)]
+    pub login_error: Option<String>,
+    pub popup: Popup,
+    pub ui_mode: DashboardUiMode,
+    pub read_only: bool,
+    pub status: String,
+    pub packages: Vec<DashboardPackageRow>,
+    pub files: Vec<DashboardFileRow>,
+    pub rows: Vec<DashboardRow>,
+    pub totals: DashboardTotals,
+    pub metrics: DashboardMetrics,
+    pub config: DownloadConfig,
+}
+
+impl DownloadDashboardState {
+    #[must_use]
+    pub fn empty(
+        ui_mode: DashboardUiMode,
+        read_only: bool,
+        status: impl Into<String>,
+        api_port: Option<u16>,
+    ) -> Self {
+        Self {
+            authenticated: false,
+            paused: false,
+            logging_in: false,
+            login_error: None,
+            popup: Popup::None,
+            ui_mode,
+            read_only,
+            status: status.into(),
+            packages: Vec::new(),
+            files: Vec::new(),
+            rows: Vec::new(),
+            totals: DashboardTotals::empty(),
+            metrics: DashboardMetrics::empty(api_port),
+            config: DownloadConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TargetMatch {
+    Package(PackageId),
+    File(FileId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TargetLookupResult {
+    Found(TargetMatch),
+    NotFound,
+    Ambiguous,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetIndex {
+    packages: FxHashSet<PackageId>,
+    package_ids_by_name: FxHashMap<String, Vec<PackageId>>,
+    files: FxHashSet<FileId>,
+    file_ids_by_name: FxHashMap<String, Vec<FileId>>,
+}
+
+impl TargetIndex {
+    #[must_use]
+    pub fn resolve(&self, id: Option<&str>, name: Option<&str>) -> TargetLookupResult {
+        let mut found: Option<TargetMatch> = None;
+        let mut record = |candidate: TargetMatch| -> bool {
+            match &found {
+                None => {
+                    found = Some(candidate);
+                    true
+                }
+                Some(existing) if existing == &candidate => true,
+                Some(_) => false,
+            }
+        };
+
+        if let Some(id) = id {
+            if let Ok(package_id) = PackageId::from_str(id)
+                && self.packages.contains(&package_id)
+                && !record(TargetMatch::Package(package_id))
+            {
+                return TargetLookupResult::Ambiguous;
+            }
+            if let Some(file_id) = self.files.get(id)
+                && !record(TargetMatch::File(file_id.clone()))
+            {
+                return TargetLookupResult::Ambiguous;
+            }
+        }
+
+        if let Some(name) = name {
+            if let Some(package_ids) = self.package_ids_by_name.get(name) {
+                for &package_id in package_ids {
+                    if !record(TargetMatch::Package(package_id)) {
+                        return TargetLookupResult::Ambiguous;
+                    }
+                }
+            }
+            if let Some(file_ids) = self.file_ids_by_name.get(name) {
+                for file_id in file_ids {
+                    if !record(TargetMatch::File(file_id.clone())) {
+                        return TargetLookupResult::Ambiguous;
+                    }
+                }
+            }
+        }
+
+        found.map_or(TargetLookupResult::NotFound, TargetLookupResult::Found)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn from_dashboard(state: &DownloadDashboardState) -> Self {
+        let mut index = Self::default();
+        for package in &state.packages {
+            if let Ok(package_id) = PackageId::from_str(&package.id) {
+                index.packages.insert(package_id);
+                index
+                    .package_ids_by_name
+                    .entry(package.display_name.clone())
+                    .or_default()
+                    .push(package_id);
+            }
+        }
+        for file in &state.files {
+            let file_id = FileId::from(file.id.as_str());
+            index.files.insert(file_id.clone());
+            index
+                .file_ids_by_name
+                .entry(file.name.clone())
+                .or_default()
+                .push(file_id);
+        }
+        index
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SharedDashboardSnapshot {
+    pub binary: bytes::Bytes,
+    pub targets: Arc<TargetIndex>,
+}
+
+pub fn dashboard_state_from_postcard(
+    bytes: &[u8],
+) -> Result<DownloadDashboardState, postcard::Error> {
+    postcard::from_bytes(bytes)
+}
+
+#[cfg(test)]
+pub fn dashboard_state_to_postcard(
+    state: &DownloadDashboardState,
+) -> Result<Vec<u8>, postcard::Error> {
+    postcard::to_stdvec(state)
+}
+
+pub struct DashboardChrome<'a> {
+    pub url_input: &'a str,
+    pub url_input_cursor: usize,
+    pub url_input_active: bool,
+    pub status_override: Option<&'a str>,
+}
+
+impl DashboardChrome<'_> {
+    #[must_use]
+    pub const fn read_only() -> Self {
+        Self {
+            url_input: "",
+            url_input_cursor: 0,
+            url_input_active: false,
+            status_override: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub enum AttachedMode {
+    #[default]
+    Browsing,
+    AddingUrls(tui_input::Input),
+    Confirming(AttachedConfirmation),
+}
+
+impl AttachedMode {
+    #[must_use]
+    pub const fn is_confirming(&self) -> bool {
+        match self {
+            Self::Confirming(_) => true,
+            Self::Browsing | Self::AddingUrls(_) => false,
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub const fn is_browsing(&self) -> bool {
+        match self {
+            Self::Browsing => true,
+            Self::AddingUrls(_) | Self::Confirming(_) => false,
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn url_input_value(&self) -> Option<&str> {
+        match self {
+            Self::AddingUrls(input) => Some(input.value()),
+            Self::Browsing | Self::Confirming(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub const fn confirmation(&self) -> Option<&AttachedConfirmation> {
+        match self {
+            Self::Confirming(confirmation) => Some(confirmation),
+            Self::Browsing | Self::AddingUrls(_) => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct AttachedDashboard {
+    pub state: Option<DownloadDashboardState>,
+    pub list_state: ListState,
+    pub should_quit: bool,
+    pub status: StatusBanner,
+    pub mode: AttachedMode,
+    pub(crate) terminal_area: ratatui::layout::Rect,
+    /// Client overrides for server package expansion state.
+    pub(crate) package_expansion_overrides: FxHashMap<String, ExpansionOverride>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachedConfirmationKind {
+    Delete,
+    Reset,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachedConfirmation {
+    pub kind: AttachedConfirmationKind,
+    pub target_id: String,
+    pub target_label: String,
+}
+
+impl AttachedDashboard {
+    pub fn replace_state(&mut self, mut state: DownloadDashboardState) {
+        let selected_row = self
+            .state
+            .as_ref()
+            .and_then(|state| self.list_state.selected().and_then(|i| state.rows.get(i)))
+            .cloned();
+        let previous_index = self.list_state.selected();
+        apply_attached_package_expansion(&mut state, &self.package_expansion_overrides);
+        self.state = Some(state);
+        if let Some(state) = &self.state {
+            if let Some(index) =
+                selected_row.and_then(|selected| state.rows.iter().position(|row| *row == selected))
+            {
+                self.list_state.select(Some(index));
+            } else if let Some(index) = previous_index {
+                self.list_state.select(Some(index));
+                clamp_selection(&mut self.list_state, state.rows.len());
+            } else {
+                clamp_selection(&mut self.list_state, state.rows.len());
+            }
+        }
+    }
+
+    pub fn select_delta(&mut self, delta: isize) {
+        let len = self.state.as_ref().map_or(0, |state| state.rows.len());
+        select_delta(&mut self.list_state, len, delta);
+    }
+
+    pub fn toggle_selected_package(&mut self) {
+        let Some(package_id) = self.selected_package_id() else {
+            return;
+        };
+        let override_state = if self.package_row_is_open(&package_id) {
+            ExpansionOverride::Collapsed
+        } else {
+            ExpansionOverride::Expanded
+        };
+        self.package_expansion_overrides
+            .insert(package_id, override_state);
+        if let Some(state) = self.state.as_mut() {
+            apply_attached_package_expansion(state, &self.package_expansion_overrides);
+        }
+    }
+
+    fn selected_package_id(&self) -> Option<String> {
+        let state = self.state.as_ref()?;
+        let row = state.rows.get(self.list_state.selected()?)?;
+        match row {
+            DashboardRow::Package { package_id } => Some(package_id.clone()),
+            DashboardRow::File { .. } => None,
+        }
+    }
+
+    fn package_row_is_open(&self, package_id: &str) -> bool {
+        let Some(state) = &self.state else {
+            return false;
+        };
+        let Some(index) = state.rows.iter().position(|row| row.is_package(package_id)) else {
+            return false;
+        };
+        state
+            .rows
+            .get(index.saturating_add(1))
+            .is_some_and(|row| row.is_file_of(package_id))
+    }
+}
+
+fn apply_attached_package_expansion(
+    state: &mut DownloadDashboardState,
+    overrides: &FxHashMap<String, ExpansionOverride>,
+) {
+    if overrides.is_empty() {
+        return;
+    }
+
+    let mut rows = Vec::with_capacity(state.rows.len().saturating_add(state.files.len()));
+    let mut index = 0;
+    while index < state.rows.len() {
+        match &state.rows[index] {
+            DashboardRow::Package { package_id } => {
+                let package_id = package_id.clone();
+                index += 1;
+                let mut server_children = Vec::new();
+                while let Some(DashboardRow::File {
+                    package_id: Some(child_id),
+                    file_id,
+                }) = state.rows.get(index)
+                    && child_id == &package_id
+                {
+                    server_children.push(file_id.clone());
+                    index += 1;
+                }
+                let open = match overrides.get(&package_id).copied() {
+                    Some(ExpansionOverride::Expanded) => true,
+                    Some(ExpansionOverride::Collapsed) => false,
+                    None => !server_children.is_empty(),
+                };
+                if let Some(package) = state
+                    .packages
+                    .iter_mut()
+                    .find(|package| package.id == package_id)
+                {
+                    package.expanded = open;
+                }
+                rows.push(DashboardRow::Package {
+                    package_id: package_id.clone(),
+                });
+                if !open {
+                    continue;
+                }
+                let file_ids = state
+                    .packages
+                    .iter()
+                    .find(|package| package.id == package_id)
+                    .filter(|package| !package.file_ids.is_empty())
+                    .map(|package| package.file_ids.clone());
+                let file_ids = file_ids.unwrap_or(server_children);
+                rows.extend(file_ids.into_iter().map(|file_id| DashboardRow::File {
+                    package_id: Some(package_id.clone()),
+                    file_id,
+                }));
+            }
+            DashboardRow::File { .. } => {
+                rows.push(state.rows[index].clone());
+                index += 1;
+            }
+        }
+    }
+    state.rows = rows;
+}
+
+pub fn select_delta(list_state: &mut ListState, row_count: usize, delta: isize) {
+    if row_count == 0 {
+        list_state.select(None);
+        return;
+    }
+    let current = list_state.selected().unwrap_or(0);
+    let next = current
+        .saturating_add_signed(delta)
+        .min(row_count.saturating_sub(1));
+    list_state.select(Some(next));
+}
+
+pub const fn clamp_selection(list_state: &mut ListState, row_count: usize) {
+    if row_count == 0 {
+        list_state.select(None);
+    } else if list_state.selected().is_none() {
+        list_state.select(Some(0));
+    } else if let Some(selected) = list_state.selected()
+        && selected >= row_count
+    {
+        list_state.select(Some(row_count.saturating_sub(1)));
+    }
+}
+
+impl From<&FileStatus> for DashboardFileStatus {
+    fn from(status: &FileStatus) -> Self {
+        match status {
+            FileStatus::Queued => Self::Queued,
+            FileStatus::Downloading => Self::Downloading,
+            FileStatus::Complete => Self::Complete,
+            FileStatus::Error(message) => Self::Error {
+                message: message.clone(),
+            },
+        }
+    }
+}
