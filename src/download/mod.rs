@@ -68,7 +68,9 @@ pub(crate) use self::inspect::{ObservedLocalFile, classify_observed_local_file};
 pub(crate) use self::resume_validation::resume_validation_percent;
 pub use self::resume_validation::{ResumeReuse, ResumeReuseSource, ResumeReverify};
 #[cfg(any(feature = "tui", test))]
+#[cfg(test)]
 pub(crate) use self::sidecar::sidecar_path;
+pub(crate) use self::sidecar::{delete_output_artifact_sync, delete_resume_artifacts_sync};
 pub(crate) use self::sidecar::{has_resume_sidecar, part_path, resume_sidecar_verified_bytes};
 pub use self::verify::CompletedFileVerify;
 

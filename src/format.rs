@@ -30,52 +30,78 @@ pub fn push_formatted_bytes(out: &mut String, bytes: u64) {
 }
 
 fn write_formatted_bytes(out: &mut impl fmt::Write, bytes: u64) -> fmt::Result {
-    match bytes {
-        b if b >= GB => push_scaled_bytes(out, b, GB, "GB"),
-        b if b >= MB => push_scaled_bytes(out, b, MB, "MB"),
-        b if b >= KB => push_scaled_bytes(out, b, KB, "KB"),
-        b => {
-            push_decimal(out, b)?;
-            out.write_str(" B")
-        }
+    let parts = ByteParts::new(bytes);
+    push_decimal(out, parts.whole)?;
+    if let Some(fraction) = parts.fraction {
+        out.write_char('.')?;
+        out.write_char(char::from(b'0' + fraction / 10))?;
+        out.write_char(char::from(b'0' + fraction % 10))?;
     }
+    out.write_char(' ')?;
+    out.write_str(parts.unit)
 }
 
 const KB: u64 = 1024;
 const MB: u64 = KB * 1024;
 const GB: u64 = MB * 1024;
 
-fn push_scaled_bytes(
-    out: &mut impl fmt::Write,
-    bytes: u64,
-    unit_bytes: u64,
-    unit: &str,
-) -> fmt::Result {
-    let scaled =
-        ((u128::from(bytes) * 100) + (u128::from(unit_bytes) / 2)) / u128::from(unit_bytes);
-    let whole = u64::try_from(scaled / 100).expect("scaled byte count fits in u64");
-    push_decimal(out, whole)?;
-    out.write_char('.')?;
-    let frac = (scaled % 100) as u8;
-    out.write_char(char::from(b'0' + (frac / 10)))?;
-    out.write_char(char::from(b'0' + (frac % 10)))?;
-    out.write_char(' ')?;
-    out.write_str(unit)
+#[derive(Clone, Copy)]
+pub(crate) struct ByteParts {
+    pub(crate) whole: u64,
+    pub(crate) fraction: Option<u8>,
+    pub(crate) unit: &'static str,
+}
+
+impl ByteParts {
+    pub(crate) fn new(bytes: u64) -> Self {
+        let (unit_bytes, unit) = if bytes >= GB {
+            (GB, "GB")
+        } else if bytes >= MB {
+            (MB, "MB")
+        } else if bytes >= KB {
+            (KB, "KB")
+        } else {
+            return Self {
+                whole: bytes,
+                fraction: None,
+                unit: "B",
+            };
+        };
+        let scaled =
+            ((u128::from(bytes) * 100) + (u128::from(unit_bytes) / 2)) / u128::from(unit_bytes);
+        Self {
+            whole: u64::try_from(scaled / 100).expect("scaled byte count fits in u64"),
+            fraction: Some((scaled % 100) as u8),
+            unit,
+        }
+    }
+}
+
+pub(crate) const fn decimal_len(value: u64) -> usize {
+    if value == 0 {
+        1
+    } else {
+        value.ilog10() as usize + 1
+    }
+}
+
+pub(crate) fn decimal_str(value: u64, buf: &mut [u8; 20]) -> &str {
+    let mut value = value;
+    let mut index = buf.len();
+    loop {
+        index -= 1;
+        buf[index] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[index..]).expect("decimal digits are valid UTF-8")
 }
 
 fn push_decimal(out: &mut impl fmt::Write, value: u64) -> fmt::Result {
     let mut buf = [0_u8; 20];
-    let mut n = value;
-    let mut i = buf.len();
-    loop {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    out.write_str(std::str::from_utf8(&buf[i..]).expect("digits are utf-8"))
+    out.write_str(decimal_str(value, &mut buf))
 }
 
 /// Formats a duration as a human-readable string (e.g. "5.0s", "1m 05s", "1h 01m 05s").

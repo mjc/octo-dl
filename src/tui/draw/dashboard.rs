@@ -1236,24 +1236,11 @@ fn render_progress_bar_clipped(
 }
 
 const fn decimal_len(value: u64) -> usize {
-    if value == 0 {
-        return 1;
-    }
-    value.ilog10() as usize + 1
+    crate::format::decimal_len(value)
 }
 
 fn decimal_str(value: u64, buf: &mut [u8; 20]) -> &str {
-    let mut value = value;
-    let mut index = buf.len();
-    loop {
-        index -= 1;
-        buf[index] = b'0' + (value % 10) as u8;
-        value /= 10;
-        if value == 0 {
-            break;
-        }
-    }
-    std::str::from_utf8(&buf[index..]).expect("decimal digits are valid UTF-8")
+    crate::format::decimal_str(value, buf)
 }
 
 pub(super) struct PackageDetail<'a> {
@@ -1385,34 +1372,12 @@ struct ByteLabel {
 
 impl ByteLabel {
     fn new(bytes: u64) -> Self {
-        const KB: u64 = 1024;
-        const MB: u64 = KB * 1024;
-        const GB: u64 = MB * 1024;
-        if bytes >= GB {
-            return Self::scaled(bytes, GB, "GB");
-        }
-        if bytes >= MB {
-            return Self::scaled(bytes, MB, "MB");
-        }
-        if bytes >= KB {
-            return Self::scaled(bytes, KB, "KB");
-        }
+        let parts = crate::format::ByteParts::new(bytes);
         Self {
-            whole: bytes,
-            frac: 0,
-            unit: "B",
-            fractional: false,
-        }
-    }
-
-    fn scaled(bytes: u64, unit_bytes: u64, unit: &'static str) -> Self {
-        let scaled =
-            ((u128::from(bytes) * 100) + (u128::from(unit_bytes) / 2)) / u128::from(unit_bytes);
-        Self {
-            whole: (scaled / 100) as u64,
-            frac: (scaled % 100) as u64,
-            unit,
-            fractional: true,
+            whole: parts.whole,
+            frac: u64::from(parts.fraction.unwrap_or_default()),
+            unit: parts.unit,
+            fractional: parts.fraction.is_some(),
         }
     }
 

@@ -1251,6 +1251,7 @@ fn retry_cleanup_finishes_before_a_new_attempt_can_be_queued() {
     let artifacts = [
         crate::download::part_path(&output),
         crate::download::sidecar_path(&output),
+        crate::download::sidecar_path(&output).with_extension("postcard.tmp"),
     ];
     for artifact in &artifacts {
         std::fs::write(artifact, b"stale").expect("stale resume artifact should be writable");

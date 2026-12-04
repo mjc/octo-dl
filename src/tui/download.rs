@@ -39,31 +39,15 @@ const PACKAGE_REVERIFY_CONCURRENCY: usize = 4;
 const VERIFICATION_PROGRESS_EVENT_BYTES: u64 = 8 * 1024 * 1024;
 
 pub fn schedule_resume_artifact_delete(path: String) {
-    for artifact in resume_artifact_paths(&path) {
-        if let Err(error) = std::fs::remove_file(&artifact)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            log::warn!(
-                "Failed to delete resume artifact {}: {error}",
-                artifact.display()
-            );
-        }
+    if let Err(error) = crate::download::delete_resume_artifacts_sync(&path) {
+        log::warn!("Failed to delete resume artifacts for {path}: {error}");
     }
 }
 
 pub fn schedule_output_artifact_delete(path: String) {
-    if let Err(error) = std::fs::remove_file(&path)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
+    if let Err(error) = crate::download::delete_output_artifact_sync(&path) {
         log::warn!("Failed to delete output artifact {path}: {error}");
     }
-}
-
-fn resume_artifact_paths(path: &str) -> [std::path::PathBuf; 2] {
-    [
-        crate::download::part_path(path),
-        crate::download::sidecar_path(path),
-    ]
 }
 
 fn describe_panic(panic: &(dyn std::any::Any + Send)) -> String {
