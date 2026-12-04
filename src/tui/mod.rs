@@ -84,6 +84,56 @@ impl ApiHostMode {
     }
 }
 
+struct ApiServerStartup {
+    api_host: ApiHostMode,
+    configured_host: String,
+    configured_port: u16,
+    tui_listen: Option<SocketAddr>,
+    shared_state: Option<app::SharedAppState>,
+    start_when_disabled: bool,
+    log_startup: bool,
+}
+
+#[allow(clippy::future_not_send)]
+async fn start_configured_api_server(
+    app: &mut App,
+    startup: ApiServerStartup,
+) -> io::Result<Option<ApiServerHandle>> {
+    let (host, port, bookmarklet_host, remote_tui_stream) = if let Some(listen) = startup.tui_listen
+    {
+        let host = remote::socket_host(listen);
+        app.api_port = listen.port();
+        (host.clone(), listen.port(), Some(host), true)
+    } else {
+        let host = match startup.api_host {
+            ApiHostMode::Disabled if !startup.start_when_disabled => {
+                app.api_port = 0;
+                return Ok(None);
+            }
+            ApiHostMode::Disabled | ApiHostMode::Configured => startup.configured_host,
+            ApiHostMode::Explicit(host) => host,
+        };
+        (host.clone(), startup.configured_port, Some(host), false)
+    };
+
+    if startup.log_startup {
+        if remote_tui_stream {
+            log::info!("Starting API server with remote TUI stream on {host}:{port}");
+        } else {
+            log::info!("Starting API server on {host}:{port}");
+        }
+    }
+    app.start_api_server(
+        host,
+        port,
+        bookmarklet_host,
+        startup.shared_state,
+        remote_tui_stream,
+    )
+    .await
+    .map(Some)
+}
+
 /// Run the interactive terminal TUI.
 ///
 /// The API is started when `api_host` is configured or explicit, or when
@@ -109,9 +159,6 @@ pub async fn run(
         ApiHostMode::Disabled => tui_listen.is_some(),
         ApiHostMode::Configured | ApiHostMode::Explicit(_) => true,
     };
-    if !api_enabled {
-        app.api_port = 0;
-    }
     let app::SharedStateChannels {
         mut action_rx,
         state_tx,
@@ -120,39 +167,19 @@ pub async fn run(
         .shared_state_channels(api_enabled, DashboardUiMode::Tui)
         .map_err(io::Error::other)?;
 
-    // Start the API server (if enabled)
-    let api_server = if let Some(listen) = tui_listen {
-        let host = remote::socket_host(listen);
-        app.api_port = listen.port();
-        Some(
-            app.start_api_server(
-                host.clone(),
-                listen.port(),
-                Some(host.clone()),
-                shared_state,
-                true,
-            )
-            .await?,
-        )
-    } else {
-        match api_host {
-            ApiHostMode::Disabled => None,
-            ApiHostMode::Configured => Some(
-                app.start_api_server(
-                    api_bind_host.clone(),
-                    api_port,
-                    Some(api_bind_host),
-                    shared_state,
-                    false,
-                )
-                .await?,
-            ),
-            ApiHostMode::Explicit(host) => Some(
-                app.start_api_server(host.clone(), api_port, Some(host), shared_state, false)
-                    .await?,
-            ),
-        }
-    };
+    let api_server = start_configured_api_server(
+        &mut app,
+        ApiServerStartup {
+            api_host,
+            configured_host: api_bind_host,
+            configured_port: api_port,
+            tui_listen,
+            shared_state,
+            start_when_disabled: false,
+            log_startup: false,
+        },
+    )
+    .await?;
 
     app.prepare_interactive_startup();
 
@@ -196,35 +223,19 @@ pub async fn run_api_only(
         .shared_state_channels(true, DashboardUiMode::Headless)
         .map_err(io::Error::other)?;
 
-    // Start the API server (with optional remote TUI publishing)
-    let api_server = if let Some(listen) = tui_listen {
-        let host = remote::socket_host(listen);
-        app.api_port = listen.port();
-        log::info!(
-            "Starting API server with remote TUI stream on {host}:{}",
-            listen.port()
-        );
-        Some(
-            app.start_api_server(
-                host.clone(),
-                listen.port(),
-                Some(host.clone()),
-                shared_state,
-                true,
-            )
-            .await?,
-        )
-    } else {
-        let host = match explicit_api_host {
-            ApiHostMode::Disabled | ApiHostMode::Configured => api_host,
-            ApiHostMode::Explicit(host) => host,
-        };
-        log::info!("Starting API server on {host}:{api_port}");
-        Some(
-            app.start_api_server(host.clone(), api_port, Some(host), shared_state, false)
-                .await?,
-        )
-    };
+    let api_server = start_configured_api_server(
+        &mut app,
+        ApiServerStartup {
+            api_host: explicit_api_host,
+            configured_host: api_host,
+            configured_port: api_port,
+            tui_listen,
+            shared_state,
+            start_when_disabled: true,
+            log_startup: true,
+        },
+    )
+    .await?;
 
     log::info!("Entering headless event loop");
     run_with_api_server(api_server, async {
