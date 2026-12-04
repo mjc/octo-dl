@@ -117,13 +117,7 @@ impl SessionAdapter {
         rebuild_packages(session)?;
 
         let has_pending_urls = session.urls.iter().any(|tracked_url| {
-            tracked_url.error.is_some()
-                || !session
-                    .iter_files()
-                    .any(|file| file.source_url == tracked_url.url)
-                || session
-                    .iter_files()
-                    .any(|file| file.source_url == tracked_url.url && !file.lifecycle.is_terminal())
+            tracked_url.error.is_some() || session.url_has_remaining_work(&tracked_url.url)
         });
 
         let has_files = session.iter_files().next().is_some();

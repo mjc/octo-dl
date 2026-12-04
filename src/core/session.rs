@@ -265,6 +265,15 @@ impl SessionSnapshot {
     }
 
     #[must_use]
+    pub(crate) fn url_has_remaining_work(&self, url: &str) -> bool {
+        super::model::url_has_remaining_work(
+            url,
+            self.iter_files()
+                .map(|file| (file.source_url.as_str(), file.lifecycle.is_terminal())),
+        )
+    }
+
+    #[must_use]
     pub fn state_path(&self) -> PathBuf {
         Self::canonical_state_path(&self.id)
     }

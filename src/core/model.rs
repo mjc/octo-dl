@@ -773,17 +773,12 @@ impl DownloadState {
     /// URLs without files remain eligible for discovery or resume.
     #[must_use]
     pub fn url_has_remaining_work(&self, url: &str) -> bool {
-        let mut saw_file_for_url = false;
-        for file in self.files.values() {
-            if file.source_url != url {
-                continue;
-            }
-            saw_file_for_url = true;
-            if !file.lifecycle.is_terminal() {
-                return true;
-            }
-        }
-        !saw_file_for_url
+        url_has_remaining_work(
+            url,
+            self.files
+                .values()
+                .map(|file| (file.source_url.as_str(), file.lifecycle.is_terminal())),
+        )
     }
 
     pub fn remove_url<Q>(&mut self, url: &Q) -> Option<TrackedUrlState>
@@ -971,4 +966,21 @@ impl DownloadState {
         reordered.extend(unresolved);
         self.urls = reordered;
     }
+}
+
+pub(crate) fn url_has_remaining_work<'a>(
+    url: &str,
+    files: impl IntoIterator<Item = (&'a str, bool)>,
+) -> bool {
+    let mut saw_file_for_url = false;
+    for (source_url, is_terminal) in files {
+        if source_url != url {
+            continue;
+        }
+        saw_file_for_url = true;
+        if !is_terminal {
+            return true;
+        }
+    }
+    !saw_file_for_url
 }
