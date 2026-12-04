@@ -13,6 +13,10 @@ use crate::core::{
     SessionSnapshot, build_restart_snapshot, reduce, snapshot_from_state, state_from_snapshot,
     validate_snapshot, visible_completed_bytes_for_display,
 };
+
+const fn session_is_empty(session: &SessionSnapshot) -> bool {
+    session.urls.is_empty() && session.packages.is_empty()
+}
 use crate::tui::visible;
 
 use super::persistence::{SESSION_SAVE_DEBOUNCE, SessionPersistenceError};
@@ -759,17 +763,13 @@ impl App {
         }
         let mut session = self.take_buffered_or_build_session_snapshot();
         let result = f(&mut session);
-        if session.urls.is_empty() && session.packages.is_empty() {
+        if session_is_empty(&session) {
             self.core_state = state_from_snapshot(&session);
             self.invalidate_visible_rows_cache();
             let _ = self.persist_session(session);
             return Some(result);
         }
-        if let Err(error) = validate_snapshot(&session)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
-        {
-            log::error!("Failed to save session {}: {error}", session.id);
-            self.set_alert_status(format!("Failed to save session: {error}"));
+        if !self.validate_session_for_persistence(&session) {
             return Some(result);
         }
         self.core_state = state_from_snapshot(&session);
@@ -1009,9 +1009,20 @@ impl App {
         self.session_persistence.save(session, path);
     }
 
+    fn validate_session_for_persistence(&mut self, session: &SessionSnapshot) -> bool {
+        if let Err(error) = validate_snapshot(session)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+        {
+            log::error!("Failed to save session {}: {error}", session.id);
+            self.set_alert_status(format!("Failed to save session: {error}"));
+            return false;
+        }
+        true
+    }
+
     pub(super) fn persist_session_deferred(&mut self, session: SessionSnapshot) -> bool {
         let path = session.state_path();
-        if session.urls.is_empty() && session.packages.is_empty() {
+        if session_is_empty(&session) {
             self.core_state.session_meta = SessionAdapter::meta(&session);
             self.session_active = true;
             self.pending_core_state_session_persistence = false;
@@ -1019,11 +1030,7 @@ impl App {
             return true;
         }
 
-        if let Err(error) = validate_snapshot(&session)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
-        {
-            log::error!("Failed to save session {}: {error}", session.id);
-            self.set_alert_status(format!("Failed to save session: {error}"));
+        if !self.validate_session_for_persistence(&session) {
             return false;
         }
 
@@ -1051,7 +1058,7 @@ impl App {
         }
 
         self.pending_core_state_session_persistence = false;
-        if session.urls.is_empty() && session.packages.is_empty() {
+        if session_is_empty(&session) {
             let path = session.state_path();
             self.core_state.session_meta = SessionAdapter::meta(&session);
             self.session_active = true;
@@ -1063,11 +1070,7 @@ impl App {
             return true;
         }
 
-        if let Err(error) = validate_snapshot(&session)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
-        {
-            log::error!("Failed to save session {}: {error}", session.id);
-            self.set_alert_status(format!("Failed to save session: {error}"));
+        if !self.validate_session_for_persistence(&session) {
             return false;
         }
         self.persist_session_now(session);
