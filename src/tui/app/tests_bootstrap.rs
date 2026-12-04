@@ -201,8 +201,8 @@ fn interactive_startup_defers_auto_login_until_terminal_draws() {
 
     app.prepare_interactive_startup();
 
-    assert!(!app.login.logging_in);
-    assert!(app.client_rx.is_none());
+    assert!(!app.is_logging_in());
+    assert!(!app.auth.has_pending_client_rx());
 }
 
 #[test]
@@ -297,11 +297,12 @@ fn deferred_auto_login_waits_for_idle_before_showing_popup() {
     assert_eq!(app.popup, Popup::None);
     assert!(!app.poll_deferred_auto_login());
 
-    app.deferred_login_deadline = Some(
-        Instant::now()
+    app.auth = crate::tui::app::AuthState::Deferred {
+        fallback: NoCredentialsFallback::ShowPopup,
+        deadline: Instant::now()
             .checked_sub(Duration::from_millis(1))
             .unwrap(),
-    );
+    };
 
     assert!(app.poll_deferred_auto_login());
     assert_eq!(app.popup, Popup::Login);
@@ -385,7 +386,7 @@ fn persisting_login_preserves_configured_api_port_when_active_api_is_disabled() 
     let (mut app, _host, port) =
         App::new_with_optional_service_config(tx, true, Some(&config_path), 9723).unwrap();
     assert_eq!(port, 4321);
-    app.active_api_port = None;
+    app.set_active_api_port(None);
     app.login
         .set_credentials("user@example.com".into(), "secret".into(), String::new());
     app.persist_login_credentials_to_config().unwrap();

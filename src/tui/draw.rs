@@ -708,7 +708,7 @@ mod tests {
     fn draw_main_narrow_status_prioritizes_activity_and_failures() {
         let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
         let mut app = App::new(9723, tx, true);
-        app.authenticated = true;
+        app.set_authenticated_for_test();
         app.set_status("Processing 3 URL(s)...");
         app.replace_test_files(vec![
             FileEntry {
@@ -745,7 +745,7 @@ mod tests {
     fn draw_main_tight_status_falls_back_to_failure_summary() {
         let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
         let mut app = App::new(9723, tx, true);
-        app.authenticated = true;
+        app.set_authenticated_for_test();
         app.set_status("Processing 2 URL(s)...");
         app.replace_test_files(vec![
             FileEntry {
@@ -1297,7 +1297,7 @@ mod tests {
             metrics: DashboardMetrics {
                 cpu_usage: 0.0,
                 memory_rss: 0,
-                api_port: 9723,
+                api_port: Some(9723),
             },
             config: crate::DownloadConfig::default(),
         }
@@ -1308,7 +1308,7 @@ mod tests {
         let mut state = sample_dashboard_state();
         state.files.push(DashboardFileRow {
             id: "file-1".to_string(),
-            package_id: "pkg-1".to_string(),
+            package_id: Some("pkg-1".to_string()),
             name: "movie.mkv".to_string(),
             size: 100,
             downloaded: 0,
@@ -1317,7 +1317,7 @@ mod tests {
             package_label: Some("pkg".to_string()),
         });
         state.rows.push(DashboardRow::File {
-            package_id: String::new(),
+            package_id: None,
             file_id: "file-1".to_string(),
         });
 
@@ -1348,7 +1348,7 @@ mod tests {
         let mut state = sample_dashboard_state();
         state.files.push(DashboardFileRow {
             id: "file-1".to_string(),
-            package_id: "pkg-1".to_string(),
+            package_id: Some("pkg-1".to_string()),
             name: "verify.bin".to_string(),
             size: 100,
             downloaded: 40,
@@ -1357,7 +1357,7 @@ mod tests {
             package_label: None,
         });
         state.rows.push(DashboardRow::File {
-            package_id: "pkg-1".to_string(),
+            package_id: Some("pkg-1".to_string()),
             file_id: "file-1".to_string(),
         });
 
@@ -1376,7 +1376,7 @@ mod tests {
         let mut state = sample_dashboard_state();
         state.files.push(DashboardFileRow {
             id: "queued.bin".to_string(),
-            package_id: "pkg-1".to_string(),
+            package_id: Some("pkg-1".to_string()),
             name: "queued.bin".to_string(),
             size: 100,
             downloaded: 0,
@@ -1385,7 +1385,7 @@ mod tests {
             package_label: None,
         });
         state.rows.push(DashboardRow::File {
-            package_id: "pkg-1".to_string(),
+            package_id: Some("pkg-1".to_string()),
             file_id: "queued.bin".to_string(),
         });
 
@@ -1402,7 +1402,7 @@ mod tests {
     #[test]
     fn dashboard_hides_api_port_when_listener_is_disabled() {
         let mut state = sample_dashboard_state();
-        state.metrics.api_port = 0;
+        state.metrics.api_port = None;
 
         let rendered = render_dashboard_text_with_size(&state, 100, 16, None);
 
@@ -1411,7 +1411,7 @@ mod tests {
 
     #[test]
     fn empty_dashboard_shows_add_url_hint() {
-        let state = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", 0);
+        let state = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", None);
 
         let rendered = render_dashboard_text_with_size(&state, 80, 16, None);
 

@@ -68,7 +68,7 @@ pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
         frame.render_widget(input, chunks[index]);
     }
 
-    if app.login.logging_in {
+    if app.is_logging_in() {
         let spinner = Paragraph::new(" Logging in...").style(Style::default().fg(Color::Yellow));
         frame.render_widget(spinner, chunks[3]);
     } else if let Some(ref err) = app.login.error {

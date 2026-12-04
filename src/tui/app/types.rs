@@ -93,7 +93,138 @@ pub struct LoginState {
     fields: [Input; 3],
     pub active_field: LoginField,
     pub error: Option<String>,
-    pub logging_in: bool,
+}
+
+#[derive(Default)]
+pub enum AuthState {
+    #[default]
+    Unauthenticated,
+    Deferred {
+        fallback: NoCredentialsFallback,
+        deadline: std::time::Instant,
+    },
+    LoggingIn {
+        client_rx: tokio::sync::oneshot::Receiver<crate::tui::event::AuthenticatedClient>,
+    },
+    Authenticated {
+        pending_client_rx:
+            Option<tokio::sync::oneshot::Receiver<crate::tui::event::AuthenticatedClient>>,
+    },
+}
+
+impl std::fmt::Debug for AuthState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unauthenticated => f.write_str("Unauthenticated"),
+            Self::Deferred { fallback, deadline } => f
+                .debug_struct("Deferred")
+                .field("fallback", fallback)
+                .field("deadline", deadline)
+                .finish(),
+            Self::LoggingIn { .. } => f.write_str("LoggingIn { .. }"),
+            Self::Authenticated { pending_client_rx } => f
+                .debug_struct("Authenticated")
+                .field("has_pending_client_rx", &pending_client_rx.is_some())
+                .finish(),
+        }
+    }
+}
+
+impl AuthState {
+    pub(crate) const fn is_authenticated(&self) -> bool {
+        match self {
+            Self::Authenticated { .. } => true,
+            Self::Unauthenticated | Self::Deferred { .. } | Self::LoggingIn { .. } => false,
+        }
+    }
+
+    pub(crate) const fn is_logging_in(&self) -> bool {
+        match self {
+            Self::LoggingIn { .. } => true,
+            Self::Unauthenticated | Self::Deferred { .. } | Self::Authenticated { .. } => false,
+        }
+    }
+
+    pub(crate) const fn is_deferred(&self) -> bool {
+        match self {
+            Self::Deferred { .. } => true,
+            Self::Unauthenticated | Self::LoggingIn { .. } | Self::Authenticated { .. } => false,
+        }
+    }
+
+    pub(crate) const fn has_pending_client_rx(&self) -> bool {
+        match self {
+            Self::LoggingIn { .. } => true,
+            Self::Authenticated { pending_client_rx } => pending_client_rx.is_some(),
+            Self::Unauthenticated | Self::Deferred { .. } => false,
+        }
+    }
+
+    pub(crate) fn take_client_rx(
+        &mut self,
+    ) -> Option<tokio::sync::oneshot::Receiver<crate::tui::event::AuthenticatedClient>> {
+        match self {
+            Self::Authenticated { pending_client_rx } => pending_client_rx.take(),
+            Self::LoggingIn { .. } => {
+                let Self::LoggingIn { client_rx } = std::mem::take(self) else {
+                    unreachable!();
+                };
+                Some(client_rx)
+            }
+            Self::Unauthenticated | Self::Deferred { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiMode {
+    Disabled {
+        configured_port: u16,
+    },
+    Active {
+        configured_port: u16,
+        active_port: u16,
+    },
+}
+
+impl ApiMode {
+    pub(crate) const fn from_configured_port(port: u16) -> Self {
+        if port == 0 {
+            Self::Disabled { configured_port: 0 }
+        } else {
+            Self::Active {
+                configured_port: port,
+                active_port: port,
+            }
+        }
+    }
+
+    pub(crate) const fn configured_port(self) -> u16 {
+        match self {
+            Self::Disabled { configured_port }
+            | Self::Active {
+                configured_port, ..
+            } => configured_port,
+        }
+    }
+
+    pub(crate) const fn active_port(self) -> Option<u16> {
+        match self {
+            Self::Disabled { .. } => None,
+            Self::Active { active_port, .. } => Some(active_port),
+        }
+    }
+
+    pub(crate) const fn set_active_port(&mut self, active_port: Option<u16>) {
+        let configured_port = self.configured_port();
+        *self = match active_port {
+            Some(active_port) => Self::Active {
+                configured_port,
+                active_port,
+            },
+            None => Self::Disabled { configured_port },
+        };
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,7 +268,6 @@ impl LoginState {
             fields: std::array::from_fn(|_| Input::default()),
             active_field: LoginField::Email,
             error: None,
-            logging_in: false,
         }
     }
 

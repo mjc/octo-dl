@@ -258,7 +258,7 @@ fn handle_url_input(app: &mut App, key: KeyEvent) {
 pub fn handle_paste(app: &mut App, text: &str) {
     match app.popup {
         Popup::Login => {
-            if !app.login.logging_in {
+            if !app.is_logging_in() {
                 app.login.paste_into_active(text);
             }
         }

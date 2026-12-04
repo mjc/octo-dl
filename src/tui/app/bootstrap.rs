@@ -23,8 +23,8 @@ use crate::{
 use crate::tui::dashboard::{DashboardUiMode, SharedDashboardSnapshot};
 
 use super::{
-    App, DownloadEvent, FileIdMap, FileUiMap, NoCredentialsFallback, PackageExpansionOverrides,
-    Popup, SharedAppState, SharedStateChannels, UiAction,
+    ApiMode, App, AuthState, DownloadEvent, FileIdMap, FileUiMap, NoCredentialsFallback,
+    PackageExpansionOverrides, Popup, SharedAppState, SharedStateChannels, UiAction,
 };
 use crate::tui::event::DownloadRequest;
 use crate::tui::event::{DownloadEventSender, LoginOutcome};
@@ -120,10 +120,8 @@ impl App {
             should_quit: false,
             quit_policy: super::QuitPolicy::from_bool(quit_enabled),
             login: super::LoginState::new(),
-            authenticated: false,
+            auth: AuthState::Unauthenticated,
             saved_mega_session: None,
-            deferred_login_fallback: None,
-            deferred_login_deadline: None,
             last_user_activity: Instant::now(),
             url_input: tui_input::Input::default(),
             url_input_active: false,
@@ -160,7 +158,6 @@ impl App {
             url_tx,
             pause_tx,
             token_rx,
-            client_rx: None,
             download_task: super::runtime::DownloadTaskLifecycle::new(
                 super::runtime::PendingDownloadChannels {
                     url_rx,
@@ -173,8 +170,7 @@ impl App {
             session_active: false,
             session_persistence: super::SessionPersistence::new(),
             core_state: DownloadState::new(SessionMeta::new()),
-            configured_api_port: api_port,
-            active_api_port: (api_port != 0).then_some(api_port),
+            api: ApiMode::from_configured_port(api_port),
             api_key: None,
             persist_config_path: None,
             cpu_usage: 0.0,
@@ -209,8 +205,7 @@ impl App {
             let mut app = Self::new(0, event_tx, quit_enabled);
             app.persist_config_path = Some(path.clone());
             let (host, port) = app.apply_service_config(&path)?;
-            app.configured_api_port = port;
-            app.active_api_port = (port != 0).then_some(port);
+            app.api = ApiMode::from_configured_port(port);
             return Ok((app, host, port));
         }
 
@@ -233,8 +228,7 @@ impl App {
             if env::var_os("OCTO_API_PORT").is_some() {
                 port = env_api_port;
             }
-            app.configured_api_port = port;
-            app.active_api_port = (port != 0).then_some(port);
+            app.api = ApiMode::from_configured_port(port);
             return Ok((app, host, port));
         }
 
@@ -246,8 +240,7 @@ impl App {
             if env::var_os("OCTO_API_PORT").is_some() {
                 port = env_api_port;
             }
-            app.configured_api_port = port;
-            app.active_api_port = (port != 0).then_some(port);
+            app.api = ApiMode::from_configured_port(port);
             return Ok((app, host, port));
         }
 
@@ -288,47 +281,52 @@ impl App {
 
     pub(crate) fn note_user_activity(&mut self) {
         self.last_user_activity = Instant::now();
-        if self.deferred_login_fallback.is_some() {
-            self.deferred_login_deadline = Some(self.last_user_activity + AUTO_LOGIN_IDLE_DELAY);
+        if let AuthState::Deferred { deadline, .. } = &mut self.auth {
+            *deadline = self.last_user_activity + AUTO_LOGIN_IDLE_DELAY;
         }
     }
 
     pub(crate) fn schedule_auto_login(&mut self, fallback: NoCredentialsFallback) {
-        if self.authenticated || self.login.logging_in || self.download_task.has_started() {
+        if self.is_authenticated() || self.is_logging_in() || self.download_task.has_started() {
             return;
         }
-        self.deferred_login_fallback = Some(match (self.deferred_login_fallback, fallback) {
+        let existing_fallback = match &self.auth {
+            AuthState::Deferred { fallback, .. } => Some(*fallback),
+            _ => None,
+        };
+        let next_fallback = match (existing_fallback, fallback) {
             (Some(NoCredentialsFallback::ShowPopup), _) | (_, NoCredentialsFallback::ShowPopup) => {
                 NoCredentialsFallback::ShowPopup
             }
             _ => NoCredentialsFallback::Silent,
-        });
-        self.deferred_login_deadline = Some(self.last_user_activity + AUTO_LOGIN_IDLE_DELAY);
+        };
+        self.auth = AuthState::Deferred {
+            fallback: next_fallback,
+            deadline: self.last_user_activity + AUTO_LOGIN_IDLE_DELAY,
+        };
     }
 
     pub(crate) fn poll_deferred_auto_login(&mut self) -> bool {
-        if self.authenticated || self.login.logging_in || self.download_task.has_started() {
-            self.deferred_login_fallback = None;
-            self.deferred_login_deadline = None;
+        if self.is_authenticated() || self.is_logging_in() || self.download_task.has_started() {
+            if self.auth.is_deferred() {
+                self.clear_deferred_auto_login();
+            }
             return false;
         }
-        let Some(deadline) = self.deferred_login_deadline else {
+        let AuthState::Deferred { fallback, deadline } = self.auth else {
             return false;
         };
         if Instant::now() < deadline || self.url_input_active || self.popup != Popup::None {
             return false;
         }
-        let fallback = self
-            .deferred_login_fallback
-            .take()
-            .unwrap_or(NoCredentialsFallback::Silent);
-        self.deferred_login_deadline = None;
+        self.auth = AuthState::Unauthenticated;
         self.auto_login(fallback)
     }
 
-    const fn clear_deferred_auto_login(&mut self) {
-        self.deferred_login_fallback = None;
-        self.deferred_login_deadline = None;
+    fn clear_deferred_auto_login(&mut self) {
+        if self.auth.is_deferred() {
+            self.auth = AuthState::Unauthenticated;
+        }
     }
 
     fn matching_saved_mega_session(&self) -> Option<(String, String)> {
@@ -402,12 +400,11 @@ impl App {
     }
 
     fn begin_background_auth(&mut self, resume_session: Option<(String, String)>) {
-        if self.authenticated || self.login.logging_in || self.client_rx.is_some() {
+        if self.is_authenticated() || self.is_logging_in() || self.auth.has_pending_client_rx() {
             return;
         }
 
         self.login.error = None;
-        self.login.logging_in = true;
         self.set_status(if resume_session.is_some() {
             "Resuming saved session..."
         } else {
@@ -419,7 +416,7 @@ impl App {
         let mfa = self.login.mfa_option().map(str::to_owned);
         let credential_key = self.persisted_credential_key().ok();
         let (client_tx, client_rx) = tokio::sync::oneshot::channel();
-        self.client_rx = Some(client_rx);
+        self.auth = AuthState::LoggingIn { client_rx };
 
         tokio::spawn(async move {
             let mut clear_saved_session = false;
@@ -685,7 +682,7 @@ impl App {
                 .credentials
                 .set_saved_session(self.saved_mega_session.clone());
         }
-        service_config.api.port = self.configured_api_port;
+        service_config.api.port = self.api.configured_port();
         service_config.api.api_key.clone_from(&self.api_key);
         service_config.download = self.config.config.clone();
         service_config.save(config_path)

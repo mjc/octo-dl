@@ -318,15 +318,12 @@ impl App {
                 clear_saved_session,
             } => (false, Some(error), None, clear_saved_session),
         };
-        self.login.logging_in = false;
-        if !success {
-            self.client_rx = None;
-        }
         if clear_saved_session {
             self.saved_mega_session = None;
         }
         if success {
-            self.authenticated = true;
+            let pending_client_rx = self.auth.take_client_rx();
+            self.auth = super::AuthState::Authenticated { pending_client_rx };
             self.popup = super::Popup::None;
             if let Some(saved_session) = saved_session {
                 self.saved_mega_session = Some(saved_session);
@@ -343,6 +340,7 @@ impl App {
                 ));
             }
         } else {
+            self.auth = super::AuthState::Unauthenticated;
             if clear_saved_session
                 && let Err(persist_error) = self.persist_login_credentials_to_config()
             {
@@ -372,7 +370,7 @@ impl App {
         let task_cancellation = CancellationToken::new();
 
         let channels = super::super::event::DownloadChannels {
-            client_rx: self.client_rx.take(),
+            client_rx: self.auth.take_client_rx(),
             event_tx: tx,
             url_rx,
             token_tx,

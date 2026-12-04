@@ -24,8 +24,8 @@ use tokio_tungstenite::{
 };
 
 use super::dashboard::{
-    AttachedConfirmation, AttachedConfirmationKind, AttachedDashboard, DashboardChrome,
-    DashboardUiMode, DownloadDashboardState,
+    AttachedConfirmation, AttachedConfirmationKind, AttachedDashboard, AttachedMode,
+    DashboardChrome, DashboardUiMode, DownloadDashboardState,
 };
 use super::draw::draw_dashboard;
 use super::terminal::wait_for_shutdown_signal;
@@ -172,13 +172,18 @@ fn draw_attached_dashboard(
                 } else {
                     app.status.clear();
                 }
-                let chrome = DashboardChrome {
-                    url_input: app.url_input.value(),
-                    url_input_cursor: app.url_input.cursor(),
-                    url_input_active: app.url_input_active,
+                let chrome = match &app.mode {
+                    AttachedMode::AddingUrls(input) => DashboardChrome {
+                        url_input: input.value(),
+                        url_input_cursor: input.cursor(),
+                        url_input_active: true,
+                    },
+                    AttachedMode::Browsing | AttachedMode::Confirming(_) => {
+                        DashboardChrome::read_only()
+                    }
                 };
                 draw_dashboard(frame, &state, &chrome, &mut app.list_state);
-                if let Some(confirmation) = &app.pending_confirmation {
+                if let AttachedMode::Confirming(confirmation) = &app.mode {
                     draw_attached_confirmation(frame, confirmation);
                 }
             } else {
@@ -186,7 +191,7 @@ fn draw_attached_dashboard(
                     DashboardUiMode::Attached,
                     false,
                     "Connecting...",
-                    addr.port(),
+                    Some(addr.port()),
                 );
                 state.status = app.status.as_str().to_string();
                 draw_dashboard(
@@ -487,11 +492,10 @@ fn handle_attached_input(
     match event {
         Event::Paste(text) => {
             if !attached_read_only(app) {
-                if app.url_input_active {
+                if let AttachedMode::AddingUrls(input) = &mut app.mode {
                     let cleaned = text.replace(['\n', '\r'], " ");
                     for ch in cleaned.chars() {
-                        app.url_input
-                            .handle(tui_input::InputRequest::InsertChar(ch));
+                        input.handle(tui_input::InputRequest::InsertChar(ch));
                     }
                 } else {
                     submit_attached_urls(remote_actions, text.clone(), app);
@@ -499,7 +503,7 @@ fn handle_attached_input(
             }
         }
         Event::Mouse(mouse) => {
-            if !attached_read_only(app) && app.pending_confirmation.is_none() {
+            if !attached_read_only(app) && !app.mode.is_confirming() {
                 handle_attached_mouse(app, *mouse, app.terminal_area);
             }
         }
@@ -522,13 +526,17 @@ fn handle_attached_key(
     if *kind == KeyEventKind::Release {
         return;
     }
-    if app.url_input_active {
-        handle_attached_url_input(app, key, remote_actions);
-        return;
-    }
-    if let Some(confirmation) = app.pending_confirmation.clone() {
-        handle_attached_confirmation_key(app, key, confirmation, remote_actions);
-        return;
+    match &mut app.mode {
+        AttachedMode::AddingUrls(_) => {
+            handle_attached_url_input(app, key, remote_actions);
+            return;
+        }
+        AttachedMode::Confirming(confirmation) => {
+            let confirmation = confirmation.clone();
+            handle_attached_confirmation_key(app, key, confirmation, remote_actions);
+            return;
+        }
+        AttachedMode::Browsing => {}
     }
     if modifiers.contains(KeyModifiers::CONTROL) && *code == KeyCode::Char('c') {
         app.should_quit = true;
@@ -561,8 +569,9 @@ fn handle_attached_key(
         KeyCode::Enter | KeyCode::Char(' ') => app.toggle_selected_package(),
         KeyCode::Char('p') => spawn_remote_action(remote_actions, "pause", None, app),
         KeyCode::Char('a') => {
-            app.url_input_active = true;
-            app.url_input.handle(tui_input::InputRequest::GoToEnd);
+            let mut input = tui_input::Input::default();
+            input.handle(tui_input::InputRequest::GoToEnd);
+            app.mode = AttachedMode::AddingUrls(input);
         }
         KeyCode::Char('c') => toggle_attached_overwrite(remote_actions, app),
         KeyCode::Char('d') | KeyCode::Delete => {
@@ -599,20 +608,21 @@ fn handle_attached_url_input(
 ) {
     match key.code {
         KeyCode::Esc => {
-            app.url_input_active = false;
-            app.url_input.reset();
+            app.mode = AttachedMode::Browsing;
         }
         KeyCode::Enter => {
-            let text = app.url_input.value().to_string();
-            app.url_input.reset();
-            app.url_input_active = false;
+            let text = match std::mem::take(&mut app.mode) {
+                AttachedMode::AddingUrls(input) => input.value().to_string(),
+                AttachedMode::Browsing | AttachedMode::Confirming(_) => String::new(),
+            };
             submit_attached_urls(remote_actions, text, app);
         }
         _ => {
-            if let Some(request) =
-                tui_input::backend::crossterm::to_input_request(&Event::Key(*key))
+            if let AttachedMode::AddingUrls(input) = &mut app.mode
+                && let Some(request) =
+                    tui_input::backend::crossterm::to_input_request(&Event::Key(*key))
             {
-                app.url_input.handle(request);
+                input.handle(request);
             }
         }
     }
@@ -623,7 +633,7 @@ fn open_attached_confirmation(app: &mut AttachedDashboard, kind: AttachedConfirm
         set_attached_status(app, "Select a row first".to_string());
         return;
     };
-    app.pending_confirmation = Some(AttachedConfirmation {
+    app.mode = AttachedMode::Confirming(AttachedConfirmation {
         kind,
         target_id,
         target_label,
@@ -638,14 +648,14 @@ fn handle_attached_confirmation_key(
 ) {
     match key.code {
         KeyCode::Char('y') | KeyCode::Enter => {
-            app.pending_confirmation = None;
+            app.mode = AttachedMode::Browsing;
             let endpoint = match confirmation.kind {
                 AttachedConfirmationKind::Delete => "delete",
                 AttachedConfirmationKind::Reset => "reset",
             };
             spawn_remote_action(remote_actions, endpoint, Some(confirmation.target_id), app);
         }
-        KeyCode::Char('n') | KeyCode::Esc => app.pending_confirmation = None,
+        KeyCode::Char('n') | KeyCode::Esc => app.mode = AttachedMode::Browsing,
         _ => {}
     }
 }
@@ -916,12 +926,16 @@ mod tests {
     async fn attached_alt_uppercase_r_sends_reverify() {
         let mut dashboard = AttachedDashboard {
             state: Some({
-                let mut state =
-                    DownloadDashboardState::empty(DashboardUiMode::Attached, false, "ready", 9723);
+                let mut state = DownloadDashboardState::empty(
+                    DashboardUiMode::Attached,
+                    false,
+                    "ready",
+                    Some(9723),
+                );
                 state
                     .rows
                     .push(super::super::dashboard::DashboardRow::File {
-                        package_id: "package".to_string(),
+                        package_id: Some("package".to_string()),
                         file_id: "file.bin".to_string(),
                     });
                 state
@@ -952,7 +966,7 @@ mod tests {
                 DashboardUiMode::Attached,
                 false,
                 "ready",
-                9723,
+                Some(9723),
             )),
             ..AttachedDashboard::default()
         };
@@ -1017,7 +1031,7 @@ mod tests {
 
     fn collapsed_package_dashboard() -> AttachedDashboard {
         let mut state =
-            DownloadDashboardState::empty(DashboardUiMode::Attached, false, "ready", 9723);
+            DownloadDashboardState::empty(DashboardUiMode::Attached, false, "ready", Some(9723));
         state
             .packages
             .push(super::super::dashboard::DashboardPackageRow {
@@ -1037,7 +1051,7 @@ mod tests {
             });
         state.files.push(super::super::dashboard::DashboardFileRow {
             id: "first.bin".to_string(),
-            package_id: "pkg".to_string(),
+            package_id: Some("pkg".to_string()),
             name: "first.bin".to_string(),
             size: 10,
             downloaded: 0,
@@ -1047,7 +1061,7 @@ mod tests {
         });
         state.files.push(super::super::dashboard::DashboardFileRow {
             id: "second.bin".to_string(),
-            package_id: "pkg".to_string(),
+            package_id: Some("pkg".to_string()),
             name: "second.bin".to_string(),
             size: 20,
             downloaded: 0,
@@ -1086,15 +1100,15 @@ mod tests {
         let mut dashboard = collapsed_package_dashboard();
         press(&mut dashboard, KeyCode::Char('d'));
         assert_eq!(
-            dashboard.pending_confirmation,
-            Some(AttachedConfirmation {
+            dashboard.mode.confirmation(),
+            Some(&AttachedConfirmation {
                 kind: AttachedConfirmationKind::Delete,
                 target_id: "pkg".to_string(),
                 target_label: "Package".to_string(),
             })
         );
         press(&mut dashboard, KeyCode::Esc);
-        assert_eq!(dashboard.pending_confirmation, None);
+        assert!(dashboard.mode.is_browsing());
     }
 
     #[test]
@@ -1104,7 +1118,7 @@ mod tests {
         dashboard.state.as_mut().expect("dashboard state").read_only = true;
         press(&mut dashboard, KeyCode::Char('d'));
         press(&mut dashboard, KeyCode::Char('p'));
-        assert_eq!(dashboard.pending_confirmation, None);
+        assert!(dashboard.mode.is_browsing());
         assert_eq!(dashboard.status, initial_status);
     }
 
@@ -1123,7 +1137,7 @@ mod tests {
 
         handle_attached_input(&mut dashboard, &event, &mut remote_actions);
 
-        assert_eq!(dashboard.pending_confirmation, None);
+        assert!(dashboard.mode.is_browsing());
     }
 
     #[test]
@@ -1138,7 +1152,10 @@ mod tests {
             &Event::Paste("https://mega.nz/file/example\n".to_string()),
             &mut remote_actions,
         );
-        assert_eq!(dashboard.url_input.value(), "https://mega.nz/file/example ");
+        assert_eq!(
+            dashboard.mode.url_input_value(),
+            Some("https://mega.nz/file/example ")
+        );
     }
 
     #[test]
@@ -1174,11 +1191,11 @@ mod tests {
                     package_id: "pkg".to_string(),
                 },
                 super::super::dashboard::DashboardRow::File {
-                    package_id: "pkg".to_string(),
+                    package_id: Some("pkg".to_string()),
                     file_id: "first.bin".to_string(),
                 },
                 super::super::dashboard::DashboardRow::File {
-                    package_id: "pkg".to_string(),
+                    package_id: Some("pkg".to_string()),
                     file_id: "second.bin".to_string(),
                 },
             ]
@@ -1242,10 +1259,7 @@ mod tests {
         });
         handle_attached_input(&mut dashboard, &delete_key, &mut remote_actions);
         assert_eq!(
-            dashboard
-                .pending_confirmation
-                .as_ref()
-                .map(|c| c.target_id.as_str()),
+            dashboard.mode.confirmation().map(|c| c.target_id.as_str()),
             Some("first.bin")
         );
 
@@ -1256,11 +1270,11 @@ mod tests {
                 package_id: "pkg".to_string(),
             },
             super::super::dashboard::DashboardRow::File {
-                package_id: "pkg".to_string(),
+                package_id: Some("pkg".to_string()),
                 file_id: "second.bin".to_string(),
             },
             super::super::dashboard::DashboardRow::File {
-                package_id: "pkg".to_string(),
+                package_id: Some("pkg".to_string()),
                 file_id: "first.bin".to_string(),
             },
         ];
@@ -1289,7 +1303,8 @@ mod tests {
 
     #[test]
     fn dashboard_state_from_text_message_parses_json_snapshot() {
-        let state = DownloadDashboardState::empty(DashboardUiMode::Attached, true, "ready", 9723);
+        let state =
+            DownloadDashboardState::empty(DashboardUiMode::Attached, true, "ready", Some(9723));
         let message = Message::Text(serde_json::to_string(&state).unwrap().into());
 
         let parsed = dashboard_state_from_message(message)
@@ -1302,8 +1317,12 @@ mod tests {
 
     #[test]
     fn dashboard_state_from_binary_message_parses_postcard_snapshot() {
-        let state =
-            DownloadDashboardState::empty(DashboardUiMode::Attached, false, "binary ready", 9723);
+        let state = DownloadDashboardState::empty(
+            DashboardUiMode::Attached,
+            false,
+            "binary ready",
+            Some(9723),
+        );
         let message = Message::Binary(
             crate::tui::dashboard::dashboard_state_to_postcard(&state)
                 .unwrap()

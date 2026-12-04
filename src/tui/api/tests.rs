@@ -99,7 +99,7 @@ fn state_with_dashboard(
 ) -> (ApiState, mpsc::Receiver<UiAction>) {
     let (event_tx, _event_rx) = DownloadEventSender::channel();
     let (action_tx, action_rx) = mpsc::channel(64);
-    let mut state = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", 9723);
+    let mut state = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", Some(9723));
     state.files = files;
     state.packages = packages;
     let snapshot = SharedDashboardSnapshot {
@@ -132,7 +132,7 @@ fn state_with_file_rows(files: Vec<(String, String)>) -> (ApiState, mpsc::Receiv
             .into_iter()
             .map(|(id, name)| DashboardFileRow {
                 id,
-                package_id: String::new(),
+                package_id: None,
                 name,
                 size: 0,
                 downloaded: 0,
@@ -202,13 +202,13 @@ fn state_with_snapshot_options(
 fn shared_snapshot_from_json(snapshot: &str) -> SharedDashboardSnapshot {
     let snapshot =
         serde_json::from_str::<TestSnapshotState>(snapshot).expect("test snapshot should parse");
-    let mut state = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", 9723);
+    let mut state = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", Some(9723));
     state.files = snapshot
         .files
         .into_iter()
         .map(|file| DashboardFileRow {
             id: file.id,
-            package_id: String::new(),
+            package_id: None,
             name: file.name,
             size: 0,
             downloaded: 0,
@@ -529,7 +529,7 @@ async fn target_action_dispatch_preserves_file_and_package_actions() {
     let (state, mut rx) = state_with_dashboard(
         vec![DashboardFileRow {
             id: "file-id".to_string(),
-            package_id: package_id_str.clone(),
+            package_id: Some(package_id_str.clone()),
             name: "file.mkv".to_string(),
             size: 0,
             downloaded: 0,
@@ -691,7 +691,7 @@ async fn delete_rejects_a_name_shared_by_a_package_and_file() {
     let (state, mut rx) = state_with_dashboard(
         vec![DashboardFileRow {
             id: "file-id".to_string(),
-            package_id: package_id_str.clone(),
+            package_id: Some(package_id_str.clone()),
             name: "same-name".to_string(),
             size: 1,
             downloaded: 0,
@@ -948,7 +948,7 @@ fn transient_url_id_resolves_to_its_file_action_target() {
     let (state, _rx) = state_with_dashboard(
         vec![DashboardFileRow {
             id: url.to_string(),
-            package_id: url.to_string(),
+            package_id: Some(url.to_string()),
             name: "transient".to_string(),
             size: 0,
             downloaded: 0,
@@ -976,7 +976,7 @@ fn transient_url_name_resolves_to_its_file_action_target() {
     let (state, _rx) = state_with_dashboard(
         vec![DashboardFileRow {
             id: url.to_string(),
-            package_id: url.to_string(),
+            package_id: Some(url.to_string()),
             name: "transient".to_string(),
             size: 0,
             downloaded: 0,
@@ -1004,7 +1004,7 @@ fn resolve_action_target_rejects_package_file_name_collision() {
     let (state, _rx) = state_with_dashboard(
         vec![DashboardFileRow {
             id: "file-id".to_string(),
-            package_id: package_id_str.clone(),
+            package_id: Some(package_id_str.clone()),
             name: "same-name".to_string(),
             size: 0,
             downloaded: 0,
@@ -1231,10 +1231,10 @@ fn resolve_action_target_requires_valid_shared_state() {
 fn resolve_action_target_uses_target_index_without_decoding_postcard() {
     let (event_tx, _event_rx) = DownloadEventSender::channel();
     let (action_tx, _action_rx) = mpsc::channel(64);
-    let mut dashboard = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", 9723);
+    let mut dashboard = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", Some(9723));
     dashboard.files.push(DashboardFileRow {
         id: "file-id".to_string(),
-        package_id: String::new(),
+        package_id: None,
         name: "file.mkv".to_string(),
         size: 0,
         downloaded: 0,

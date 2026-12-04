@@ -57,8 +57,13 @@ pub enum DashboardUiMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DashboardRow {
-    Package { package_id: String },
-    File { package_id: String, file_id: String },
+    Package {
+        package_id: String,
+    },
+    File {
+        package_id: Option<String>,
+        file_id: String,
+    },
 }
 
 impl DashboardRow {
@@ -72,7 +77,7 @@ impl DashboardRow {
     fn is_file_of(&self, target_id: &str) -> bool {
         match self {
             Self::Package { .. } => false,
-            Self::File { package_id, .. } => package_id == target_id,
+            Self::File { package_id, .. } => package_id.as_deref() == Some(target_id),
         }
     }
 }
@@ -148,7 +153,7 @@ pub struct DashboardPackageRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DashboardFileRow {
     pub id: String,
-    pub package_id: String,
+    pub package_id: Option<String>,
     pub name: String,
     pub size: u64,
     pub downloaded: u64,
@@ -192,12 +197,12 @@ impl DashboardTotals {
 pub struct DashboardMetrics {
     pub cpu_usage: f32,
     pub memory_rss: u64,
-    pub api_port: u16,
+    pub api_port: Option<u16>,
 }
 
 impl DashboardMetrics {
     #[must_use]
-    pub const fn empty(api_port: u16) -> Self {
+    pub const fn empty(api_port: Option<u16>) -> Self {
         Self {
             cpu_usage: 0.0,
             memory_rss: 0,
@@ -235,7 +240,7 @@ impl DownloadDashboardState {
         ui_mode: DashboardUiMode,
         read_only: bool,
         status: impl Into<String>,
-        api_port: u16,
+        api_port: Option<u16>,
     ) -> Self {
         Self {
             authenticated: false,
@@ -393,15 +398,58 @@ impl DashboardChrome<'_> {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub enum AttachedMode {
+    #[default]
+    Browsing,
+    AddingUrls(tui_input::Input),
+    Confirming(AttachedConfirmation),
+}
+
+impl AttachedMode {
+    #[must_use]
+    pub const fn is_confirming(&self) -> bool {
+        match self {
+            Self::Confirming(_) => true,
+            Self::Browsing | Self::AddingUrls(_) => false,
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub const fn is_browsing(&self) -> bool {
+        match self {
+            Self::Browsing => true,
+            Self::AddingUrls(_) | Self::Confirming(_) => false,
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn url_input_value(&self) -> Option<&str> {
+        match self {
+            Self::AddingUrls(input) => Some(input.value()),
+            Self::Browsing | Self::Confirming(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub const fn confirmation(&self) -> Option<&AttachedConfirmation> {
+        match self {
+            Self::Confirming(confirmation) => Some(confirmation),
+            Self::Browsing | Self::AddingUrls(_) => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct AttachedDashboard {
     pub state: Option<DownloadDashboardState>,
     pub list_state: ListState,
     pub should_quit: bool,
     pub status: StatusBanner,
-    pub(crate) pending_confirmation: Option<AttachedConfirmation>,
-    pub(crate) url_input: tui_input::Input,
-    pub(crate) url_input_active: bool,
+    pub mode: AttachedMode,
     pub(crate) terminal_area: ratatui::layout::Rect,
     /// Client overrides for server package expansion state.
     pub(crate) package_expansion_overrides: FxHashMap<String, ExpansionOverride>,
@@ -513,7 +561,7 @@ fn apply_attached_package_expansion(
                 index += 1;
                 let mut server_children = Vec::new();
                 while let Some(DashboardRow::File {
-                    package_id: child_id,
+                    package_id: Some(child_id),
                     file_id,
                 }) = state.rows.get(index)
                     && child_id == &package_id
@@ -547,7 +595,7 @@ fn apply_attached_package_expansion(
                     .map(|package| package.file_ids.clone());
                 let file_ids = file_ids.unwrap_or(server_children);
                 rows.extend(file_ids.into_iter().map(|file_id| DashboardRow::File {
-                    package_id: package_id.clone(),
+                    package_id: Some(package_id.clone()),
                     file_id,
                 }));
             }
@@ -668,9 +716,9 @@ enum DashboardFileStatusRef<'a> {
 impl<'a> DashboardStateRef<'a> {
     fn new(app: &'a App, ui_mode: DashboardUiMode, read_only: bool) -> Self {
         Self {
-            authenticated: app.authenticated,
+            authenticated: app.is_authenticated(),
             paused: app.paused,
-            logging_in: app.login.logging_in,
+            logging_in: app.is_logging_in(),
             login_error: app.login.error.as_deref(),
             popup: app.popup.clone(),
             ui_mode,
@@ -685,7 +733,7 @@ impl<'a> DashboardStateRef<'a> {
             metrics: DashboardMetrics {
                 cpu_usage: app.cpu_usage,
                 memory_rss: app.memory_rss,
-                api_port: app.active_api_port.unwrap_or(0),
+                api_port: app.active_api_port(),
             },
             config: &app.config.config,
         }
@@ -804,7 +852,7 @@ impl Serialize for DashboardFileRowRef<'_> {
                     .get(file.id())
                     .and_then(|overlay| overlay.source_url().map(PackageIdRef::Overlay))
             })
-            .unwrap_or(PackageIdRef::Empty);
+            .unwrap_or(PackageIdRef::None);
         let status = file_status_ref(self.app, file);
         let package_label = package_label_for_file_ref(self.app, file.id());
         let mut row = serializer.serialize_struct("DashboardFileRow", 8)?;
@@ -882,9 +930,9 @@ impl Serialize for OptionalPackageIdRef {
         S: serde::Serializer,
     {
         if let Some(package_id) = self.0 {
-            serializer.collect_str(&package_id)
+            serializer.serialize_some(&DisplayRef(package_id))
         } else {
-            serializer.serialize_str("")
+            serializer.serialize_none()
         }
     }
 }
@@ -892,7 +940,7 @@ impl Serialize for OptionalPackageIdRef {
 enum PackageIdRef<'a> {
     Core(PackageId),
     Overlay(&'a str),
-    Empty,
+    None,
 }
 
 impl Serialize for PackageIdRef<'_> {
@@ -901,9 +949,9 @@ impl Serialize for PackageIdRef<'_> {
         S: serde::Serializer,
     {
         match self {
-            Self::Core(package_id) => serializer.collect_str(package_id),
-            Self::Overlay(package_id) => serializer.serialize_str(package_id),
-            Self::Empty => serializer.serialize_str(""),
+            Self::Core(package_id) => serializer.serialize_some(&DisplayRef(*package_id)),
+            Self::Overlay(package_id) => serializer.serialize_some(package_id),
+            Self::None => serializer.serialize_none(),
         }
     }
 }
@@ -1097,7 +1145,8 @@ mod tests {
     #[test]
     fn attached_selection_follows_row_identity_when_snapshot_inserts_rows() {
         let mut dashboard = AttachedDashboard::default();
-        let mut first = DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", 9723);
+        let mut first =
+            DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", Some(9723));
         first.rows = vec![
             DashboardRow::Package {
                 package_id: "package-a".to_string(),
@@ -1109,13 +1158,14 @@ mod tests {
         dashboard.replace_state(first);
         dashboard.list_state.select(Some(1));
 
-        let mut updated = DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", 9723);
+        let mut updated =
+            DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", Some(9723));
         updated.rows = vec![
             DashboardRow::Package {
                 package_id: "package-a".to_string(),
             },
             DashboardRow::File {
-                package_id: "package-a".to_string(),
+                package_id: Some("package-a".to_string()),
                 file_id: "file-a".to_string(),
             },
             DashboardRow::Package {
@@ -1256,20 +1306,20 @@ mod tests {
                 .files
                 .iter()
                 .any(|file| file.id == "overlay/with-source.bin"
-                    && file.package_id == "https://mega.nz/folder/text-id")
+                    && file.package_id.as_deref() == Some("https://mega.nz/folder/text-id"))
         );
         assert!(
             state
                 .files
                 .iter()
-                .any(|file| file.id == "overlay/no-source.bin" && file.package_id.is_empty())
+                .any(|file| file.id == "overlay/no-source.bin" && file.package_id.is_none())
         );
         assert!(state.rows.iter().any(|row| matches!(
             row,
             DashboardRow::File {
                 package_id,
                 file_id
-            } if file_id == "overlay/no-source.bin" && package_id.is_empty()
+            } if file_id == "overlay/no-source.bin" && package_id.is_none()
         )));
     }
 
@@ -1565,7 +1615,8 @@ mod tests {
 
     #[test]
     fn dashboard_snapshot_round_trips_for_remote_attach() {
-        let state = DownloadDashboardState::empty(DashboardUiMode::Headless, true, "ready", 9723);
+        let state =
+            DownloadDashboardState::empty(DashboardUiMode::Headless, true, "ready", Some(9723));
 
         let json = serde_json::to_string(&state).expect("dashboard should serialize");
         let decoded: DownloadDashboardState =

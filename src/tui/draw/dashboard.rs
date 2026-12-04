@@ -108,7 +108,7 @@ pub(super) trait DashboardView {
 
 impl DashboardView for App {
     fn authenticated(&self) -> bool {
-        self.authenticated
+        self.is_authenticated()
     }
 
     fn paused(&self) -> bool {
@@ -116,7 +116,7 @@ impl DashboardView for App {
     }
 
     fn logging_in(&self) -> bool {
-        self.login.logging_in
+        self.is_logging_in()
     }
 
     fn read_only(&self) -> bool {
@@ -143,7 +143,7 @@ impl DashboardView for App {
         DashboardMetrics {
             cpu_usage: self.cpu_usage,
             memory_rss: self.memory_rss,
-            api_port: self.active_api_port.unwrap_or(0),
+            api_port: self.active_api_port(),
         }
     }
 
@@ -441,7 +441,7 @@ impl DashboardView for DownloadDashboardState {
                         render(row_index, None);
                         continue;
                     };
-                    let include_package = package_id.is_empty() && !file.package_id.is_empty();
+                    let include_package = package_id.is_none() && file.package_id.is_some();
                     render(
                         row_index,
                         Some(DashboardRowView::File(DashboardFileView {
@@ -573,8 +573,8 @@ fn draw_dashboard_view<V: DashboardView + ?Sized>(
     );
     push_byte_label(&mut title_right, metrics.memory_rss);
     title_right.push_str(" RAM");
-    if metrics.api_port != 0 {
-        let _ = write!(title_right, " | API: {}", metrics.api_port);
+    if let Some(api_port) = metrics.api_port {
+        let _ = write!(title_right, " | API: {api_port}");
     }
     if paused {
         title_right.push_str(" | PAUSED");
@@ -2027,12 +2027,13 @@ mod tests {
 
     #[test]
     fn dashboard_status_line_fits_all_spans_inside_available_width() {
-        let mut state = DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", 9723);
+        let mut state =
+            DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", Some(9723));
         state.authenticated = true;
         state.status = "Processing a very long status message".to_string();
         state.files = vec![DashboardFileRow {
             id: "failed".to_string(),
-            package_id: String::new(),
+            package_id: None,
             name: "failed".to_string(),
             size: 1,
             downloaded: 0,
@@ -2043,7 +2044,7 @@ mod tests {
             package_label: None,
         }];
         state.rows = vec![DashboardRow::File {
-            package_id: String::new(),
+            package_id: None,
             file_id: "failed".to_string(),
         }];
 
@@ -2124,11 +2125,12 @@ mod tests {
 
     #[test]
     fn compact_dashboard_status_fits_width_and_keeps_failure_visible() {
-        let mut state = DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", 9723);
+        let mut state =
+            DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", Some(9723));
         for index in 0..10 {
             state.files.push(DashboardFileRow {
                 id: format!("downloading-{index}"),
-                package_id: String::new(),
+                package_id: None,
                 name: format!("downloading-{index}"),
                 size: 1,
                 downloaded: 0,
@@ -2138,7 +2140,7 @@ mod tests {
             });
             state.files.push(DashboardFileRow {
                 id: format!("queued-{index}"),
-                package_id: String::new(),
+                package_id: None,
                 name: format!("queued-{index}"),
                 size: 1,
                 downloaded: 0,
@@ -2148,7 +2150,7 @@ mod tests {
             });
             state.files.push(DashboardFileRow {
                 id: format!("failed-{index}"),
-                package_id: String::new(),
+                package_id: None,
                 name: format!("failed-{index}"),
                 size: 1,
                 downloaded: 0,
@@ -2183,7 +2185,7 @@ mod tests {
     fn narrow_dashboard_file_rows_preserve_the_right_border() {
         let file = DashboardFileRow {
             id: "file".to_string(),
-            package_id: String::new(),
+            package_id: None,
             name: "file".to_string(),
             size: 1,
             downloaded: 0,
@@ -2230,7 +2232,7 @@ mod tests {
             packages: vec![],
             files: vec![DashboardFileRow {
                 id: "file".to_string(),
-                package_id: String::new(),
+                package_id: None,
                 name: "file".to_string(),
                 size: 1,
                 downloaded: 0,
@@ -2239,10 +2241,10 @@ mod tests {
                 package_label: None,
             }],
             rows: vec![DashboardRow::File {
-                package_id: String::new(),
+                package_id: None,
                 file_id: "file".to_string(),
             }],
-            ..DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", 9723)
+            ..DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", Some(9723))
         };
         let backend = TestBackend::new(5, 3);
         let mut terminal = Terminal::new(backend).expect("terminal should initialize");
@@ -2280,7 +2282,7 @@ mod tests {
             }],
             files: vec![DashboardFileRow {
                 id: "file".to_string(),
-                package_id: "pkg".to_string(),
+                package_id: Some("pkg".to_string()),
                 name: "file".to_string(),
                 size: 100,
                 downloaded: 10,
@@ -2291,7 +2293,7 @@ mod tests {
             rows: vec![DashboardRow::Package {
                 package_id: "pkg".to_string(),
             }],
-            ..DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", 9723)
+            ..DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", Some(9723))
         };
         let backend = TestBackend::new(80, 3);
         let mut terminal = Terminal::new(backend).expect("terminal should initialize");

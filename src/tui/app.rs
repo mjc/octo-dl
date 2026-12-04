@@ -44,6 +44,7 @@ pub use self::actions::RetryTarget;
 use self::persistence::SessionPersistence;
 pub use self::progress::FileUiState;
 pub use self::state::{VisibleFileRef, VisibleFileStatusRef};
+pub use self::types::{ApiMode, AuthState};
 pub use self::types::{
     ConfigActivation, ConfigPersistence, ConfigUpdateOutcome, ConfigUpdateRejection,
     SharedStateChannels, TransientRow, VisibleFileContext,
@@ -190,10 +191,8 @@ pub(super) struct App {
     pub(super) quit_policy: QuitPolicy,
     // Auth
     pub(super) login: LoginState,
-    pub(super) authenticated: bool,
+    pub(super) auth: AuthState,
     pub(super) saved_mega_session: Option<SavedMegaSession>,
-    pub(super) deferred_login_fallback: Option<NoCredentialsFallback>,
-    pub(super) deferred_login_deadline: Option<Instant>,
     pub(super) last_user_activity: Instant,
     // URL input (top bar)
     pub(super) url_input: tui_input::Input,
@@ -241,8 +240,6 @@ pub(super) struct App {
     pub(super) pause_tx: watch::Sender<bool>,
     /// Always valid — tokens arrive once the download task is running.
     pub(super) token_rx: mpsc::Receiver<TokenMessage>,
-    /// Receives the authenticated client from the login task.
-    pub(super) client_rx: Option<tokio::sync::oneshot::Receiver<super::event::AuthenticatedClient>>,
     pub(super) download_task: runtime::DownloadTaskLifecycle,
     // Cancellation tokens for active downloads (maps file path to token)
     // Per-file lifecycle, cancellation and verification state.
@@ -253,8 +250,7 @@ pub(super) struct App {
     pub(super) session_persistence: SessionPersistence,
     pub(super) core_state: DownloadState,
     // API port configuration and live listener binding
-    pub(super) configured_api_port: u16,
-    pub(super) active_api_port: Option<u16>,
+    pub(super) api: ApiMode,
     // API key for authentication
     pub(super) api_key: Option<ApiKey>,
     pub(super) persist_config_path: Option<PathBuf>,
@@ -634,6 +630,29 @@ impl App {
 
     pub(crate) fn set_status(&mut self, message: impl Into<String>) {
         self.status = StatusBanner::Persistent(message.into());
+    }
+
+    pub(crate) const fn is_authenticated(&self) -> bool {
+        self.auth.is_authenticated()
+    }
+
+    pub(crate) const fn is_logging_in(&self) -> bool {
+        self.auth.is_logging_in()
+    }
+
+    pub(crate) const fn active_api_port(&self) -> Option<u16> {
+        self.api.active_port()
+    }
+
+    pub(crate) const fn set_active_api_port(&mut self, active_port: Option<u16>) {
+        self.api.set_active_port(active_port);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_authenticated_for_test(&mut self) {
+        self.auth = AuthState::Authenticated {
+            pending_client_rx: None,
+        };
     }
 
     pub(crate) const fn expansion_overrides(&self) -> &PackageExpansionOverrides {

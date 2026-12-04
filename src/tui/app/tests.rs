@@ -256,7 +256,7 @@ fn app_initial_state() {
     assert_eq!(app.popup, Popup::None);
     assert_eq!(app.popup, Popup::None);
     assert!(!app.should_quit);
-    assert!(!app.authenticated);
+    assert!(!app.is_authenticated());
     assert!(app.url_input.value().is_empty());
     assert!(!app.url_input_active);
     assert!(!app.has_visible_files());
@@ -3019,16 +3019,15 @@ fn login_failure_status_adds_single_context_prefix() {
 fn failed_login_clears_in_flight_guard_for_retry() {
     let mut app = test_app();
     let (_client_tx, client_rx) = tokio::sync::oneshot::channel();
-    app.client_rx = Some(client_rx);
-    app.login.logging_in = true;
+    app.auth = crate::tui::app::AuthState::LoggingIn { client_rx };
 
     app.complete_login(LoginOutcome::Failure {
         error: "invalid credentials".to_string(),
         clear_saved_session: false,
     });
 
-    assert!(!app.login.logging_in);
-    assert!(app.client_rx.is_none());
+    assert!(!app.is_logging_in());
+    assert!(!app.auth.has_pending_client_rx());
 }
 
 #[test]

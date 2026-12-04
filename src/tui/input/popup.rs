@@ -51,7 +51,7 @@ pub(super) fn handle_popup_input(app: &mut App, key: KeyEvent) -> bool {
 }
 
 fn handle_login_input(app: &mut App, key: KeyEvent) {
-    if app.login.logging_in {
+    if app.is_logging_in() {
         if key.code == KeyCode::Esc {
             app.popup = Popup::None;
         }
