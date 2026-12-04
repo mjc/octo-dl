@@ -315,17 +315,19 @@ fn confirm_package_name<'a>(app: &'a App, id: &crate::core::PackageId) -> Cow<'a
 
 pub(super) fn draw_confirm_popup(frame: &mut ratatui::Frame, app: &App) {
     let (action, target, name): (&str, &str, Cow<'_, str>) = match &app.popup {
-        Popup::Confirm(ConfirmAction::DeleteFile(id)) => {
-            ("Delete", "file", Cow::Borrowed(confirm_file_name(app, id)))
-        }
-        Popup::Confirm(ConfirmAction::DeletePackage(id)) => {
-            ("Delete", "package", confirm_package_name(app, id))
-        }
-        Popup::Confirm(ConfirmAction::ResetFile(id)) => {
-            ("Reset", "file", Cow::Borrowed(confirm_file_name(app, id)))
-        }
-        Popup::Confirm(ConfirmAction::ResetPackage(id)) => {
-            ("Reset", "package", confirm_package_name(app, id))
+        Popup::Confirm(confirm) => {
+            let (action, queue_target) = match confirm {
+                ConfirmAction::Delete(target) => ("Delete", target),
+                ConfirmAction::Reset(target) => ("Reset", target),
+            };
+            match queue_target {
+                crate::tui::app::QueueTarget::File(id) => {
+                    (action, "file", Cow::Borrowed(confirm_file_name(app, id)))
+                }
+                crate::tui::app::QueueTarget::Package(id) => {
+                    (action, "package", confirm_package_name(app, id))
+                }
+            }
         }
         _ => ("Confirm", "item", Cow::Borrowed("")),
     };

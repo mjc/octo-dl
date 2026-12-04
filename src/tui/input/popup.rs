@@ -177,18 +177,8 @@ fn handle_confirm_input(app: &mut App, key: KeyEvent) {
                 return;
             };
             match action {
-                ConfirmAction::DeleteFile(id) => {
-                    app.handle_ui_action(UiAction::DeleteFile(id));
-                }
-                ConfirmAction::DeletePackage(id) => {
-                    app.handle_ui_action(UiAction::DeletePackage(id));
-                }
-                ConfirmAction::ResetFile(id) => {
-                    app.handle_ui_action(UiAction::ResetFile(id));
-                }
-                ConfirmAction::ResetPackage(id) => {
-                    app.handle_ui_action(UiAction::ResetPackage(id));
-                }
+                ConfirmAction::Delete(target) => app.handle_ui_action(UiAction::Delete(target)),
+                ConfirmAction::Reset(target) => app.handle_ui_action(UiAction::Reset(target)),
             }
         }
         KeyCode::Char('n' | 'N') | KeyCode::Esc => {

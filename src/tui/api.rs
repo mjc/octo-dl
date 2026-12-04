@@ -35,10 +35,9 @@ use tower_http::cors::{Any, CorsLayer};
 
 use self::helpers::{infer_host, infer_origin_for_host, require_api_key, send_ui_action};
 use self::selection::resolve_action_target;
-use super::app::{SharedAppState, UiAction};
+use super::app::{QueueTarget, SharedAppState, UiAction};
 use super::bookmarklet;
 use crate::config::ApiKey;
-use crate::tui::dashboard::TargetMatch;
 pub const DEFAULT_API_PORT: u16 = 9723;
 const API_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -149,16 +148,12 @@ enum TargetAction {
 }
 
 impl TargetAction {
-    fn into_ui_action(self, target: TargetMatch) -> UiAction {
-        match (self, target) {
-            (Self::Delete, TargetMatch::Package(id)) => UiAction::DeletePackage(id),
-            (Self::Delete, TargetMatch::File(id)) => UiAction::DeleteFile(id),
-            (Self::Retry, TargetMatch::Package(id)) => UiAction::RetryPackage(id),
-            (Self::Retry, TargetMatch::File(id)) => UiAction::RetryFile(id),
-            (Self::Reset, TargetMatch::Package(id)) => UiAction::ResetPackage(id),
-            (Self::Reset, TargetMatch::File(id)) => UiAction::ResetFile(id),
-            (Self::Reverify, TargetMatch::Package(id)) => UiAction::ReverifyPackage(id),
-            (Self::Reverify, TargetMatch::File(id)) => UiAction::ReverifyFile(id),
+    const fn into_ui_action(self, target: QueueTarget) -> UiAction {
+        match self {
+            Self::Delete => UiAction::Delete(target),
+            Self::Retry => UiAction::Retry(target),
+            Self::Reset => UiAction::Reset(target),
+            Self::Reverify => UiAction::Reverify(target),
         }
     }
 }

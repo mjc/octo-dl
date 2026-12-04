@@ -45,27 +45,36 @@ pub mod stats;
 mod test_support;
 pub mod url;
 
-// Re-export main types for convenience
-pub use config::{
-    ApiConfig, ApiKey, ApiKeyError, DownloadConfig, DownloadConfigError, NonEmptyPath,
-    ServiceConfig, ServiceCredentials,
-};
-pub use core::{
-    FileState, PackageSnapshot, SavedCredentials, SavedMegaSession, SessionId, SessionSnapshot,
-};
-pub use dlc::{DlcKeyCache, parse_dlc_data, parse_dlc_file};
-pub use download::{
-    CompletedFileVerify, DownloadItem, DownloadProgress, Downloader, NoProgress, OwnedDownloadItem,
-    ResumeReverify, fetch_public_nodes,
-};
+// Public library API used by the binary, integration tests, benchmarks, and doctests.
+pub use config::DownloadConfig;
+pub use core::SessionSnapshot;
+pub use download::{DownloadProgress, Downloader, NoProgress};
 pub use error::{Error, Result};
-pub use format::{format_bytes, format_duration};
-pub use fs::{FileSystem, TokioFileSystem};
-pub use stats::{DownloadStatsTracker, FileStats, SessionStats, SessionStatsBuilder};
-pub use url::{DlcPath, DownloadSource, MegaUrl, SourceParseError, extract_urls, is_dlc_path};
+pub use stats::FileStats;
 
-// Re-export mega types used in the public API
-pub use mega::{Client as MegaClient, Node, Nodes};
+// Crate-internal re-exports for convenience across submodules.
+#[cfg(test)]
+pub(crate) use config::ApiConfig;
+#[cfg(any(feature = "tui", test))]
+pub(crate) use config::ServiceCredentials;
+#[cfg(any(feature = "cli", feature = "tui", test))]
+pub(crate) use config::{NonEmptyPath, ServiceConfig};
+#[cfg(any(feature = "cli", feature = "tui", test))]
+pub(crate) use dlc::{DlcKeyCache, parse_dlc_file};
+#[cfg(any(feature = "cli", test))]
+pub(crate) use download::DownloadItem;
+#[cfg(any(feature = "cli", feature = "tui", test))]
+pub(crate) use download::fetch_public_nodes;
+#[cfg(any(feature = "tui", test))]
+pub(crate) use download::{OwnedDownloadItem, ResumeReverify};
+#[cfg(any(feature = "cli", feature = "tui", test))]
+pub(crate) use format::format_bytes;
+#[cfg(any(feature = "cli", test))]
+pub(crate) use format::format_duration;
+#[cfg(any(feature = "cli", test))]
+pub(crate) use stats::{SessionStats, SessionStatsBuilder};
+#[cfg(any(feature = "tui", test))]
+pub(crate) use url::{extract_urls, is_dlc_path};
 
 #[cfg(feature = "tui")]
 pub mod tui;

@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use self::api::ApiServerHandle;
 use self::api::DEFAULT_API_PORT;
 use self::app::App;
-pub use self::dashboard::{DashboardUiMode, DownloadDashboardState};
+use self::dashboard::DashboardUiMode;
 use self::event::DownloadEventSender;
 pub use self::remote::AttachConfig;
 use crate::config::ApiKey;
@@ -83,53 +83,75 @@ impl ApiHostMode {
     }
 }
 
-struct ApiServerStartup {
+struct ApiBindTarget {
+    host: String,
+    port: u16,
+    remote_tui_stream: bool,
+}
+
+fn resolve_api_bind_target(
     api_host: ApiHostMode,
     configured_host: String,
     configured_port: u16,
     tui_listen: Option<SocketAddr>,
-    shared_state: Option<app::SharedAppState>,
     start_when_disabled: bool,
-    log_startup: bool,
+) -> Option<ApiBindTarget> {
+    if let Some(listen) = tui_listen {
+        return Some(ApiBindTarget {
+            host: remote::socket_host(listen),
+            port: listen.port(),
+            remote_tui_stream: true,
+        });
+    }
+    let host = match api_host {
+        ApiHostMode::Disabled if !start_when_disabled => return None,
+        ApiHostMode::Disabled | ApiHostMode::Configured => configured_host,
+        ApiHostMode::Explicit(host) => host,
+    };
+    Some(ApiBindTarget {
+        host,
+        port: configured_port,
+        remote_tui_stream: false,
+    })
 }
 
 async fn start_configured_api_server(
     app: &mut App,
-    startup: ApiServerStartup,
+    bind_target: Option<ApiBindTarget>,
+    shared_state: Option<app::SharedAppState>,
+    log_startup: bool,
 ) -> io::Result<Option<ApiServerHandle>> {
-    let (host, port, remote_tui_stream) = if let Some(listen) = startup.tui_listen {
-        let host = remote::socket_host(listen);
-        app.set_active_api_port(Some(listen.port()));
-        (host, listen.port(), true)
-    } else {
-        let host = match startup.api_host {
-            ApiHostMode::Disabled if !startup.start_when_disabled => {
-                app.set_active_api_port(None);
-                return Ok(None);
-            }
-            ApiHostMode::Disabled | ApiHostMode::Configured => startup.configured_host,
-            ApiHostMode::Explicit(host) => host,
-        };
-        app.set_active_api_port((startup.configured_port != 0).then_some(startup.configured_port));
-        (host, startup.configured_port, false)
+    let Some(target) = bind_target else {
+        app.set_active_api_port(None);
+        return Ok(None);
     };
-    let Some(shared_state) = startup.shared_state else {
+    let active_port = if target.remote_tui_stream {
+        Some(target.port)
+    } else {
+        (target.port != 0).then_some(target.port)
+    };
+    app.set_active_api_port(active_port);
+    let Some(shared_state) = shared_state else {
         return Ok(None);
     };
 
-    if startup.log_startup {
-        if remote_tui_stream {
-            log::info!("Starting API server with remote TUI stream on {host}:{port}");
+    if log_startup {
+        if target.remote_tui_stream {
+            log::info!(
+                "Starting API server with remote TUI stream on {}:{}",
+                target.host,
+                target.port
+            );
         } else {
-            log::info!("Starting API server on {host}:{port}");
+            log::info!("Starting API server on {}:{}", target.host, target.port);
         }
     }
     app.start_api_server(
-        &host,
-        port,
-        Some(host.as_str()),
+        &target.host,
+        target.port,
+        Some(target.host.as_str()),
         shared_state,
-        remote_tui_stream,
+        target.remote_tui_stream,
     )
     .await
     .map(Some)
@@ -155,10 +177,8 @@ pub async fn run(
     let (mut app, api_bind_host, api_port) =
         App::new_with_optional_service_config(download_tx, true, config_path, DEFAULT_API_PORT)?;
 
-    let api_enabled = match api_host {
-        ApiHostMode::Disabled => tui_listen.is_some(),
-        ApiHostMode::Configured | ApiHostMode::Explicit(_) => true,
-    };
+    let bind_target = resolve_api_bind_target(api_host, api_bind_host, api_port, tui_listen, false);
+    let api_enabled = bind_target.is_some();
     let app::SharedStateChannels {
         mut action_rx,
         state_tx,
@@ -167,19 +187,8 @@ pub async fn run(
         .shared_state_channels(api_enabled, DashboardUiMode::Tui)
         .map_err(io::Error::other)?;
 
-    let api_server = start_configured_api_server(
-        &mut app,
-        ApiServerStartup {
-            api_host,
-            configured_host: api_bind_host,
-            configured_port: api_port,
-            tui_listen,
-            shared_state,
-            start_when_disabled: false,
-            log_startup: false,
-        },
-    )
-    .await?;
+    let api_server =
+        start_configured_api_server(&mut app, bind_target, shared_state, false).await?;
 
     app.prepare_interactive_startup();
 
@@ -216,6 +225,8 @@ pub async fn run_api_only(
     let (mut app, api_host, api_port) =
         App::new_with_optional_service_config(download_tx, true, config_path, DEFAULT_API_PORT)?;
     app.prepare_headless_startup()?;
+    let bind_target =
+        resolve_api_bind_target(explicit_api_host, api_host, api_port, tui_listen, true);
     let app::SharedStateChannels {
         mut action_rx,
         state_tx,
@@ -224,19 +235,7 @@ pub async fn run_api_only(
         .shared_state_channels(true, DashboardUiMode::Headless)
         .map_err(io::Error::other)?;
 
-    let api_server = start_configured_api_server(
-        &mut app,
-        ApiServerStartup {
-            api_host: explicit_api_host,
-            configured_host: api_host,
-            configured_port: api_port,
-            tui_listen,
-            shared_state,
-            start_when_disabled: true,
-            log_startup: true,
-        },
-    )
-    .await?;
+    let api_server = start_configured_api_server(&mut app, bind_target, shared_state, true).await?;
 
     log::info!("Entering headless event loop");
     let result = run_with_api_server(api_server, async {

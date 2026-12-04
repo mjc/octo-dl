@@ -48,8 +48,8 @@ pub use self::types::{
 };
 pub use self::types::{
     ConfigField, ConfigState, ConfirmAction, ExpansionOverride, FileEntry, FileStatus, LoginField,
-    LoginState, NoCredentialsFallback, Popup, QuitPolicy, SharedAppState, SortDirection, SortField,
-    SortKey, SortState, StatusBanner, UiAction,
+    LoginState, NoCredentialsFallback, Popup, QueueTarget, QuitPolicy, SharedAppState,
+    SortDirection, SortField, SortKey, SortState, StatusBanner, UiAction,
 };
 
 use super::event::DownloadRequest;

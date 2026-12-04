@@ -50,6 +50,7 @@ impl RestartSnapshot {
     }
 }
 
+#[cfg(test)]
 #[must_use]
 pub fn scan_filesystem<I, S>(paths: I) -> FilesystemSnapshot
 where

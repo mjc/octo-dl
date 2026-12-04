@@ -110,6 +110,7 @@ impl RateEstimator {
         };
     }
 
+    #[cfg(test)]
     #[must_use]
     pub const fn is_unmeasured(&self) -> bool {
         match self.state {

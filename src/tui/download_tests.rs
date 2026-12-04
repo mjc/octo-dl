@@ -1563,7 +1563,9 @@ fn file_queued_after_package_delete_is_ignored_when_source_is_untracked() {
     }));
     assert_eq!(app.core_state.files().len(), 1);
 
-    app.handle_ui_action(UiAction::DeletePackage(package_id));
+    app.handle_ui_action(UiAction::Delete(crate::tui::app::QueueTarget::Package(
+        package_id,
+    )));
     assert!(app.core_state.files().is_empty());
     assert!(app.core_state.packages().is_empty());
     assert!(!app.tracked_urls().iter().any(|url| url == &source_url));

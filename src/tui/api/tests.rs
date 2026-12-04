@@ -1,7 +1,7 @@
-use super::super::app::{SharedAppState, UiAction};
+use super::super::app::{QueueTarget, SharedAppState, UiAction};
 use super::super::dashboard::{
     DashboardFileRow, DashboardFileStatus, DashboardPackageRow, DashboardUiMode,
-    DownloadDashboardState, SharedDashboardSnapshot, TargetIndex, TargetMatch,
+    DownloadDashboardState, SharedDashboardSnapshot, TargetIndex,
 };
 use super::helpers::{self, infer_host, require_api_key};
 use super::selection;
@@ -265,7 +265,7 @@ mod property_tests {
             let resolved = selection::resolve_action_target(&state, None, Some(&target_name))
                 .expect("unique file name should resolve");
 
-            prop_assert_eq!(resolved, TargetMatch::File(expected));
+            prop_assert_eq!(resolved, QueueTarget::File(expected));
         }
 
         #[test]
@@ -324,11 +324,11 @@ mod property_tests {
                 .expect("package lookup should succeed");
             prop_assert_eq!(
                 by_name,
-                TargetMatch::Package(package_id(&target_slug, &target_source_url))
+                QueueTarget::Package(package_id(&target_slug, &target_source_url))
             );
             prop_assert_eq!(
                 by_id,
-                TargetMatch::Package(package_id(&target_slug, &target_source_url))
+                QueueTarget::Package(package_id(&target_slug, &target_source_url))
             );
         }
 
@@ -392,7 +392,7 @@ fn resolve_action_target_matches_explicit_file_id() {
     let target = selection::resolve_action_target(&state, Some("file-id"), None)
         .expect("explicit id should resolve");
 
-    assert_eq!(target, TargetMatch::File("file-id".into()));
+    assert_eq!(target, QueueTarget::File("file-id".into()));
 }
 
 #[test]
@@ -403,7 +403,7 @@ fn resolve_action_target_reports_all_lookup_cases() {
 
     let target = selection::resolve_action_target(&state, None, Some("unique.mkv"))
         .expect("unique name should resolve");
-    assert_eq!(target, TargetMatch::File("one".into()));
+    assert_eq!(target, QueueTarget::File("one".into()));
 
     let missing =
         selection::resolve_action_target(&state, None, None).expect_err("missing selector");
@@ -426,7 +426,7 @@ fn resolve_action_target_matches_package_rows() {
         r#"{{"packages":[{{"id":"{package_id_str}","source_url":"https://mega.nz/folder/pkg","display_name":"Package"}},{{"id":"{other_package_id_str}","source_url":"https://mega.nz/folder/other","display_name":"Other"}}],"files":[]}}"#
     ));
 
-    let expected = TargetMatch::Package(package_id("pkg", "https://mega.nz/folder/pkg"));
+    let expected = QueueTarget::Package(package_id("pkg", "https://mega.nz/folder/pkg"));
     let by_id = selection::resolve_action_target(&state, Some(&package_id_str), None)
         .expect("package lookup should succeed");
     assert_eq!(by_id, expected);
@@ -454,7 +454,7 @@ async fn retry_api_dispatches_package_action_for_package_id() {
     .into_response();
 
     match rx.try_recv().expect("UI action should be sent") {
-        UiAction::RetryPackage(id) => assert_eq!(id.to_string(), package_id_str),
+        UiAction::Retry(QueueTarget::Package(id)) => assert_eq!(id.to_string(), package_id_str),
         other => panic!("unexpected UI action: {other:?}"),
     }
 }
@@ -521,16 +521,16 @@ async fn target_action_dispatch_preserves_file_and_package_actions() {
 
         let received = rx.try_recv().expect("target action should be dispatched");
         match (action, target_kind, received) {
-            (TargetAction::Delete, "file", UiAction::DeleteFile(id))
-            | (TargetAction::Retry, "file", UiAction::RetryFile(id))
-            | (TargetAction::Reset, "file", UiAction::ResetFile(id))
-            | (TargetAction::Reverify, "file", UiAction::ReverifyFile(id)) => {
+            (TargetAction::Delete, "file", UiAction::Delete(QueueTarget::File(id)))
+            | (TargetAction::Retry, "file", UiAction::Retry(QueueTarget::File(id)))
+            | (TargetAction::Reset, "file", UiAction::Reset(QueueTarget::File(id)))
+            | (TargetAction::Reverify, "file", UiAction::Reverify(QueueTarget::File(id))) => {
                 assert_eq!(id, "file-id");
             }
-            (TargetAction::Delete, "package", UiAction::DeletePackage(id))
-            | (TargetAction::Retry, "package", UiAction::RetryPackage(id))
-            | (TargetAction::Reset, "package", UiAction::ResetPackage(id))
-            | (TargetAction::Reverify, "package", UiAction::ReverifyPackage(id)) => {
+            (TargetAction::Delete, "package", UiAction::Delete(QueueTarget::Package(id)))
+            | (TargetAction::Retry, "package", UiAction::Retry(QueueTarget::Package(id)))
+            | (TargetAction::Reset, "package", UiAction::Reset(QueueTarget::Package(id)))
+            | (TargetAction::Reverify, "package", UiAction::Reverify(QueueTarget::Package(id))) => {
                 assert_eq!(id.to_string(), package_id_str);
             }
             (action, target_kind, other) => {
@@ -617,7 +617,7 @@ async fn reset_api_dispatches_file_action_with_api_key() {
     assert_eq!(response.status(), StatusCode::OK);
     assert!(matches!(
         rx.try_recv().expect("reset action should be sent"),
-        UiAction::ResetFile(id) if id == "file-id"
+        UiAction::Reset(QueueTarget::File(id)) if id == "file-id"
     ));
 }
 
@@ -894,7 +894,7 @@ fn transient_url_id_resolves_to_its_file_action_target() {
     assert_eq!(
         selection::resolve_action_target(&state, Some(url), None)
             .expect("transient URL ID should resolve unambiguously"),
-        TargetMatch::File(url.to_string().into())
+        QueueTarget::File(url.to_string().into())
     );
 }
 
@@ -922,7 +922,7 @@ fn transient_url_name_resolves_to_its_file_action_target() {
     assert_eq!(
         selection::resolve_action_target(&state, None, Some("transient"))
             .expect("transient URL name should resolve to its file"),
-        TargetMatch::File(url.to_string().into())
+        QueueTarget::File(url.to_string().into())
     );
 }
 
@@ -1180,7 +1180,7 @@ fn resolve_action_target_uses_target_index_without_decoding_postcard() {
     assert_eq!(
         selection::resolve_action_target(&state, None, Some("file.mkv"))
             .expect("lookup should use target index directly"),
-        TargetMatch::File("file-id".into())
+        QueueTarget::File("file-id".into())
     );
 }
 

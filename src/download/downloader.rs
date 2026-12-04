@@ -6,9 +6,11 @@ use crate::config::DownloadConfig;
 use crate::error::{Error, Result};
 use crate::fs::{FileSystem, TokioFileSystem};
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 use super::callbacks::DownloadProgress;
 #[cfg(any(feature = "cli", feature = "tui", test))]
 use super::collect::{CollectedCandidate, InspectedCandidates, inspect_candidates};
+#[cfg(any(feature = "cli", feature = "tui", test))]
 use super::inspect::{InspectedLocalFile, inspect_local_file as inspect_local_file_with_fs};
 use super::path::{
     ResolvedOutputTarget, has_reserved_artifact_name, resolve_output_path_under_root,
@@ -101,6 +103,7 @@ impl<F: FileSystem> Downloader<F> {
     }
 
     /// Classifies a file's current status on disk for an already-resolved target.
+    #[cfg(any(feature = "cli", feature = "tui", test))]
     pub(super) async fn inspect_local_file_target(
         &self,
         target: &ResolvedOutputTarget<'_>,

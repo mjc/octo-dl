@@ -822,7 +822,9 @@ mod tests {
             downloaded: 0,
             status: FileStatus::Queued,
         });
-        app.popup = Popup::Confirm(ConfirmAction::DeleteFile("danger.bin".to_string().into()));
+        app.popup = Popup::Confirm(ConfirmAction::Delete(crate::tui::app::QueueTarget::File(
+            "danger.bin".to_string().into(),
+        )));
 
         let rendered = render_text(&mut app);
 

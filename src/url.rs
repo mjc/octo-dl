@@ -372,6 +372,7 @@ pub(crate) fn normalize_mega_url(url: &str) -> Option<String> {
 
 /// Replaces any `#fragment` decryption key in MEGA links found in `text` with
 /// `[REDACTED]`, leaving non-MEGA URLs and fragmentless text unchanged.
+#[cfg(any(feature = "tui", test))]
 #[must_use]
 pub(crate) fn redact_mega_url_keys(text: &str) -> Cow<'_, str> {
     if !text.contains('#') || !text.contains("mega.nz/") {
@@ -394,6 +395,7 @@ pub(crate) fn redact_mega_url_keys(text: &str) -> Cow<'_, str> {
     Cow::Owned(redacted)
 }
 
+#[cfg(any(feature = "tui", test))]
 fn redact_single_mega_url(url: &str, out: &mut String) {
     if let Some((prefix, marker, rest)) = url
         .split_once("#F!")

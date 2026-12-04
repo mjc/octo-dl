@@ -1,8 +1,12 @@
+#[cfg(any(feature = "cli", feature = "tui", test))]
 use std::path::Path;
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 use crate::fs::FileSystem;
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 use super::path::ResolvedOutputTarget;
+#[cfg(any(feature = "cli", feature = "tui", test))]
 use super::sidecar::resume_sidecar_verified_bytes_for_sidecar_async;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -58,6 +62,7 @@ pub fn classify_observed_local_file(
     InspectedLocalFile::Missing
 }
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 async fn probe_part_metadata<F: FileSystem>(
     fs: &F,
     part_path: &Path,
@@ -68,6 +73,7 @@ async fn probe_part_metadata<F: FileSystem>(
     fs.file_size(part_path).await.map(|size| (size, None))
 }
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 pub(super) async fn inspect_local_file<F: FileSystem>(
     fs: &F,
     target: &ResolvedOutputTarget<'_>,

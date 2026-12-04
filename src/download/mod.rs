@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 mod callbacks;
+#[cfg(any(feature = "cli", feature = "tui", test))]
 mod collect;
 mod downloader;
 mod inspect;
@@ -44,14 +45,17 @@ pub(crate) fn trim_allocator() {
 pub(crate) const fn trim_allocator() {}
 
 pub use self::callbacks::{DownloadProgress, NoProgress};
+#[cfg(any(feature = "cli", feature = "tui", test))]
+pub(crate) use self::collect::collect_pure_source;
 #[cfg(any(feature = "tui", test))]
 pub(crate) use self::collect::deduplicate_and_rename_sources;
 #[cfg(test)]
 pub(crate) use self::collect::validate_distinct_output_owners;
 #[cfg(any(feature = "cli", test))]
 pub(crate) use self::collect::validate_sources_distinct_output_owners;
+#[cfg(any(feature = "tui", test))]
+pub(crate) use self::collect::{CollectedCandidate, PureCollectedSource};
 #[cfg(any(feature = "cli", feature = "tui", test))]
-pub(crate) use self::collect::{CollectedCandidate, PureCollectedSource, collect_pure_source};
 pub use self::collect::{DownloadItem, OwnedDownloadItem};
 pub use self::downloader::{Downloader, fetch_public_nodes};
 pub(crate) use self::inspect::{
@@ -65,7 +69,6 @@ pub(crate) use self::sidecar::resume_sidecar_verified_bytes_for_path;
 pub(crate) use self::sidecar::{delete_output_artifact_sync, delete_resume_artifacts_sync};
 #[cfg(test)]
 pub(crate) use self::sidecar::{part_path, sidecar_path};
-pub use self::verify::CompletedFileVerify;
 
 #[cfg(test)]
 mod tests {

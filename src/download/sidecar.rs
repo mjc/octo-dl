@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fs::FileFingerprint;
 
+#[cfg(any(feature = "tui", test))]
 use super::path::{ArtifactPaths, has_reserved_artifact_name};
 
 pub(super) const CURRENT_RESUME_SIDECAR_VERSION: u32 = 2;
@@ -375,6 +376,7 @@ pub fn resume_sidecar_verified_bytes(path: &str) -> Option<u64> {
     resume_sidecar_verified_bytes_for_path(&sidecar_path(path))
 }
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 pub(super) async fn resume_sidecar_verified_bytes_for_sidecar_async(
     sidecar_path: &Path,
 ) -> Option<u64> {

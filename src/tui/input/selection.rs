@@ -1,19 +1,19 @@
 use crate::tui::{
-    app::{App, ConfirmAction, Popup, UiAction},
+    app::{App, ConfirmAction, Popup, QueueTarget, UiAction},
     visible::TuiRow,
 };
 
 pub(super) fn retry_selected(app: &mut App) {
     match app.selected_row() {
         Some(TuiRow::Package(package_id)) => {
-            app.handle_ui_action(UiAction::RetryPackage(package_id));
+            app.handle_ui_action(UiAction::Retry(QueueTarget::Package(package_id)));
         }
         Some(TuiRow::File { file_id, .. }) => match app.retry_target(&file_id) {
             Some(super::super::app::RetryTarget::Url(url)) => {
                 app.handle_ui_action(UiAction::RetryUrl(url));
             }
             Some(super::super::app::RetryTarget::File(file_id)) => {
-                app.handle_ui_action(UiAction::RetryFile(file_id));
+                app.handle_ui_action(UiAction::Retry(QueueTarget::File(file_id)));
             }
             None => {}
         },
@@ -22,14 +22,8 @@ pub(super) fn retry_selected(app: &mut App) {
 }
 
 pub(super) fn reverify_selected(app: &mut App) {
-    match app.selected_row() {
-        Some(TuiRow::Package(package_id)) => {
-            app.handle_ui_action(UiAction::ReverifyPackage(package_id));
-        }
-        Some(TuiRow::File { file_id, .. }) => {
-            app.handle_ui_action(UiAction::ReverifyFile(file_id));
-        }
-        None => {}
+    if let Some(row) = app.selected_row() {
+        app.handle_ui_action(UiAction::Reverify(row.into_target()));
     }
 }
 
@@ -69,38 +63,20 @@ pub(super) fn select_last_file(app: &mut App) {
 }
 
 pub(super) fn reset_selected(app: &mut App) {
-    match app.selected_row() {
-        Some(TuiRow::Package(package_id)) => {
-            app.popup = Popup::Confirm(ConfirmAction::ResetPackage(package_id));
-        }
-        Some(TuiRow::File { file_id, .. }) => {
-            app.popup = Popup::Confirm(ConfirmAction::ResetFile(file_id));
-        }
-        None => {}
+    if let Some(row) = app.selected_row() {
+        app.popup = Popup::Confirm(ConfirmAction::Reset(row.into_target()));
     }
 }
 
 pub(super) fn delete_selected(app: &mut App) {
-    match app.selected_row() {
-        Some(TuiRow::Package(package_id)) => {
-            app.popup = Popup::Confirm(ConfirmAction::DeletePackage(package_id));
-        }
-        Some(TuiRow::File { file_id, .. }) => {
-            app.popup = Popup::Confirm(ConfirmAction::DeleteFile(file_id));
-        }
-        None => {}
+    if let Some(row) = app.selected_row() {
+        app.popup = Popup::Confirm(ConfirmAction::Delete(row.into_target()));
     }
 }
 
 pub(super) fn delete_selected_immediately(app: &mut App) {
-    match app.selected_row() {
-        Some(TuiRow::Package(package_id)) => {
-            app.handle_ui_action(UiAction::DeletePackage(package_id));
-        }
-        Some(TuiRow::File { file_id, .. }) => {
-            app.handle_ui_action(UiAction::DeleteFile(file_id));
-        }
-        None => {}
+    if let Some(row) = app.selected_row() {
+        app.handle_ui_action(UiAction::Delete(row.into_target()));
     }
 }
 
@@ -120,14 +96,10 @@ pub(super) fn move_selected_queue_item(app: &mut App, delta: isize) {
         app.sort.direction = crate::tui::app::SortDirection::Asc;
         app.sync_visible_files_preserving(Some(selected.clone()));
     }
-    match selected {
-        TuiRow::Package(package_id) => {
-            app.handle_ui_action(UiAction::MovePackage { package_id, delta });
-        }
-        TuiRow::File { file_id, .. } => {
-            app.handle_ui_action(UiAction::MoveFile { file_id, delta });
-        }
-    }
+    app.handle_ui_action(UiAction::Move {
+        target: selected.into_target(),
+        delta,
+    });
     app.set_status(if delta < 0 {
         "Moved selection toward the start of the queue"
     } else {

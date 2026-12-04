@@ -1,4 +1,5 @@
-use crate::tui::dashboard::{TargetLookupResult, TargetMatch};
+use crate::tui::app::QueueTarget;
+use crate::tui::dashboard::TargetLookupResult;
 
 use super::ApiState;
 use super::helpers::json_error;
@@ -7,7 +8,7 @@ pub(super) fn resolve_action_target(
     state: &ApiState,
     id: Option<&str>,
     name: Option<&str>,
-) -> Result<TargetMatch, Box<axum::response::Response>> {
+) -> Result<QueueTarget, Box<axum::response::Response>> {
     let Some(selector) = id.or(name) else {
         return Err(Box::new(json_error(
             axum::http::StatusCode::BAD_REQUEST,

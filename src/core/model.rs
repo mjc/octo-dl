@@ -827,22 +827,8 @@ impl DownloadState {
     }
 
     #[must_use]
-    pub fn package(&self, id: &PackageId) -> Option<&PackageState> {
-        self.packages.get(id)
-    }
-
-    #[must_use]
     pub const fn files(&self) -> &FileStateIndex {
         &self.files
-    }
-
-    #[must_use]
-    pub fn file<Q>(&self, id: &Q) -> Option<&FileState>
-    where
-        FileId: std::borrow::Borrow<Q>,
-        Q: Hash + Eq + ?Sized,
-    {
-        self.files.get(id)
     }
 
     #[must_use]
@@ -929,15 +915,6 @@ impl DownloadState {
         self.urls.shift_remove(url)
     }
 
-    #[must_use]
-    pub fn url_error<Q>(&self, url: &Q) -> Option<&str>
-    where
-        UrlId: std::borrow::Borrow<Q>,
-        Q: Hash + Eq + ?Sized,
-    {
-        self.urls.get(url).and_then(|state| state.error.as_deref())
-    }
-
     pub fn move_package_by(&mut self, package_id: &PackageId, delta: isize) -> bool {
         let Some(index) = self.packages.get_index_of(package_id) else {
             return false;
@@ -994,6 +971,7 @@ impl DownloadState {
             .is_some_and(|package| package.progress.file_count() > 0)
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn package_file_ids(&self, package_id: &PackageId) -> Vec<FileId> {
         self.package_files(package_id)

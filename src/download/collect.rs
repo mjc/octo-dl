@@ -2,7 +2,7 @@ use std::borrow::Cow;
 #[cfg(any(feature = "cli", feature = "tui", test))]
 use std::collections::HashMap;
 use std::collections::HashSet;
-#[cfg(any(feature = "cli", feature = "tui", test))]
+#[cfg(any(feature = "cli", test))]
 use std::collections::hash_map::Entry;
 use std::path::Path;
 
@@ -75,14 +75,16 @@ fn root_file_output_path(single_root_file: bool, name: &str) -> String {
 }
 
 /// Collected download candidate paired with caller metadata.
-#[cfg(any(feature = "cli", feature = "tui", test))]
 pub struct CollectedCandidate<'a, M = ()> {
     pub item: DownloadItem<'a>,
+    #[cfg_attr(
+        not(any(feature = "tui", test)),
+        expect(dead_code, reason = "CLI candidates use unit metadata")
+    )]
     pub meta: M,
 }
 
 /// Result of pure package collection before collision resolution or filesystem inspection.
-#[cfg(any(feature = "cli", feature = "tui", test))]
 pub struct PureCollectedSource<'a, M = ()> {
     pub package_id: PackageId,
     pub package_display_name: String,
@@ -92,9 +94,15 @@ pub struct PureCollectedSource<'a, M = ()> {
 }
 
 /// Result of inspecting collected candidates against local disk state.
-#[cfg(any(feature = "cli", feature = "tui", test))]
 pub struct InspectedCandidates<'a, M = ()> {
     pub to_download: Vec<CollectedCandidate<'a, M>>,
+    #[cfg_attr(
+        not(any(feature = "tui", test)),
+        expect(
+            dead_code,
+            reason = "CLI only uses skipped counts for already-complete files"
+        )
+    )]
     pub completed: Vec<CollectedCandidate<'a, M>>,
     pub skipped: usize,
     pub partial: usize,
@@ -132,7 +140,7 @@ pub fn collect_pure_source<'a, M>(
 }
 
 /// Ensures no two distinct remote handles claim the same output path.
-#[cfg(any(feature = "cli", feature = "tui", test))]
+#[cfg(any(feature = "cli", test))]
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error(
     "different MEGA files ({existing_handle} and {conflicting_handle}) resolve to the same output path {path:?}"
@@ -185,7 +193,7 @@ pub fn validate_sources_distinct_output_owners<M>(
     }))
 }
 
-#[cfg(any(feature = "cli", feature = "tui", test))]
+#[cfg(any(feature = "tui", test))]
 #[derive(Clone, Copy)]
 struct RemoteFileMetadata {
     size: u64,
@@ -193,7 +201,7 @@ struct RemoteFileMetadata {
     sparse_checksum: Option<[u8; 16]>,
 }
 
-#[cfg(any(feature = "cli", feature = "tui", test))]
+#[cfg(any(feature = "tui", test))]
 fn remote_file_metadata(node: &mega::Node) -> RemoteFileMetadata {
     RemoteFileMetadata {
         size: node.size(),
@@ -202,7 +210,7 @@ fn remote_file_metadata(node: &mega::Node) -> RemoteFileMetadata {
     }
 }
 
-#[cfg(any(feature = "cli", feature = "tui", test))]
+#[cfg(any(feature = "tui", test))]
 fn remote_files_match(left: RemoteFileMetadata, right: RemoteFileMetadata) -> bool {
     if let (Some(left_checksum), Some(right_checksum)) =
         (left.sparse_checksum, right.sparse_checksum)
@@ -212,7 +220,7 @@ fn remote_files_match(left: RemoteFileMetadata, right: RemoteFileMetadata) -> bo
     left.size == right.size && left.modified_at.is_some() && left.modified_at == right.modified_at
 }
 
-#[cfg(any(feature = "cli", feature = "tui", test))]
+#[cfg(any(feature = "tui", test))]
 fn duplicate_path(path: &str, ordinal: usize) -> String {
     let (parent, file_name) = path
         .rsplit_once('/')
@@ -229,7 +237,7 @@ fn duplicate_path(path: &str, ordinal: usize) -> String {
     }
 }
 
-#[cfg(any(feature = "cli", feature = "tui", test))]
+#[cfg(any(feature = "tui", test))]
 fn next_available_duplicate_path(
     path: &str,
     locations: &HashMap<String, (usize, usize)>,

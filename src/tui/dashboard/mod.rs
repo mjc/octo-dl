@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::DownloadConfig;
 use crate::core::{FileId, PackageId, PackageStatus};
 
-use super::app::{ExpansionOverride, FileStatus, Popup, StatusBanner};
+use super::app::{ExpansionOverride, FileStatus, Popup, QueueTarget, StatusBanner};
 
 pub(in crate::tui) use snapshot::package_label_for_file_ref;
 #[cfg(test)]
@@ -118,35 +118,6 @@ pub enum DashboardFileStatus {
 }
 
 impl DashboardFileStatus {
-    #[must_use]
-    pub const fn is_downloading(&self) -> bool {
-        match self {
-            Self::Downloading => true,
-            Self::Queued | Self::Verifying | Self::Complete | Self::Error { .. } => false,
-        }
-    }
-
-    #[must_use]
-    pub const fn is_active(&self) -> bool {
-        self.is_downloading() || self.is_verifying()
-    }
-
-    #[must_use]
-    pub const fn is_queued(&self) -> bool {
-        match self {
-            Self::Queued => true,
-            Self::Downloading | Self::Verifying | Self::Complete | Self::Error { .. } => false,
-        }
-    }
-
-    #[must_use]
-    pub const fn is_error(&self) -> bool {
-        match self {
-            Self::Error { .. } => true,
-            Self::Queued | Self::Downloading | Self::Verifying | Self::Complete => false,
-        }
-    }
-
     #[must_use]
     pub const fn is_verifying(&self) -> bool {
         match self {
@@ -280,14 +251,8 @@ impl DownloadDashboardState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TargetMatch {
-    Package(PackageId),
-    File(FileId),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TargetLookupResult {
-    Found(TargetMatch),
+    Found(QueueTarget),
     NotFound,
     Ambiguous,
 }
@@ -303,8 +268,8 @@ pub struct TargetIndex {
 impl TargetIndex {
     #[must_use]
     pub fn resolve(&self, id: Option<&str>, name: Option<&str>) -> TargetLookupResult {
-        let mut found: Option<TargetMatch> = None;
-        let mut record = |candidate: TargetMatch| -> bool {
+        let mut found: Option<QueueTarget> = None;
+        let mut record = |candidate: QueueTarget| -> bool {
             match &found {
                 None => {
                     found = Some(candidate);
@@ -318,12 +283,12 @@ impl TargetIndex {
         if let Some(id) = id {
             if let Ok(package_id) = PackageId::from_str(id)
                 && self.packages.contains(&package_id)
-                && !record(TargetMatch::Package(package_id))
+                && !record(QueueTarget::Package(package_id))
             {
                 return TargetLookupResult::Ambiguous;
             }
             if let Some(file_id) = self.files.get(id)
-                && !record(TargetMatch::File(file_id.clone()))
+                && !record(QueueTarget::File(file_id.clone()))
             {
                 return TargetLookupResult::Ambiguous;
             }
@@ -332,14 +297,14 @@ impl TargetIndex {
         if let Some(name) = name {
             if let Some(package_ids) = self.package_ids_by_name.get(name) {
                 for &package_id in package_ids {
-                    if !record(TargetMatch::Package(package_id)) {
+                    if !record(QueueTarget::Package(package_id)) {
                         return TargetLookupResult::Ambiguous;
                     }
                 }
             }
             if let Some(file_ids) = self.file_ids_by_name.get(name) {
                 for file_id in file_ids {
-                    if !record(TargetMatch::File(file_id.clone())) {
+                    if !record(QueueTarget::File(file_id.clone())) {
                         return TargetLookupResult::Ambiguous;
                     }
                 }

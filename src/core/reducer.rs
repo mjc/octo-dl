@@ -19,11 +19,13 @@ use derived::{
     remove_totals_contribution,
 };
 pub(crate) use snapshot_persist::should_persist_session;
+pub use snapshot_persist::snapshot_from_state;
+#[cfg(test)]
+pub use snapshot_persist::state_from_snapshot;
 #[cfg(all(test, feature = "tui"))]
 pub(crate) use snapshot_persist::{
     reset_snapshot_from_state_call_count, snapshot_from_state_call_count,
 };
-pub use snapshot_persist::{snapshot_from_state, state_from_snapshot};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedFile {

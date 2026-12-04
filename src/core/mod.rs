@@ -10,13 +10,16 @@ pub use model::{
     TotalsState, UrlId, VerifyOrigin, visible_completed_bytes_for_display,
 };
 pub use progress::{ProgressDelta, RateEstimator};
+#[cfg(test)]
+pub use reducer::state_from_snapshot;
 pub use reducer::{
     CoreEffect, CoreEffects, CoreEvent, ResolvedFile, ResolvedPackage, reduce, snapshot_from_state,
-    state_from_snapshot,
 };
+#[cfg(test)]
+pub use restart::scan_filesystem;
 pub use restart::{
     FilesystemFile, FilesystemSnapshot, PartialFileSnapshot, RestartSnapshot,
-    build_restart_snapshot, reconcile_restart, scan_filesystem,
+    build_restart_snapshot, reconcile_restart,
 };
 #[cfg(feature = "tui")]
 pub(crate) use session::SessionCompletionFacts;

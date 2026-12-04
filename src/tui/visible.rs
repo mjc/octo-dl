@@ -21,6 +21,15 @@ pub enum TuiRow {
     },
 }
 
+impl TuiRow {
+    pub(super) fn into_target(self) -> super::app::QueueTarget {
+        match self {
+            Self::Package(package_id) => super::app::QueueTarget::Package(package_id),
+            Self::File { file_id, .. } => super::app::QueueTarget::File(file_id),
+        }
+    }
+}
+
 pub(super) fn visible_rows(app: &App) -> Vec<TuiRow> {
     rows::visible_rows_for(
         &app.file_ui,

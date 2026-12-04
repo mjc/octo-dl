@@ -1145,19 +1145,35 @@ impl App {
                     self.pause_downloads();
                 }
             }
-            UiAction::DeleteFile(id) => self.perform_delete_file_action(&id),
-            UiAction::DeletePackage(id) => self.perform_delete_package_action(id),
-            UiAction::RetryFile(id) => self.perform_retry_file_action(&id),
+            UiAction::Delete(super::QueueTarget::File(id)) => self.perform_delete_file_action(&id),
+            UiAction::Delete(super::QueueTarget::Package(id)) => {
+                self.perform_delete_package_action(id);
+            }
+            UiAction::Retry(super::QueueTarget::File(id)) => self.perform_retry_file_action(&id),
+            UiAction::Retry(super::QueueTarget::Package(id)) => {
+                self.perform_retry_package_action(id);
+            }
             UiAction::RetryUrl(url) => self.retry_source_url(url),
-            UiAction::RetryPackage(id) => self.perform_retry_package_action(id),
-            UiAction::ReverifyFile(id) => self.perform_reverify_file_action(&id),
-            UiAction::ReverifyPackage(id) => self.perform_reverify_package_action(id),
-            UiAction::ResetFile(id) => self.perform_reset_file_action(&id),
-            UiAction::ResetPackage(id) => self.perform_reset_package_action(id),
-            UiAction::MoveFile { file_id, delta } => {
+            UiAction::Reverify(super::QueueTarget::File(id)) => {
+                self.perform_reverify_file_action(&id);
+            }
+            UiAction::Reverify(super::QueueTarget::Package(id)) => {
+                self.perform_reverify_package_action(id);
+            }
+            UiAction::Reset(super::QueueTarget::File(id)) => self.perform_reset_file_action(&id),
+            UiAction::Reset(super::QueueTarget::Package(id)) => {
+                self.perform_reset_package_action(id);
+            }
+            UiAction::Move {
+                target: super::QueueTarget::File(file_id),
+                delta,
+            } => {
                 self.apply_core_event(CoreEvent::FileMoveRequested { file_id, delta });
             }
-            UiAction::MovePackage { package_id, delta } => {
+            UiAction::Move {
+                target: super::QueueTarget::Package(package_id),
+                delta,
+            } => {
                 self.apply_core_event(CoreEvent::PackageMoveRequested { package_id, delta });
             }
             UiAction::UpdateConfig {

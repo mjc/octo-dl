@@ -2052,7 +2052,7 @@ fn deleting_pending_url_removes_it_from_core_state_and_session() {
     let url = "https://mega.nz/folder/root".to_string();
 
     app.submit_url(url.clone());
-    app.handle_ui_action(UiAction::DeleteFile(url.into()));
+    app.handle_ui_action(UiAction::Delete(QueueTarget::File(url.into())));
     app.sync_session_for_shutdown();
     app.flush_session_persistence();
 
@@ -2078,7 +2078,7 @@ fn deleting_url_level_error_stays_deleted_after_shutdown_sync() {
         scope: crate::tui::event::ErrorScope::SourceUrl(url.clone()),
         error: "bad folder".to_string(),
     });
-    app.handle_ui_action(UiAction::DeleteFile(url.into()));
+    app.handle_ui_action(UiAction::Delete(QueueTarget::File(url.into())));
     app.sync_session_for_shutdown();
     app.flush_session_persistence();
 
@@ -2139,7 +2139,7 @@ fn deleting_one_pending_url_preserves_other_pending_urls_across_shutdown() {
 
     app.submit_url(removed.clone());
     app.submit_url(kept.clone());
-    app.handle_ui_action(UiAction::DeleteFile(removed.into()));
+    app.handle_ui_action(UiAction::Delete(QueueTarget::File(removed.into())));
     app.sync_session_for_shutdown();
     app.flush_session_persistence();
 
@@ -3227,7 +3227,7 @@ fn deleting_url_level_error_removes_session_url_and_ignores_late_events() {
         scope: crate::tui::event::ErrorScope::SourceUrl(url.clone()),
         error: "bad folder".to_string(),
     });
-    app.handle_ui_action(UiAction::DeleteFile(url.clone().into()));
+    app.handle_ui_action(UiAction::Delete(QueueTarget::File(url.clone().into())));
 
     assert!(app.visible_rows().is_empty());
     assert!(!app.tracked_urls().contains(&url));
@@ -3271,7 +3271,7 @@ fn deleting_backpressured_url_cancels_its_pending_request() {
     app.submit_url(url.clone());
     assert!(app.pending_url_submissions.contains(&url));
 
-    app.handle_ui_action(UiAction::DeleteFile(url.clone().into()));
+    app.handle_ui_action(UiAction::Delete(QueueTarget::File(url.clone().into())));
     assert!(!app.pending_url_submissions.contains(&url));
 
     let _ = url_rx.try_recv().expect("queue filler should be removable");
@@ -3302,7 +3302,7 @@ fn deleting_backpressured_file_cancels_its_pending_request() {
             .any(|file_ids| file_ids.contains(&file_id))
     );
 
-    app.handle_ui_action(UiAction::DeleteFile(file_id.clone()));
+    app.handle_ui_action(UiAction::Delete(QueueTarget::File(file_id.clone())));
     assert!(
         !app.queued_file_effects
             .values()

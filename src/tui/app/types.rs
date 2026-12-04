@@ -98,11 +98,15 @@ pub enum ExpansionOverride {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QueueTarget {
+    Package(PackageId),
+    File(FileId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConfirmAction {
-    DeleteFile(FileId),
-    DeletePackage(PackageId),
-    ResetFile(FileId),
-    ResetPackage(PackageId),
+    Delete(QueueTarget),
+    Reset(QueueTarget),
 }
 
 /// What to do when `auto_login` finds no credentials.
@@ -654,21 +658,13 @@ pub enum UiAction {
         mfa: String,
     },
     TogglePause,
-    DeleteFile(FileId),
-    DeletePackage(PackageId),
-    RetryFile(FileId),
+    Delete(QueueTarget),
+    Retry(QueueTarget),
     RetryUrl(String),
-    RetryPackage(PackageId),
-    ReverifyFile(FileId),
-    ReverifyPackage(PackageId),
-    ResetFile(FileId),
-    ResetPackage(PackageId),
-    MoveFile {
-        file_id: FileId,
-        delta: isize,
-    },
-    MovePackage {
-        package_id: PackageId,
+    Reverify(QueueTarget),
+    Reset(QueueTarget),
+    Move {
+        target: QueueTarget,
         delta: isize,
     },
     UpdateConfig {
@@ -687,25 +683,14 @@ impl std::fmt::Debug for UiAction {
             Self::AddLocalUrls(urls) => formatter.debug_tuple("AddLocalUrls").field(urls).finish(),
             Self::Login { .. } => formatter.debug_tuple("Login").field(&"[REDACTED]").finish(),
             Self::TogglePause => formatter.write_str("TogglePause"),
-            Self::DeleteFile(id) => formatter.debug_tuple("DeleteFile").field(id).finish(),
-            Self::DeletePackage(id) => formatter.debug_tuple("DeletePackage").field(id).finish(),
-            Self::RetryFile(id) => formatter.debug_tuple("RetryFile").field(id).finish(),
+            Self::Delete(target) => formatter.debug_tuple("Delete").field(target).finish(),
+            Self::Retry(target) => formatter.debug_tuple("Retry").field(target).finish(),
             Self::RetryUrl(url) => formatter.debug_tuple("RetryUrl").field(url).finish(),
-            Self::RetryPackage(id) => formatter.debug_tuple("RetryPackage").field(id).finish(),
-            Self::ReverifyFile(id) => formatter.debug_tuple("ReverifyFile").field(id).finish(),
-            Self::ReverifyPackage(id) => {
-                formatter.debug_tuple("ReverifyPackage").field(id).finish()
-            }
-            Self::ResetFile(id) => formatter.debug_tuple("ResetFile").field(id).finish(),
-            Self::ResetPackage(id) => formatter.debug_tuple("ResetPackage").field(id).finish(),
-            Self::MoveFile { file_id, delta } => formatter
-                .debug_struct("MoveFile")
-                .field("file_id", file_id)
-                .field("delta", delta)
-                .finish(),
-            Self::MovePackage { package_id, delta } => formatter
-                .debug_struct("MovePackage")
-                .field("package_id", package_id)
+            Self::Reverify(target) => formatter.debug_tuple("Reverify").field(target).finish(),
+            Self::Reset(target) => formatter.debug_tuple("Reset").field(target).finish(),
+            Self::Move { target, delta } => formatter
+                .debug_struct("Move")
+                .field("target", target)
                 .field("delta", delta)
                 .finish(),
             Self::UpdateConfig {

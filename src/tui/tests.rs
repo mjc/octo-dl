@@ -22,7 +22,7 @@ use sysinfo::System;
 use tempfile::tempdir;
 use tokio::sync::{mpsc, watch};
 
-use super::app::{FileStatus, Popup, UiAction};
+use super::app::{FileStatus, Popup, QueueTarget, UiAction};
 use super::dashboard::SharedDashboardSnapshot;
 
 #[test]
@@ -766,7 +766,9 @@ fn ui_retry_file_recomputes_totals() {
     assert_eq!(app.files_total(), 1);
     assert_eq!(app.total_downloaded(), 20);
 
-    app.handle_ui_action(UiAction::RetryFile("error.bin".to_string().into()));
+    app.handle_ui_action(UiAction::Retry(QueueTarget::File(
+        "error.bin".to_string().into(),
+    )));
 
     let file = app
         .visible_file(&"error.bin".into())
@@ -816,7 +818,7 @@ fn ui_retry_empty_failed_package_requeues_source_url() {
 
     assert!(app.visible_rows().is_empty());
 
-    app.handle_ui_action(UiAction::RetryPackage(package_id));
+    app.handle_ui_action(UiAction::Retry(QueueTarget::Package(package_id)));
 
     assert!(!app.core_state.packages().contains_key(&package_id));
     assert_eq!(
@@ -865,9 +867,9 @@ fn ui_delete_file_removes_completed_artifacts_from_disk() {
         Some("https://mega.nz/file/completed".to_string()),
     );
 
-    app.handle_ui_action(UiAction::DeleteFile(
+    app.handle_ui_action(UiAction::Delete(QueueTarget::File(
         file_path.to_string_lossy().into_owned().into(),
-    ));
+    )));
 
     assert!(!app.has_visible_files());
     assert!(!file_path.exists());
@@ -907,7 +909,7 @@ fn ui_delete_core_backed_completed_file_leaves_filesystem_artifacts() {
         file_id: file_id.clone().into(),
     });
 
-    app.handle_ui_action(UiAction::DeleteFile(file_id.into()));
+    app.handle_ui_action(UiAction::Delete(QueueTarget::File(file_id.into())));
 
     assert!(file_path.exists());
     assert!(part_path.exists());
@@ -949,7 +951,7 @@ fn ui_delete_completed_package_leaves_filesystem_artifacts() {
         file_id: file_id.into(),
     });
 
-    app.handle_ui_action(UiAction::DeletePackage(package_id));
+    app.handle_ui_action(UiAction::Delete(QueueTarget::Package(package_id)));
 
     assert!(file_path.exists());
     assert!(part_path.exists());
@@ -990,7 +992,7 @@ fn deleted_file_completion_event_is_ignored_and_leaves_artifacts() {
         size: 4,
     });
 
-    app.handle_ui_action(UiAction::DeleteFile(file_id.clone().into()));
+    app.handle_ui_action(UiAction::Delete(QueueTarget::File(file_id.clone().into())));
 
     std::fs::write(&file_path, b"done").unwrap();
     std::fs::write(&part_path, b"partial").unwrap();
@@ -1042,7 +1044,7 @@ fn deleted_file_stays_deleted_after_cancel_then_completion_events() {
         size: 4,
     });
 
-    app.handle_ui_action(UiAction::DeleteFile(file_id.clone().into()));
+    app.handle_ui_action(UiAction::Delete(QueueTarget::File(file_id.clone().into())));
     app.handle_download_event(DownloadEvent::FileCancelled {
         id: file_id.clone().into(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
@@ -1096,7 +1098,7 @@ fn deleted_file_error_event_is_ignored_and_leaves_artifacts() {
         size: 4,
     });
 
-    app.handle_ui_action(UiAction::DeleteFile(file_id.clone().into()));
+    app.handle_ui_action(UiAction::Delete(QueueTarget::File(file_id.clone().into())));
 
     std::fs::write(&file_path, b"done").unwrap();
     std::fs::write(&part_path, b"partial").unwrap();
@@ -1136,7 +1138,9 @@ fn ui_reset_file_resets_progress_and_requeues_url() {
         file_path.to_string_lossy().into_owned(),
     );
 
-    app.handle_ui_action(UiAction::ResetFile("active.bin".to_string().into()));
+    app.handle_ui_action(UiAction::Reset(QueueTarget::File(
+        "active.bin".to_string().into(),
+    )));
 
     let active = app.visible_file(&"active.bin".into()).unwrap();
     assert_eq!(active.status, FileStatus::Queued);
@@ -1168,7 +1172,9 @@ fn reset_file_ignores_late_completion_until_new_attempt_starts() {
         "active.bin".to_string(),
     );
 
-    app.handle_ui_action(UiAction::ResetFile("active.bin".to_string().into()));
+    app.handle_ui_action(UiAction::Reset(QueueTarget::File(
+        "active.bin".to_string().into(),
+    )));
     app.handle_download_event(DownloadEvent::FileComplete {
         id: "active.bin".to_string().into(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
@@ -1190,7 +1196,9 @@ fn reset_file_ignores_late_error_until_new_attempt_starts() {
         "active.bin".to_string(),
     );
 
-    app.handle_ui_action(UiAction::ResetFile("active.bin".to_string().into()));
+    app.handle_ui_action(UiAction::Reset(QueueTarget::File(
+        "active.bin".to_string().into(),
+    )));
     app.handle_download_event(DownloadEvent::FileError {
         id: "active.bin".to_string().into(),
         error: "boom".to_string(),
@@ -1213,7 +1221,9 @@ fn reset_file_accepts_new_terminal_events_after_restart() {
         "active.bin".to_string(),
     );
 
-    app.handle_ui_action(UiAction::ResetFile("active.bin".to_string().into()));
+    app.handle_ui_action(UiAction::Reset(QueueTarget::File(
+        "active.bin".to_string().into(),
+    )));
     let restarted_attempt_id = app.attempt_id(&crate::core::FileId::from("active.bin"));
     assert_eq!(
         restarted_attempt_id,
@@ -1503,7 +1513,9 @@ fn scenario_reset_ignores_late_completion_until_restarted_attempt_emits_start() 
 
     harness
         .app
-        .handle_ui_action(UiAction::ResetFile("active.bin".to_string().into()));
+        .handle_ui_action(UiAction::Reset(QueueTarget::File(
+            "active.bin".to_string().into(),
+        )));
     let restarted_attempt_id = harness
         .app
         .attempt_id(&crate::core::FileId::from("active.bin"));

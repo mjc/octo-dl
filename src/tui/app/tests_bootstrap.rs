@@ -42,13 +42,13 @@ fn relative_service_download_root_supports_output_io() {
     );
     let root = app.config.config.path.as_ref().unwrap();
     assert!(std::path::Path::new(root).is_absolute());
-    let fs = crate::TokioFileSystem::new().with_download_root(Some(root.into()));
+    let fs = crate::fs::TokioFileSystem::new().with_download_root(Some(root.into()));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     runtime.block_on(async {
-        use crate::FileSystem as _;
+        use crate::fs::FileSystem as _;
         fs.create_dir_all(std::path::Path::new("package"))
             .await
             .unwrap();

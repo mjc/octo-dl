@@ -1,5 +1,6 @@
 use super::super::app::{
-    App, ConfirmAction, FileEntry, FileStatus, LoginField, Popup, QuitPolicy, SortField, SortKey,
+    App, ConfirmAction, FileEntry, FileStatus, LoginField, Popup, QueueTarget, QuitPolicy,
+    SortField, SortKey,
 };
 use super::*;
 use crate::core::{CoreEvent, ResolvedFile, ResolvedPackage};
@@ -494,7 +495,9 @@ fn handle_main_input_delete_cancels_downloading() {
     handle_input(&mut app, key(KeyCode::Char('d')));
     assert_eq!(
         app.popup,
-        Popup::Confirm(ConfirmAction::DeleteFile("test.zip".to_string().into()))
+        Popup::Confirm(ConfirmAction::Delete(QueueTarget::File(
+            "test.zip".to_string().into()
+        )))
     );
     assert!(!token.is_cancelled());
     confirm(&mut app);
@@ -517,7 +520,9 @@ fn handle_confirm_cancel_leaves_destructive_action_unapplied() {
     handle_input(&mut app, key(KeyCode::Char('d')));
     assert_eq!(
         app.popup,
-        Popup::Confirm(ConfirmAction::DeleteFile("keep.bin".to_string().into()))
+        Popup::Confirm(ConfirmAction::Delete(QueueTarget::File(
+            "keep.bin".to_string().into()
+        )))
     );
 
     handle_input(&mut app, key(KeyCode::Esc));
@@ -552,10 +557,10 @@ fn handle_main_input_delete_core_backed_entry() {
     handle_input(&mut app, key(KeyCode::Delete));
     assert_eq!(
         app.popup,
-        Popup::Confirm(ConfirmAction::DeletePackage(package_id(
+        Popup::Confirm(ConfirmAction::Delete(QueueTarget::Package(package_id(
             "https://mega.nz/file/core",
             "https://mega.nz/file/core"
-        )))
+        ))))
     );
     confirm(&mut app);
 
@@ -595,7 +600,9 @@ fn handle_main_input_expands_package_and_file_action_targets_child() {
     handle_input(&mut app, key(KeyCode::Delete));
     assert_eq!(
         app.popup,
-        Popup::Confirm(ConfirmAction::DeleteFile("first.bin".to_string().into()))
+        Popup::Confirm(ConfirmAction::Delete(QueueTarget::File(
+            "first.bin".to_string().into()
+        )))
     );
 }
 
@@ -621,10 +628,10 @@ fn handle_main_input_reset_package_targets_package_row() {
 
     assert_eq!(
         app.popup,
-        Popup::Confirm(ConfirmAction::ResetPackage(package_id(
+        Popup::Confirm(ConfirmAction::Reset(QueueTarget::Package(package_id(
             "pkg",
             "https://mega.nz/folder/pkg"
-        )))
+        ))))
     );
 }
 
@@ -735,7 +742,9 @@ fn handle_main_input_delete_removes_session_entry_and_keeps_selection() {
     handle_input(&mut app, key(KeyCode::Delete));
     assert_eq!(
         app.popup,
-        Popup::Confirm(ConfirmAction::DeleteFile("first.bin".to_string().into()))
+        Popup::Confirm(ConfirmAction::Delete(QueueTarget::File(
+            "first.bin".to_string().into()
+        )))
     );
     confirm(&mut app);
     app.flush_session_persistence();
@@ -786,7 +795,9 @@ fn handle_main_input_delete_transient_row_forgets_it_without_session_state() {
     handle_input(&mut app, key(KeyCode::Delete));
     assert_eq!(
         app.popup,
-        Popup::Confirm(ConfirmAction::DeleteFile("first.bin".to_string().into()))
+        Popup::Confirm(ConfirmAction::Delete(QueueTarget::File(
+            "first.bin".to_string().into()
+        )))
     );
     confirm(&mut app);
 
@@ -855,7 +866,9 @@ fn handle_main_input_delete_uses_visible_sorted_row() {
     handle_input(&mut app, key(KeyCode::Delete));
     assert_eq!(
         app.popup,
-        Popup::Confirm(ConfirmAction::DeleteFile("active.bin".to_string().into()))
+        Popup::Confirm(ConfirmAction::Delete(QueueTarget::File(
+            "active.bin".to_string().into()
+        )))
     );
     confirm(&mut app);
 
@@ -879,7 +892,9 @@ fn handle_main_input_delete_removes_failed_file() {
     handle_input(&mut app, key(KeyCode::Delete));
     assert_eq!(
         app.popup,
-        Popup::Confirm(ConfirmAction::DeleteFile("failed.bin".to_string().into()))
+        Popup::Confirm(ConfirmAction::Delete(QueueTarget::File(
+            "failed.bin".to_string().into()
+        )))
     );
     confirm(&mut app);
 
@@ -1025,7 +1040,9 @@ fn handle_main_input_shift_r_resets_selected_file_from_scratch() {
     handle_input(&mut app, key(KeyCode::Char('R')));
     assert_eq!(
         app.popup,
-        Popup::Confirm(ConfirmAction::ResetFile("active.bin".to_string().into()))
+        Popup::Confirm(ConfirmAction::Reset(QueueTarget::File(
+            "active.bin".to_string().into()
+        )))
     );
     assert!(!token.is_cancelled());
     confirm(&mut app);
@@ -1340,9 +1357,9 @@ fn handle_main_input_alt_r_on_package_verifies_all_files_by_kind() {
         file_id: "file-1.bin".to_string().into(),
         reused_bytes: 25,
     });
-    app.handle_ui_action(UiAction::ReverifyPackage(package_id(
+    app.handle_ui_action(UiAction::Reverify(QueueTarget::Package(package_id(
         source_url, source_url,
-    )));
+    ))));
 
     for index in [0, 1, 4] {
         let file_id = crate::core::FileId::from(format!("file-{index}.bin").as_str());
@@ -1429,7 +1446,9 @@ fn handle_main_input_delete_removes_completed_file_artifact() {
     handle_input(&mut app, key(KeyCode::Char('d')));
     assert_eq!(
         app.popup,
-        Popup::Confirm(ConfirmAction::DeleteFile("complete.bin".to_string().into()))
+        Popup::Confirm(ConfirmAction::Delete(QueueTarget::File(
+            "complete.bin".to_string().into()
+        )))
     );
     confirm(&mut app);
 

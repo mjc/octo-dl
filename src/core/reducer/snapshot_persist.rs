@@ -6,9 +6,7 @@ use rustc_hash::FxBuildHasher;
 
 use super::CoreEvent;
 use super::derived::normalize_completed_file_progress;
-use crate::core::model::{
-    DownloadState, FileLifecycle, PackageProgressState, PackageState, VerifyOrigin,
-};
+use crate::core::model::{DownloadState, FileLifecycle, VerifyOrigin};
 use crate::core::session::{
     PackageSnapshot, SessionCompletionFacts, SessionSnapshot, SessionUrlSnapshot,
 };
@@ -16,6 +14,7 @@ use crate::core::session::{
 #[cfg(test)]
 use crate::core::model::{
     FileAccounting, FileId, FileProgressState, FileState, PackageId, PackageKey,
+    PackageProgressState, PackageState,
 };
 
 #[cfg(test)]
@@ -153,6 +152,7 @@ pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
 }
 
 /// Reconstructs a [`DownloadState`] from a persisted [`SessionSnapshot`].
+#[cfg(test)]
 #[must_use]
 pub fn state_from_snapshot(snapshot: &SessionSnapshot) -> DownloadState {
     let mut state = DownloadState::new(snapshot.meta());
