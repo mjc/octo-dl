@@ -384,10 +384,7 @@ fn native_tui_log_writer() -> Box<dyn Write + Send> {
 }
 
 fn native_tui_log_path() -> PathBuf {
-    let mut path = octo_dl::SessionSnapshot::state_dir();
-    path.pop();
-    path.push("native-tui.log");
-    path
+    octo_dl::SessionSnapshot::app_state_dir().join("native-tui.log")
 }
 
 fn handle_help(args: &[String], ui: Option<UiMode>) {

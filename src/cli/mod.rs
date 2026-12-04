@@ -140,9 +140,7 @@ fn effective_resume_config(saved: &DownloadConfig, cli: &CliConfig) -> DownloadC
 
 fn default_cli_config_path() -> crate::Result<PathBuf> {
     let local = std::env::current_dir()?.join("config.toml");
-    let mut state = SessionSnapshot::state_dir();
-    state.pop();
-    state.push("config.toml");
+    let state = SessionSnapshot::app_state_dir().join("config.toml");
     Ok(if local.exists() || !state.exists() {
         local
     } else {
@@ -162,14 +160,11 @@ fn load_cli_resume_key(
     credentials: &SavedCredentials,
     path: Option<&Path>,
 ) -> crate::Result<CredentialKey> {
-    Ok(credentials.resume_key(|| {
-        let path = match path {
-            Some(path) => path.to_path_buf(),
-            None => default_cli_config_path().map_err(std::io::Error::other)?,
-        };
-        let config = ServiceConfig::load(&path)?;
-        config.require_credential_key()
-    })?)
+    let path = match path {
+        Some(path) => path.to_path_buf(),
+        None => default_cli_config_path()?,
+    };
+    Ok(ServiceConfig::load_resume_key(credentials, &path)?)
 }
 
 fn resume_mfa(saved: Option<String>, fresh: Option<String>) -> Result<Option<String>, String> {

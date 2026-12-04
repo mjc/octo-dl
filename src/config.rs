@@ -675,6 +675,17 @@ impl ServiceConfig {
     }
 
     #[cfg(any(feature = "cli", feature = "tui", test))]
+    pub(crate) fn load_resume_key(
+        credentials: &crate::core::SavedCredentials,
+        path: &Path,
+    ) -> std::io::Result<CredentialKey> {
+        credentials.resume_key(|| {
+            let config = Self::load(path)?;
+            config.require_credential_key()
+        })
+    }
+
+    #[cfg(any(feature = "cli", feature = "tui", test))]
     pub(crate) fn ensure_credential_key(&mut self) -> CredentialKey {
         if let Some(key) = self.credential_key {
             return key;

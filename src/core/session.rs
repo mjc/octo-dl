@@ -258,6 +258,13 @@ impl SessionSnapshot {
     }
 
     #[must_use]
+    pub fn app_state_dir() -> PathBuf {
+        Self::state_dir()
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    }
+
+    #[must_use]
     pub fn state_path(&self) -> PathBuf {
         Self::canonical_state_path(&self.id)
     }

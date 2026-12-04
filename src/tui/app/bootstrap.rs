@@ -51,10 +51,7 @@ fn decrypt_service_credentials(
 }
 
 fn state_dir_service_config_path() -> PathBuf {
-    let mut path = SessionSnapshot::state_dir();
-    path.pop();
-    path.push("config.toml");
-    path
+    SessionSnapshot::app_state_dir().join("config.toml")
 }
 
 fn default_service_config_path() -> PathBuf {
@@ -90,14 +87,11 @@ impl App {
         &self,
         credentials: &crate::core::SavedCredentials,
     ) -> io::Result<CredentialKey> {
-        credentials.resume_key(|| {
-            let path = self
-                .persist_config_path
-                .clone()
-                .unwrap_or_else(state_dir_service_config_path);
-            let config = ServiceConfig::load(&path)?;
-            config.require_credential_key()
-        })
+        let path = self
+            .persist_config_path
+            .as_deref()
+            .map_or_else(state_dir_service_config_path, Path::to_path_buf);
+        ServiceConfig::load_resume_key(credentials, &path)
     }
 
     pub fn new<E>(api_port: u16, event_tx: E, quit_enabled: bool) -> Self
