@@ -48,7 +48,7 @@ struct PackageProjection<'a> {
 
 fn package_projections(core_state: &DownloadState) -> IndexMap<PackageId, PackageProjection<'_>> {
     let mut projections = core_state
-        .packages
+        .packages()
         .iter()
         .enumerate()
         .map(|(order, (package_id, package))| {
@@ -63,7 +63,7 @@ fn package_projections(core_state: &DownloadState) -> IndexMap<PackageId, Packag
         })
         .collect::<IndexMap<_, _>>();
 
-    for file in core_state.files.values() {
+    for file in core_state.files().values() {
         if let Some(package) = projections.get_mut(&file.package_id) {
             package.files.push(file);
         }
@@ -85,7 +85,7 @@ pub(super) const fn file_lifecycle_rank(lifecycle: &FileLifecycle) -> u8 {
     match lifecycle {
         FileLifecycle::Failed { .. } => 0,
         FileLifecycle::Downloading => 1,
-        FileLifecycle::Planned | FileLifecycle::Queued => 2,
+        FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Verifying { .. } => 2,
         FileLifecycle::Complete => 3,
     }
 }
@@ -415,11 +415,11 @@ pub(super) fn sorted_file_indices(
         .iter()
         .map(|file| {
             let (package_order, package_label) = core_state
-                .files
+                .files()
                 .get(&file.id)
                 .and_then(|core_file| {
                     core_state
-                        .packages
+                        .packages()
                         .get_index_of(&core_file.package_id)
                         .map(|order| (order, ""))
                 })
@@ -444,7 +444,7 @@ pub(super) fn sorted_file_indices(
                         package_label,
                     )),
                     package_id: core_state
-                        .files
+                        .files()
                         .get(&file.id)
                         .map(|core_file| core_file.package_id),
                 },
@@ -494,7 +494,7 @@ fn package_is_auto_expanded_for(
     }
     expanded_packages.contains(package_id)
         || core_state
-            .packages
+            .packages()
             .get(package_id)
             .is_some_and(|package| package.status().is_failed())
 }
@@ -526,7 +526,7 @@ fn visible_overlay_rows(
     let visible_files = overlay_files
         .iter()
         .filter(|(id, overlay)| {
-            !core_state.files.contains_key(*id)
+            !core_state.files().contains_key(*id)
                 && !overlay_row_is_hidden_placeholder(overlay.file(), Some(overlay))
         })
         .map(|(_, overlay)| VisibleFileRef::Overlay(overlay.file()));
@@ -550,12 +550,12 @@ pub(super) fn visible_rows_for(
     #[cfg(test)]
     VISIBLE_ROWS_FOR_CALLS.with(|count| count.set(count.get().saturating_add(1)));
     let package_projections = package_projections(core_state);
-    if core_state.packages.is_empty() {
-        let visible_files = core_state.files.values().map(VisibleFileRef::Core).chain(
+    if core_state.packages().is_empty() {
+        let visible_files = core_state.files().values().map(VisibleFileRef::Core).chain(
             overlay_files
                 .iter()
                 .filter(|(id, overlay)| {
-                    !core_state.files.contains_key(*id)
+                    !core_state.files().contains_key(*id)
                         && !overlay_row_is_hidden_placeholder(overlay.file(), Some(overlay))
                 })
                 .map(|(_, overlay)| VisibleFileRef::Overlay(overlay.file())),
@@ -575,12 +575,12 @@ pub(super) fn visible_rows_for(
             .collect::<FxHashMap<_, _>>()
     });
 
-    let mut package_ids: Vec<_> = core_state.packages.keys().copied().collect();
+    let mut package_ids: Vec<_> = core_state.packages().keys().copied().collect();
     package_ids.sort_by(|left, right| {
         let left_projection = &package_projections[left];
         let right_projection = &package_projections[right];
-        let left_package = &core_state.packages[left];
-        let right_package = &core_state.packages[right];
+        let left_package = &core_state.packages()[left];
+        let right_package = &core_state.packages()[right];
         let ordering = match sort.key {
             SortKey::Queue => left_projection.order.cmp(&right_projection.order),
             SortKey::Status => package_status_rank(left_package.status())
@@ -849,7 +849,7 @@ mod tests {
             progress: crate::core::model::PackageProgressState::default(),
             error: None,
         };
-        core.packages.insert(package_id, package);
+        core.insert_package_for_test(package);
         for core_file in [
             core_file_for_test(
                 package_id,
@@ -860,10 +860,10 @@ mod tests {
             ),
             core_file_for_test(package_id, "queued", "z-queued", 100, FileLifecycle::Queued),
         ] {
-            core.files.insert(core_file.id.clone(), core_file);
+            core.insert_file_for_test(core_file);
         }
         let file_ui = core
-            .files
+            .files()
             .keys()
             .map(|id| {
                 (
@@ -897,25 +897,22 @@ mod tests {
     fn visible_rows_for_uses_cached_file_sort_keys_during_name_sorting() {
         let package_id = crate::test_support::package_id("pkg", "https://example.test/package");
         let mut core = DownloadState::default();
-        core.packages.insert(
-            package_id,
-            crate::core::PackageState {
-                id: package_id,
-                key: crate::core::PackageKey::new("https://example.test/package".to_string()),
-                display_name: "Package".to_string(),
-                progress: crate::core::model::PackageProgressState::default(),
-                error: None,
-            },
-        );
+        core.insert_package_for_test(crate::core::PackageState {
+            id: package_id,
+            key: crate::core::PackageKey::new("https://example.test/package".to_string()),
+            display_name: "Package".to_string(),
+            progress: crate::core::model::PackageProgressState::default(),
+            error: None,
+        });
         for core_file in [
             core_file_for_test(package_id, "f10", "file-10.mkv", 100, FileLifecycle::Queued),
             core_file_for_test(package_id, "f2", "file-2.mkv", 100, FileLifecycle::Queued),
             core_file_for_test(package_id, "f02", "file-02.mkv", 100, FileLifecycle::Queued),
         ] {
-            core.files.insert(core_file.id.clone(), core_file);
+            core.insert_file_for_test(core_file);
         }
         let file_ui = core
-            .files
+            .files()
             .values()
             .map(|entry| {
                 (

@@ -443,7 +443,7 @@ async fn inspect_local_file_reads_rooted_part_and_sidecar_not_cwd() {
     let boundaries = mega::mega_chunk_boundaries(file_size);
 
     let config = DownloadConfig {
-        path: Some(root_dir.path().to_string_lossy().into_owned()),
+        path: Some(crate::NonEmptyPath::new(root_dir.path().to_string_lossy()).unwrap()),
         ..DownloadConfig::default()
     };
     let http = mega::http_client_builder().unwrap().build().unwrap();

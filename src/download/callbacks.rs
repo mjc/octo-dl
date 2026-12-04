@@ -24,13 +24,7 @@ pub trait DownloadProgress: Send + Sync {
 
     /// Called as local partial data is read during resume validation.
     fn on_resume_validation_chunk(&self, name: &str, bytes_delta: u64) {
-        self.on_progress(
-            name,
-            ProgressDelta {
-                total_bytes_delta: bytes_delta,
-                network_bytes_delta: 0,
-            },
-        );
+        self.on_progress(name, ProgressDelta::local(bytes_delta));
     }
 
     /// Called periodically with the number of bytes advanced since the last call.
@@ -112,13 +106,8 @@ impl ProgressCallbackState {
             return;
         }
         let _ = self.stats.record_bytes(delta);
-        self.progress.on_progress(
-            &self.name,
-            ProgressDelta {
-                total_bytes_delta: delta,
-                network_bytes_delta: delta,
-            },
-        );
+        self.progress
+            .on_progress(&self.name, ProgressDelta::network(delta));
     }
 }
 

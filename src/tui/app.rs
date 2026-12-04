@@ -519,14 +519,17 @@ impl App {
     }
 
     pub(crate) fn has_tracked_url(&self, url: &str) -> bool {
-        self.core_state.urls.keys().any(|existing| existing == url)
+        self.core_state
+            .urls()
+            .keys()
+            .any(|existing| existing == url)
             && self.url_has_remaining_work(url)
     }
 
     #[cfg(test)]
     pub(crate) fn tracked_urls(&self) -> Vec<String> {
         self.core_state
-            .urls
+            .urls()
             .keys()
             .filter(|url| self.url_has_remaining_work(url))
             .cloned()
@@ -564,7 +567,7 @@ impl App {
             || (!self.collapsed_packages.contains(&package_id)
                 && self
                     .core_state
-                    .packages
+                    .packages()
                     .get(&package_id)
                     .is_some_and(|package| package.status().is_failed()));
         let expanded = if currently_expanded {

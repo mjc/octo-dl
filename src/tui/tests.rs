@@ -154,7 +154,7 @@ fn resume_session_clears_empty_failed_package_errors_and_requeues_urls() {
             file_id: "https://mega.nz/file/stale-error".to_string().into(),
         }]
     );
-    assert!(!app.core_state.packages.contains_key(&package_id(
+    assert!(!app.core_state.packages().contains_key(&package_id(
         "https://mega.nz/file/stale-error",
         "https://mega.nz/file/stale-error"
     )));
@@ -781,23 +781,21 @@ fn ui_retry_empty_failed_package_requeues_source_url() {
         UrlFixtureStatus::Error("boom".to_string()),
     )]);
     app.install_session(&initial_session);
-    app.core_state.packages.insert(
-        package_id,
-        crate::core::PackageState {
+    app.core_state
+        .insert_package_for_test(crate::core::PackageState {
             id: package_id,
             key: crate::core::PackageKey::new(source_url.clone()),
             display_name: "Retry Folder".to_string(),
             progress: crate::core::model::PackageProgressState::default(),
             error: Some("boom".to_string()),
-        },
-    );
+        });
     app.sync_visible_files();
 
     assert!(app.visible_rows().is_empty());
 
     app.handle_ui_action(UiAction::RetryPackage(package_id));
 
-    assert!(!app.core_state.packages.contains_key(&package_id));
+    assert!(!app.core_state.packages().contains_key(&package_id));
     assert_eq!(
         url_rx.try_recv().unwrap(),
         DownloadRequest::SubmitUrl {
@@ -983,7 +981,7 @@ fn deleted_file_completion_event_is_ignored_and_leaves_artifacts() {
     });
 
     assert!(!app.has_visible_files());
-    assert!(app.core_state.files.is_empty());
+    assert!(app.core_state.files().is_empty());
     assert!(file_path.exists());
     assert!(part_path.exists());
     assert!(sidecar_path.exists());
@@ -1040,7 +1038,7 @@ fn deleted_file_stays_deleted_after_cancel_then_completion_events() {
     });
 
     assert!(!app.has_visible_files());
-    assert!(app.core_state.files.is_empty());
+    assert!(app.core_state.files().is_empty());
     assert!(file_path.exists());
     assert!(part_path.exists());
     assert!(sidecar_path.exists());
@@ -1092,7 +1090,7 @@ fn deleted_file_error_event_is_ignored_and_leaves_artifacts() {
     });
 
     assert!(!app.has_visible_files());
-    assert!(app.core_state.files.is_empty());
+    assert!(app.core_state.files().is_empty());
     assert!(file_path.exists());
     assert!(part_path.exists());
     assert!(sidecar_path.exists());

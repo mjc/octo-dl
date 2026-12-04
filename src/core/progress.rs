@@ -5,8 +5,57 @@ use crate::stats::FileStats;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ProgressDelta {
-    pub total_bytes_delta: u64,
     pub network_bytes_delta: u64,
+    pub local_bytes_delta: u64,
+}
+
+impl ProgressDelta {
+    #[must_use]
+    pub const fn network(bytes: u64) -> Self {
+        Self {
+            network_bytes_delta: bytes,
+            local_bytes_delta: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn local(bytes: u64) -> Self {
+        Self {
+            network_bytes_delta: 0,
+            local_bytes_delta: bytes,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_parts(network_bytes_delta: u64, local_bytes_delta: u64) -> Self {
+        Self {
+            network_bytes_delta,
+            local_bytes_delta,
+        }
+    }
+
+    #[must_use]
+    pub const fn total_bytes_delta(self) -> u64 {
+        self.network_bytes_delta
+            .saturating_add(self.local_bytes_delta)
+    }
+
+    #[must_use]
+    pub const fn saturating_add(self, other: Self) -> Self {
+        Self {
+            network_bytes_delta: self
+                .network_bytes_delta
+                .saturating_add(other.network_bytes_delta),
+            local_bytes_delta: self
+                .local_bytes_delta
+                .saturating_add(other.local_bytes_delta),
+        }
+    }
+
+    #[must_use]
+    pub const fn is_zero(self) -> bool {
+        self.network_bytes_delta == 0 && self.local_bytes_delta == 0
+    }
 }
 
 pub trait DownloadProgressSink: Send + Sync {
@@ -18,12 +67,25 @@ pub trait DownloadProgressSink: Send + Sync {
 }
 
 #[derive(Debug, Clone)]
+enum RateEstimatorState {
+    Uninitialized,
+    Primed {
+        start_time: Instant,
+        last_time: Instant,
+        last_total: u64,
+    },
+    Active {
+        start_time: Instant,
+        last_time: Instant,
+        last_total: u64,
+        smoothed_bytes_per_sec: f64,
+        double_smoothed_bytes_per_sec: f64,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub struct RateEstimator {
-    start_time: Option<Instant>,
-    last_time: Option<Instant>,
-    last_total: u64,
-    smoothed_bytes_per_sec: f64,
-    double_smoothed_bytes_per_sec: f64,
+    state: RateEstimatorState,
     min_sample_span: Duration,
     decay: Duration,
     leading_idle_gap: Option<Duration>,
@@ -32,11 +94,7 @@ pub struct RateEstimator {
 impl Default for RateEstimator {
     fn default() -> Self {
         Self {
-            start_time: None,
-            last_time: None,
-            last_total: 0,
-            smoothed_bytes_per_sec: 0.0,
-            double_smoothed_bytes_per_sec: 0.0,
+            state: RateEstimatorState::Uninitialized,
             min_sample_span: Duration::from_secs(1),
             decay: Duration::from_secs(30),
             leading_idle_gap: None,
@@ -48,11 +106,7 @@ impl RateEstimator {
     #[must_use]
     pub const fn with_leading_idle_gap(leading_idle_gap: Duration) -> Self {
         Self {
-            start_time: None,
-            last_time: None,
-            last_total: 0,
-            smoothed_bytes_per_sec: 0.0,
-            double_smoothed_bytes_per_sec: 0.0,
+            state: RateEstimatorState::Uninitialized,
             min_sample_span: Duration::from_secs(1),
             decay: Duration::from_secs(30),
             leading_idle_gap: Some(leading_idle_gap),
@@ -60,74 +114,126 @@ impl RateEstimator {
     }
 
     pub const fn reset(&mut self, total: u64, now: Instant) {
-        self.start_time = Some(now);
-        self.last_time = Some(now);
-        self.last_total = total;
-        self.smoothed_bytes_per_sec = 0.0;
-        self.double_smoothed_bytes_per_sec = 0.0;
+        self.state = RateEstimatorState::Primed {
+            start_time: now,
+            last_time: now,
+            last_total: total,
+        };
     }
 
     #[must_use]
     pub const fn is_unmeasured(&self) -> bool {
-        self.smoothed_bytes_per_sec == 0.0 && self.double_smoothed_bytes_per_sec == 0.0
+        match self.state {
+            RateEstimatorState::Uninitialized | RateEstimatorState::Primed { .. } => true,
+            RateEstimatorState::Active { .. } => false,
+        }
     }
 
     pub fn record(&mut self, total: u64, now: Instant) {
-        let Some(last_time) = self.last_time else {
-            self.reset(total, now);
-            return;
-        };
-        if total < self.last_total || now < last_time {
-            self.reset(total, now);
-            return;
-        }
-        if now == last_time {
-            return;
-        }
-        if total == self.last_total {
-            if self.leading_idle_gap.is_some() && self.is_unmeasured() {
-                self.start_time = Some(now);
-                self.last_time = Some(now);
+        match &mut self.state {
+            RateEstimatorState::Uninitialized => {
+                self.reset(total, now);
             }
-            return;
-        }
-        if let Some(leading_idle_gap) = self.leading_idle_gap
-            && self.is_unmeasured()
-            && now.duration_since(last_time) > leading_idle_gap
-        {
-            self.reset(total, now);
-            return;
-        }
+            RateEstimatorState::Primed {
+                start_time,
+                last_time,
+                last_total,
+            } => {
+                if total < *last_total || now < *last_time {
+                    self.reset(total, now);
+                    return;
+                }
+                if now == *last_time {
+                    return;
+                }
+                if total == *last_total {
+                    if self.leading_idle_gap.is_some() {
+                        *start_time = now;
+                        *last_time = now;
+                    }
+                    return;
+                }
+                if let Some(leading_idle_gap) = self.leading_idle_gap
+                    && now.duration_since(*last_time) > leading_idle_gap
+                {
+                    self.reset(total, now);
+                    return;
+                }
 
-        let delta_bytes = total - self.last_total;
-        let delta_secs = now.duration_since(last_time).as_secs_f64();
-        if delta_secs <= f64::EPSILON {
-            return;
+                let delta_bytes = total - *last_total;
+                let elapsed = now.duration_since(*last_time);
+                let delta_secs = elapsed.as_secs_f64();
+                if delta_secs <= f64::EPSILON {
+                    return;
+                }
+
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "Rate estimation requires fractional bytes-per-second arithmetic"
+                )]
+                let instant_bps = delta_bytes as f64 / delta_secs;
+                let weight = throughput_weight(elapsed, self.decay);
+                let smoothed_bytes_per_sec = instant_bps * (1.0 - weight);
+                let sample_span = now.duration_since(*start_time);
+                let total_weight = 1.0 - throughput_weight(sample_span, self.decay);
+                let double_smoothed_bytes_per_sec = if total_weight > f64::EPSILON {
+                    let normalized = smoothed_bytes_per_sec / total_weight;
+                    normalized * (1.0 - weight)
+                } else {
+                    0.0
+                };
+
+                self.state = RateEstimatorState::Active {
+                    start_time: *start_time,
+                    last_time: now,
+                    last_total: total,
+                    smoothed_bytes_per_sec,
+                    double_smoothed_bytes_per_sec,
+                };
+            }
+            RateEstimatorState::Active {
+                start_time,
+                last_time,
+                last_total,
+                smoothed_bytes_per_sec,
+                double_smoothed_bytes_per_sec,
+            } => {
+                if total < *last_total || now < *last_time {
+                    self.reset(total, now);
+                    return;
+                }
+                if now == *last_time || total == *last_total {
+                    return;
+                }
+
+                let delta_bytes = total - *last_total;
+                let elapsed = now.duration_since(*last_time);
+                let delta_secs = elapsed.as_secs_f64();
+                if delta_secs <= f64::EPSILON {
+                    return;
+                }
+
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "Rate estimation requires fractional bytes-per-second arithmetic"
+                )]
+                let instant_bps = delta_bytes as f64 / delta_secs;
+                let weight = throughput_weight(elapsed, self.decay);
+                *smoothed_bytes_per_sec =
+                    (*smoothed_bytes_per_sec).mul_add(weight, instant_bps * (1.0 - weight));
+
+                let sample_span = now.duration_since(*start_time);
+                let total_weight = 1.0 - throughput_weight(sample_span, self.decay);
+                if total_weight > f64::EPSILON {
+                    let normalized = *smoothed_bytes_per_sec / total_weight;
+                    *double_smoothed_bytes_per_sec = (*double_smoothed_bytes_per_sec)
+                        .mul_add(weight, normalized * (1.0 - weight));
+                }
+
+                *last_total = total;
+                *last_time = now;
+            }
         }
-
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "Rate estimation requires fractional bytes-per-second arithmetic"
-        )]
-        let instant_bps = delta_bytes as f64 / delta_secs;
-        let weight = throughput_weight(now.duration_since(last_time), self.decay);
-        self.smoothed_bytes_per_sec = self
-            .smoothed_bytes_per_sec
-            .mul_add(weight, instant_bps * (1.0 - weight));
-
-        let sample_span = self
-            .start_time
-            .map_or(Duration::ZERO, |start| now.duration_since(start));
-        let total_weight = 1.0 - throughput_weight(sample_span, self.decay);
-        if total_weight > f64::EPSILON {
-            let normalized = self.smoothed_bytes_per_sec / total_weight;
-            self.double_smoothed_bytes_per_sec = self
-                .double_smoothed_bytes_per_sec
-                .mul_add(weight, normalized * (1.0 - weight));
-        }
-
-        self.last_total = total;
-        self.last_time = Some(now);
     }
 
     #[must_use]
@@ -137,13 +243,17 @@ impl RateEstimator {
         clippy::cast_sign_loss
     )]
     pub fn bytes_per_sec(&self, now: Instant) -> u64 {
-        let Some(start) = self.start_time else {
+        let RateEstimatorState::Active {
+            start_time,
+            last_time,
+            smoothed_bytes_per_sec,
+            double_smoothed_bytes_per_sec,
+            ..
+        } = self.state
+        else {
             return 0;
         };
-        let Some(last_time) = self.last_time else {
-            return 0;
-        };
-        let sample_span = now.duration_since(start);
+        let sample_span = now.duration_since(start_time);
         if sample_span < self.min_sample_span {
             return 0;
         }
@@ -154,10 +264,9 @@ impl RateEstimator {
         }
 
         let reweight = throughput_weight(now.duration_since(last_time), self.decay);
-        let single_smoothed = self.smoothed_bytes_per_sec * reweight / total_weight;
-        let double_smoothed = self
-            .double_smoothed_bytes_per_sec
-            .mul_add(reweight, single_smoothed * (1.0 - reweight));
+        let single_smoothed = smoothed_bytes_per_sec * reweight / total_weight;
+        let double_smoothed =
+            double_smoothed_bytes_per_sec.mul_add(reweight, single_smoothed * (1.0 - reweight));
         let bps = double_smoothed / total_weight;
         if !bps.is_finite() || bps < 1.0 {
             return 0;
@@ -182,13 +291,12 @@ mod tests {
 
     proptest! {
         #[test]
-        fn progress_delta_round_trips_fields(total_bytes_delta in any::<u64>(), network_bytes_delta in any::<u64>()) {
-            let delta = ProgressDelta {
-                total_bytes_delta,
-                network_bytes_delta,
-            };
-            prop_assert_eq!(delta.total_bytes_delta, total_bytes_delta);
+        fn progress_delta_round_trips_fields(network_bytes_delta in any::<u64>(), local_bytes_delta in any::<u64>()) {
+            let delta = ProgressDelta::from_parts(network_bytes_delta, local_bytes_delta);
             prop_assert_eq!(delta.network_bytes_delta, network_bytes_delta);
+            prop_assert_eq!(delta.local_bytes_delta, local_bytes_delta);
+            prop_assert_eq!(delta.total_bytes_delta(), network_bytes_delta.saturating_add(local_bytes_delta));
+            prop_assert!(delta.total_bytes_delta() >= delta.network_bytes_delta);
         }
 
         #[test]

@@ -91,7 +91,7 @@ impl From<&SessionSnapshot> for PostcardSessionSnapshot {
     fn from(snapshot: &SessionSnapshot) -> Self {
         Self {
             version: snapshot.version,
-            id: snapshot.id.clone(),
+            id: snapshot.id.to_string(),
             created: snapshot.created,
             status: snapshot.status,
             urls: snapshot
@@ -110,11 +110,14 @@ impl From<&SessionSnapshot> for PostcardSessionSnapshot {
     }
 }
 
-impl From<PostcardSessionSnapshot> for SessionSnapshot {
-    fn from(snapshot: PostcardSessionSnapshot) -> Self {
-        Self {
+impl TryFrom<PostcardSessionSnapshot> for SessionSnapshot {
+    type Error = super::SnapshotValidationError;
+
+    fn try_from(snapshot: PostcardSessionSnapshot) -> Result<Self, Self::Error> {
+        let id = super::SessionId::new(snapshot.id)?;
+        let snapshot = Self {
             version: snapshot.version,
-            id: snapshot.id,
+            id,
             created: snapshot.created,
             status: snapshot.status,
             urls: snapshot
@@ -129,7 +132,9 @@ impl From<PostcardSessionSnapshot> for SessionSnapshot {
                 .collect(),
             config: snapshot.config,
             credentials: snapshot.credentials,
-        }
+        };
+        super::validate_snapshot(&snapshot)?;
+        Ok(snapshot)
     }
 }
 
@@ -194,12 +199,10 @@ pub(super) fn decode_snapshot(path: &Path) -> std::io::Result<SessionSnapshot> {
     match session_encoding_for_path(path) {
         SessionEncoding::Postcard => {
             let contents = std::fs::read(path)?;
-            let snapshot = postcard::from_bytes::<PostcardSessionSnapshot>(&contents)
-                .map(SessionSnapshot::from)
+            let raw = postcard::from_bytes::<PostcardSessionSnapshot>(&contents)
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-            super::validate_snapshot(&snapshot)
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-            Ok(snapshot)
+            SessionSnapshot::try_from(raw)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         }
         SessionEncoding::Toml => {
             let contents = std::fs::read_to_string(path)?;
@@ -236,5 +239,30 @@ mod tests {
             temporary_save_path(Path::new("/tmp/session-v6-demo.toml")),
             PathBuf::from("/tmp/session-v6-demo.toml.tmp")
         );
+    }
+
+    #[test]
+    fn postcard_session_snapshot_try_from_rejects_invalid_session_id() {
+        let raw = PostcardSessionSnapshot {
+            version: super::super::SESSION_VERSION,
+            id: "../escape".to_string(),
+            created: DateTime::UNIX_EPOCH,
+            status: SessionRunStatus::InProgress,
+            urls: vec![PostcardSessionUrlSnapshot {
+                url: "https://mega.nz/file/abc#key".to_string(),
+                error: None,
+            }],
+            packages: Vec::new(),
+            config: DownloadConfig::default(),
+            credentials: SavedCredentials {
+                email: "user".into(),
+                password: "pw".into(),
+                mfa: None,
+            },
+        };
+        assert!(matches!(
+            SessionSnapshot::try_from(raw),
+            Err(super::super::SnapshotValidationError::InvalidSessionId(ref id)) if id == "../escape"
+        ));
     }
 }

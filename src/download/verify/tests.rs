@@ -18,11 +18,11 @@ struct RecordingProgress {
 impl DownloadProgress for RecordingProgress {
     fn on_progress(&self, _name: &str, delta: crate::core::ProgressDelta) {
         self.total
-            .fetch_add(delta.total_bytes_delta, Ordering::SeqCst);
+            .fetch_add(delta.total_bytes_delta(), Ordering::SeqCst);
         self.network
             .fetch_add(delta.network_bytes_delta, Ordering::SeqCst);
         self.max_delta
-            .fetch_max(delta.total_bytes_delta, Ordering::SeqCst);
+            .fetch_max(delta.total_bytes_delta(), Ordering::SeqCst);
         self.calls.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -195,7 +195,7 @@ fn verify_completed_file_reads_under_download_root_not_cwd() {
         let _cwd = crate::test_support::CurrentDirGuard::set(cwd_dir.path());
         let root_dir = tempfile::tempdir().unwrap();
         let config = DownloadConfig {
-            path: Some(root_dir.path().to_string_lossy().into_owned()),
+            path: Some(crate::NonEmptyPath::new(root_dir.path().to_string_lossy()).unwrap()),
             ..DownloadConfig::default()
         };
         let harness = FakeMegaDownloadHarness::new(31, 300_000, config).await;

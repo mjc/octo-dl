@@ -30,7 +30,7 @@ fn relative_service_download_root_supports_output_io() {
     let _cwd = CurrentDirGuard::set(directory.path());
     let config_path = directory.path().join("config.toml");
     let mut config = ServiceConfig::load_or_create(&config_path).unwrap();
-    config.download.path = Some("downloads".to_string());
+    config.download.path = Some(crate::NonEmptyPath::new("downloads").unwrap());
     config.save(&config_path).unwrap();
     let (event_tx, _event_rx) = DownloadEventSender::channel();
     let mut app = App::new(9723, event_tx, true);
@@ -72,17 +72,11 @@ fn apply_service_config_reports_download_directory_path() {
     let config_path = dir.path().join("config.toml");
     let blocked_child = blocker.join("child");
     let config = ServiceConfig {
-        credentials: crate::ServiceCredentials {
-            encrypted: false,
-            email: String::new(),
-            password: String::new(),
-            mfa: String::new(),
-            saved_session: None,
-        },
+        credentials: crate::ServiceCredentials::Unconfigured,
         credential_key: None,
         api: crate::ApiConfig::default(),
         download: crate::DownloadConfig {
-            path: Some(blocked_child.display().to_string()),
+            path: Some(crate::NonEmptyPath::new(blocked_child.display().to_string()).unwrap()),
             ..crate::DownloadConfig::default()
         },
     };
@@ -109,7 +103,8 @@ fn explicit_relative_config_path_remains_rooted_without_changing_cwd() {
     let _cwd = CurrentDirGuard::set(root.path());
     let config_path = root.path().join("config.toml");
     let mut config = ServiceConfig::load_or_create(&config_path).expect("config should exist");
-    config.download.path = Some(downloads.path().display().to_string());
+    config.download.path =
+        Some(crate::NonEmptyPath::new(downloads.path().display().to_string()).unwrap());
     config.save(&config_path).expect("config should save");
 
     let (tx, _rx) = mpsc::channel(64);
@@ -133,7 +128,8 @@ fn persist_login_credentials_creates_default_config_file() {
     let _cwd = CurrentDirGuard::set(dir.path());
     let config_path = dir.path().join("config.toml");
     let mut config = ServiceConfig::load_or_create(&config_path).expect("config should exist");
-    config.download.path = Some(dir.path().join("downloads").to_string_lossy().into_owned());
+    config.download.path =
+        Some(crate::NonEmptyPath::new(dir.path().join("downloads").to_string_lossy()).unwrap());
     config.save(&config_path).expect("config should save");
 
     let (tx, _rx) = mpsc::channel(64);
@@ -151,7 +147,7 @@ fn persist_login_credentials_creates_default_config_file() {
     assert!(config_path.exists());
 
     let saved = ServiceConfig::load(&config_path).expect("config should load");
-    assert!(saved.credentials.encrypted);
+    assert!(saved.credentials.is_encrypted());
     let key = saved.credential_key.expect("credential key should load");
     let (email, password, mfa) = saved
         .credentials
@@ -160,7 +156,7 @@ fn persist_login_credentials_creates_default_config_file() {
     assert_eq!(email, "user@example.com");
     assert_eq!(password, "super-secret");
     assert!(mfa.is_empty());
-    assert!(saved.credentials.saved_session.is_none());
+    assert!(saved.credentials.saved_session().is_none());
 }
 
 #[test]
@@ -170,15 +166,10 @@ fn new_without_explicit_config_loads_default_saved_credentials() {
     let _cwd = CurrentDirGuard::set(dir.path());
     let config_path = dir.path().join("config.toml");
     let mut config = ServiceConfig::load_or_create(&config_path).expect("config should exist");
-    config.credentials = crate::ServiceCredentials {
-        encrypted: false,
-        email: "saved@example.com".to_string(),
-        password: "saved-secret".to_string(),
-        mfa: "654321".to_string(),
-        saved_session: None,
-    };
-    config.download.path = Some(dir.path().join("downloads").display().to_string());
-    config.download.path = Some(dir.path().join("downloads").to_string_lossy().into_owned());
+    config.credentials =
+        crate::ServiceCredentials::plaintext("saved@example.com", "saved-secret", "654321", None);
+    config.download.path =
+        Some(crate::NonEmptyPath::new(dir.path().join("downloads").to_string_lossy()).unwrap());
     let key = config.credential_key.expect("config key exists");
     config.credentials.encrypt_in_place_with_key(&key);
     config.save(&config_path).expect("config should save");
@@ -221,14 +212,10 @@ fn persist_login_credentials_preserves_existing_credentials_when_only_session_ch
     let _cwd = CurrentDirGuard::set(dir.path());
     let config_path = dir.path().join("config.toml");
     let mut config = ServiceConfig::load_or_create(&config_path).expect("config should exist");
-    config.credentials = crate::ServiceCredentials {
-        encrypted: false,
-        email: "saved@example.com".to_string(),
-        password: "saved-secret".to_string(),
-        mfa: String::new(),
-        saved_session: None,
-    };
-    config.download.path = Some(dir.path().join("downloads").display().to_string());
+    config.credentials =
+        crate::ServiceCredentials::plaintext("saved@example.com", "saved-secret", "", None);
+    config.download.path =
+        Some(crate::NonEmptyPath::new(dir.path().join("downloads").display().to_string()).unwrap());
     let key = config.credential_key.expect("config key exists");
     config.credentials.encrypt_in_place_with_key(&key);
     config.save(&config_path).expect("config should save");
@@ -256,7 +243,8 @@ fn persist_login_credentials_preserves_existing_credentials_when_only_session_ch
     assert_eq!(password, "saved-secret");
     let (session_email, session) = saved
         .credentials
-        .saved_session
+        .saved_session()
+        .cloned()
         .expect("saved session should exist")
         .decrypt_with_key(&key)
         .expect("saved session should decrypt");
@@ -272,18 +260,18 @@ fn new_without_explicit_config_loads_saved_mega_session() {
     let config_path = dir.path().join("config.toml");
     let mut config = ServiceConfig::load_or_create(&config_path).expect("config should exist");
     let key = config.credential_key.expect("config key exists");
-    config.credentials = crate::ServiceCredentials {
-        encrypted: false,
-        email: "saved@example.com".to_string(),
-        password: "saved-secret".to_string(),
-        mfa: String::new(),
-        saved_session: Some(SavedMegaSession::encrypt(
+    config.credentials = crate::ServiceCredentials::plaintext(
+        "saved@example.com",
+        "saved-secret",
+        "",
+        Some(SavedMegaSession::encrypt(
             "saved@example.com",
             "serialized-session",
             &key,
         )),
-    };
-    config.download.path = Some(dir.path().join("downloads").display().to_string());
+    );
+    config.download.path =
+        Some(crate::NonEmptyPath::new(dir.path().join("downloads").display().to_string()).unwrap());
     config.credentials.encrypt_in_place_with_key(&key);
     config.save(&config_path).expect("config should save");
 
@@ -346,13 +334,8 @@ fn implicit_cwd_template_falls_back_to_state_config_credentials() {
     let state_config_path = state_dir.path().join("config.toml");
     let mut state_config =
         ServiceConfig::load_or_create(&state_config_path).expect("state config should exist");
-    state_config.credentials = crate::ServiceCredentials {
-        encrypted: false,
-        email: "saved@example.com".to_string(),
-        password: "saved-secret".to_string(),
-        mfa: "654321".to_string(),
-        saved_session: None,
-    };
+    state_config.credentials =
+        crate::ServiceCredentials::plaintext("saved@example.com", "saved-secret", "654321", None);
     let state_key = state_config
         .credential_key
         .expect("state config key exists");
@@ -368,13 +351,8 @@ fn implicit_cwd_template_falls_back_to_state_config_credentials() {
     let cwd_config_path = cwd_dir.path().join("config.toml");
     let mut cwd_config =
         ServiceConfig::load_or_create(&cwd_config_path).expect("cwd config should exist");
-    cwd_config.download.path = Some(
-        cwd_dir
-            .path()
-            .join("downloads")
-            .to_string_lossy()
-            .into_owned(),
-    );
+    cwd_config.download.path =
+        Some(crate::NonEmptyPath::new(cwd_dir.path().join("downloads").to_string_lossy()).unwrap());
     cwd_config
         .save(&cwd_config_path)
         .expect("cwd config should save");

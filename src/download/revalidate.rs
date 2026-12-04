@@ -181,13 +181,7 @@ impl<F: FileSystem> Downloader<F> {
             if validation.trusted_bytes > 0
                 && let Some((name, progress)) = input.progress
             {
-                progress.on_progress(
-                    name,
-                    ProgressDelta {
-                        total_bytes_delta: validation.trusted_bytes,
-                        network_bytes_delta: 0,
-                    },
-                );
+                progress.on_progress(name, ProgressDelta::local(validation.trusted_bytes));
             }
             log::debug!(
                 "Resume sidecar fast-trusted for {}: chunks={} bytes={}",

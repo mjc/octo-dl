@@ -92,22 +92,37 @@ pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
                 .map(|error| (url.clone(), error.clone()))
         })
         .collect::<HashMap<_, _, FxBuildHasher>>();
-    let mut remaining_files = state.files.values().peekable();
-    let mut packages = Vec::with_capacity(state.packages.len());
-    for package in state.packages.values() {
-        let mut files = Vec::with_capacity(package.progress.file_count());
-        while let Some(file) = remaining_files.next_if(|file| file.package_id == package.id) {
+    let grouped_packages = state.iter_packages_with_files();
+    let mut packages = Vec::with_capacity(grouped_packages.len());
+    for (package, grouped_files) in grouped_packages {
+        if grouped_files.is_empty() {
+            continue;
+        }
+        let mut files = Vec::with_capacity(grouped_files.len());
+        for file in grouped_files {
             if let Some(error) = package.error.as_ref()
                 && !url_errors.contains_key(&file.source_url)
             {
                 url_errors.insert(file.source_url.clone(), error.clone());
             }
-            let (lifecycle, progress) = if file.progress.verification_origin_complete {
-                let mut progress = file.progress.clone();
-                normalize_completed_file_progress(&mut progress, file.size);
-                (FileLifecycle::Complete, progress)
-            } else {
-                (file.lifecycle.clone(), file.progress.clone())
+            let (lifecycle, progress) = match &file.lifecycle {
+                FileLifecycle::Verifying {
+                    origin_complete: true,
+                    restore_downloaded_network_bytes,
+                } => {
+                    let mut progress = file.progress.clone();
+                    normalize_completed_file_progress(
+                        &mut progress,
+                        Some(*restore_downloaded_network_bytes),
+                        file.size,
+                    );
+                    (FileLifecycle::Complete, progress)
+                }
+                FileLifecycle::Verifying {
+                    origin_complete: false,
+                    ..
+                } => (FileLifecycle::Queued, file.progress.clone()),
+                _ => (file.lifecycle.clone(), file.progress.clone()),
             };
             files.push(FileSnapshot {
                 id: file.id.clone(),
@@ -120,9 +135,6 @@ pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
                 accounting: file.accounting,
             });
         }
-        if files.is_empty() {
-            continue;
-        }
         packages.push(PackageSnapshot {
             id: package.id,
             key: package.key.clone(),
@@ -131,11 +143,6 @@ pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
             error: package.error.clone(),
         });
     }
-    let no_remaining_files = remaining_files.next().is_none();
-    debug_assert!(
-        no_remaining_files,
-        "snapshot_from_state expects files grouped in package order"
-    );
     let urls = state
         .urls
         .keys()
@@ -304,11 +311,12 @@ mod tests {
                 source_url: "pkg".to_string(),
                 path: "file.bin".to_string(),
                 size: 10,
-                lifecycle: FileLifecycle::Queued,
+                lifecycle: FileLifecycle::Verifying {
+                    origin_complete: true,
+                    restore_downloaded_network_bytes: 7,
+                },
                 progress: FileProgressState {
                     verified_existing_bytes: 10,
-                    verification_origin_complete: true,
-                    verification_restore_downloaded_network_bytes: 7,
                     ..FileProgressState::default()
                 },
                 accounting: FileAccounting::CurrentRun,
@@ -327,9 +335,14 @@ mod tests {
         assert_eq!(saved_file.progress.downloaded_network_bytes, 7);
         assert_eq!(saved_file.progress.verified_existing_bytes, 0);
         let live_file = &state.files[&FileId::from("file.bin")];
-        assert_eq!(live_file.lifecycle, FileLifecycle::Queued);
+        assert_eq!(
+            live_file.lifecycle,
+            FileLifecycle::Verifying {
+                origin_complete: true,
+                restore_downloaded_network_bytes: 7,
+            }
+        );
         assert_eq!(live_file.progress.verified_existing_bytes, 10);
-        assert!(live_file.progress.verification_origin_complete);
         assert_eq!(live_file.progress.downloaded_network_bytes, 0);
 
         let directory = tempfile::tempdir().unwrap();
@@ -445,5 +458,61 @@ mod tests {
         let _ = snapshot_from_state(&state);
 
         assert_eq!(snapshot_from_state_call_count(), 1);
+    }
+
+    #[test]
+    fn snapshot_from_state_preserves_out_of_order_package_files() {
+        let pkg_a = package_id("pkg-a", "pkg-a");
+        let pkg_b = package_id("pkg-b", "pkg-b");
+        let mut state = DownloadState::new(crate::core::SessionMeta::new());
+        for (id, key) in [(pkg_a, "pkg-a"), (pkg_b, "pkg-b")] {
+            state.packages.insert(
+                id,
+                PackageState {
+                    id,
+                    key: PackageKey::new(key),
+                    display_name: key.to_string(),
+                    progress: PackageProgressState {
+                        queued: 1,
+                        ..PackageProgressState::default()
+                    },
+                    error: None,
+                },
+            );
+        }
+        // Insert pkg_b file BEFORE pkg_a file so files index is out of package order.
+        state.files.insert(
+            "b.bin".into(),
+            FileState {
+                id: "b.bin".into(),
+                package_id: pkg_b,
+                source_url: "pkg-b".to_string(),
+                path: "b.bin".to_string(),
+                size: 10,
+                lifecycle: FileLifecycle::Queued,
+                progress: FileProgressState::default(),
+                accounting: FileAccounting::CurrentRun,
+            },
+        );
+        state.files.insert(
+            "a.bin".into(),
+            FileState {
+                id: "a.bin".into(),
+                package_id: pkg_a,
+                source_url: "pkg-a".to_string(),
+                path: "a.bin".to_string(),
+                size: 10,
+                lifecycle: FileLifecycle::Queued,
+                progress: FileProgressState::default(),
+                accounting: FileAccounting::CurrentRun,
+            },
+        );
+
+        let snapshot = snapshot_from_state(&state);
+        assert_eq!(snapshot.packages.len(), 2);
+        assert_eq!(snapshot.packages[0].files.len(), 1);
+        assert_eq!(snapshot.packages[0].files[0].id, "a.bin");
+        assert_eq!(snapshot.packages[1].files.len(), 1);
+        assert_eq!(snapshot.packages[1].files[0].id, "b.bin");
     }
 }

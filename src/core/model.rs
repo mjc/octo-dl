@@ -477,7 +477,7 @@ pub enum SessionRunStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMeta {
-    pub session_id: String,
+    pub session_id: super::session::SessionId,
     pub created: DateTime<Utc>,
     pub status: SessionRunStatus,
     pub config: DownloadConfig,
@@ -488,7 +488,7 @@ impl SessionMeta {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            session_id: uuid::Uuid::new_v4().to_string(),
+            session_id: super::session::SessionId::new_v4(),
             created: Utc::now(),
             status: SessionRunStatus::InProgress,
             config: DownloadConfig::default(),
@@ -505,7 +505,7 @@ impl SessionMeta {
 impl Default for SessionMeta {
     fn default() -> Self {
         Self {
-            session_id: String::new(),
+            session_id: super::session::SessionId::default_placeholder(),
             created: DateTime::UNIX_EPOCH,
             status: SessionRunStatus::InProgress,
             config: DownloadConfig::default(),
@@ -597,6 +597,12 @@ pub enum FileLifecycle {
     Planned,
     Queued,
     Downloading,
+    Verifying {
+        #[serde(default)]
+        origin_complete: bool,
+        #[serde(default)]
+        restore_downloaded_network_bytes: u64,
+    },
     Complete,
     Failed {
         message: String,
@@ -609,7 +615,7 @@ impl FileLifecycle {
     #[must_use]
     pub const fn accepts_download_attempt_update(&self) -> bool {
         match self {
-            Self::Planned | Self::Queued | Self::Downloading => true,
+            Self::Planned | Self::Queued | Self::Downloading | Self::Verifying { .. } => true,
             Self::Complete | Self::Failed { .. } => false,
         }
     }
@@ -618,7 +624,7 @@ impl FileLifecycle {
     pub const fn is_terminal(&self) -> bool {
         match self {
             Self::Complete | Self::Failed { .. } => true,
-            Self::Planned | Self::Queued | Self::Downloading => false,
+            Self::Planned | Self::Queued | Self::Downloading | Self::Verifying { .. } => false,
         }
     }
 
@@ -626,14 +632,18 @@ impl FileLifecycle {
     pub const fn is_complete(&self) -> bool {
         match self {
             Self::Complete => true,
-            Self::Planned | Self::Queued | Self::Downloading | Self::Failed { .. } => false,
+            Self::Planned
+            | Self::Queued
+            | Self::Downloading
+            | Self::Verifying { .. }
+            | Self::Failed { .. } => false,
         }
     }
 
     #[must_use]
     pub const fn is_pending(&self) -> bool {
         match self {
-            Self::Planned | Self::Queued => true,
+            Self::Planned | Self::Queued | Self::Verifying { .. } => true,
             Self::Downloading | Self::Complete | Self::Failed { .. } => false,
         }
     }
@@ -642,7 +652,23 @@ impl FileLifecycle {
     pub const fn is_downloading(&self) -> bool {
         match self {
             Self::Downloading => true,
-            Self::Planned | Self::Queued | Self::Complete | Self::Failed { .. } => false,
+            Self::Planned
+            | Self::Queued
+            | Self::Verifying { .. }
+            | Self::Complete
+            | Self::Failed { .. } => false,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_verifying(&self) -> bool {
+        match self {
+            Self::Verifying { .. } => true,
+            Self::Planned
+            | Self::Queued
+            | Self::Downloading
+            | Self::Complete
+            | Self::Failed { .. } => false,
         }
     }
 
@@ -650,7 +676,11 @@ impl FileLifecycle {
     pub const fn is_failed(&self) -> bool {
         match self {
             Self::Failed { .. } => true,
-            Self::Planned | Self::Queued | Self::Downloading | Self::Complete => false,
+            Self::Planned
+            | Self::Queued
+            | Self::Downloading
+            | Self::Verifying { .. }
+            | Self::Complete => false,
         }
     }
 
@@ -668,10 +698,6 @@ pub struct FileProgressState {
     pub verified_existing_bytes: u64,
     pub downloaded_network_bytes: u64,
     pub visible_completed_bytes: u64,
-    #[serde(skip, default)]
-    pub verification_origin_complete: bool,
-    #[serde(skip, default)]
-    pub verification_restore_downloaded_network_bytes: u64,
 }
 
 #[must_use]
@@ -733,12 +759,12 @@ pub struct TotalsState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct DownloadState {
-    pub packages: PackageStateIndex,
-    pub files: FileStateIndex,
-    pub urls: UrlStateIndex,
+    pub(in crate::core) packages: PackageStateIndex,
+    pub(in crate::core) files: FileStateIndex,
+    pub(in crate::core) urls: UrlStateIndex,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub selection: Option<FileId>,
-    pub totals: TotalsState,
+    pub(in crate::core) selection: Option<FileId>,
+    pub(in crate::core) totals: TotalsState,
     pub session_meta: SessionMeta,
 }
 
@@ -749,6 +775,104 @@ impl DownloadState {
             session_meta,
             ..Self::default()
         }
+    }
+
+    #[must_use]
+    pub const fn packages(&self) -> &PackageStateIndex {
+        &self.packages
+    }
+
+    #[must_use]
+    pub fn package(&self, id: &PackageId) -> Option<&PackageState> {
+        self.packages.get(id)
+    }
+
+    #[must_use]
+    pub const fn files(&self) -> &FileStateIndex {
+        &self.files
+    }
+
+    #[must_use]
+    pub fn file<Q>(&self, id: &Q) -> Option<&FileState>
+    where
+        FileId: std::borrow::Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.files.get(id)
+    }
+
+    #[must_use]
+    pub const fn urls(&self) -> &UrlStateIndex {
+        &self.urls
+    }
+
+    #[must_use]
+    pub fn has_url<Q>(&self, url: &Q) -> bool
+    where
+        UrlId: std::borrow::Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.urls.contains_key(url)
+    }
+
+    #[must_use]
+    pub const fn selection(&self) -> Option<&FileId> {
+        self.selection.as_ref()
+    }
+
+    #[must_use]
+    pub const fn totals(&self) -> TotalsState {
+        self.totals
+    }
+
+    /// Groups every file under its owning package in package order without dropping out-of-order entries.
+    #[must_use]
+    pub fn iter_packages_with_files(&self) -> Vec<(&PackageState, Vec<&FileState>)> {
+        let mut by_package =
+            HashMap::<PackageId, Vec<&FileState>, FxBuildHasher>::with_hasher(FxBuildHasher);
+        for file in self.files.values() {
+            by_package.entry(file.package_id).or_default().push(file);
+        }
+        self.packages
+            .values()
+            .map(|package| {
+                let files = by_package.remove(&package.id).unwrap_or_default();
+                (package, files)
+            })
+            .collect()
+    }
+
+    /// Updates a synthetic file's metadata and rebuilds derived counts inside core ownership.
+    pub fn set_synthetic_file_details(
+        &mut self,
+        file_id: &FileId,
+        source_url: UrlId,
+        size: u64,
+        path: String,
+        accounting: FileAccounting,
+    ) {
+        if let Some(file) = self.files.get_mut(file_id) {
+            file.source_url = source_url;
+            file.size = size;
+            file.path = path;
+            file.accounting = accounting;
+            crate::core::reducer::rebuild_derived_state(self);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn insert_package_for_test(&mut self, package: PackageState) {
+        self.packages.insert(package.id, package);
+    }
+
+    #[cfg(test)]
+    pub fn insert_file_for_test(&mut self, file: FileState) {
+        self.files.insert(file.id.clone(), file);
+    }
+
+    #[cfg(test)]
+    pub const fn set_downloading_count_for_test(&mut self, count: usize) {
+        self.totals.run_file_downloading = count;
     }
 
     pub fn track_url(&mut self, url: UrlId) {

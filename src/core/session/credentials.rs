@@ -89,17 +89,38 @@ impl CredentialKey {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SavedCredentials {
     pub email: String,
     pub password: String,
     pub mfa: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+impl std::fmt::Debug for SavedCredentials {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SavedCredentials")
+            .field("email", &"[REDACTED]")
+            .field("password", &"[REDACTED]")
+            .field("mfa", &self.mfa.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SavedMegaSession {
     pub email: String,
     pub session: String,
+}
+
+impl std::fmt::Debug for SavedMegaSession {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SavedMegaSession")
+            .field("email", &"[REDACTED]")
+            .field("session", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Creates a fresh, non-deterministic 128-bit key for a service config.
@@ -417,5 +438,29 @@ mod tests {
                 .kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn saved_credential_types_redact_secrets_in_debug() {
+        let creds = SavedCredentials {
+            email: "secret-email@example.com".into(),
+            password: "secret-password".into(),
+            mfa: Some("123456".into()),
+        };
+        let session = SavedMegaSession {
+            email: "secret-email@example.com".into(),
+            session: "secret-mega-token".into(),
+        };
+        let creds_debug = format!("{creds:?}");
+        let session_debug = format!("{session:?}");
+        for secret in [
+            "secret-email@example.com",
+            "secret-password",
+            "123456",
+            "secret-mega-token",
+        ] {
+            assert!(!creds_debug.contains(secret));
+            assert!(!session_debug.contains(secret));
+        }
     }
 }

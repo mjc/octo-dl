@@ -50,7 +50,9 @@ impl PackageProgressBucket {
 impl PackageProgressBucket {
     pub(super) const fn from_lifecycle(lifecycle: &FileLifecycle) -> Self {
         match lifecycle {
-            FileLifecycle::Planned | FileLifecycle::Queued => Self::Queued,
+            FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Verifying { .. } => {
+                Self::Queued
+            }
             FileLifecycle::Downloading => Self::Downloading,
             FileLifecycle::Complete => Self::Complete,
             FileLifecycle::Failed { .. } => Self::Failed,
@@ -129,16 +131,16 @@ pub(super) const fn remove_totals_contribution(totals: &mut TotalsState, file: F
     }
 }
 
-pub(super) fn normalize_completed_file_progress(progress: &mut FileProgressState, size: u64) {
-    if progress.verification_origin_complete {
-        progress.downloaded_network_bytes = progress
-            .verification_restore_downloaded_network_bytes
-            .min(size);
+pub(super) fn normalize_completed_file_progress(
+    progress: &mut FileProgressState,
+    restore_downloaded_network_bytes: Option<u64>,
+    size: u64,
+) {
+    if let Some(restore) = restore_downloaded_network_bytes {
+        progress.downloaded_network_bytes = restore.min(size);
     }
     progress.visible_completed_bytes = size;
     progress.verified_existing_bytes = 0;
-    progress.verification_origin_complete = false;
-    progress.verification_restore_downloaded_network_bytes = 0;
 }
 
 pub(super) fn add_package_progress(
@@ -354,11 +356,9 @@ mod tests {
             verified_existing_bytes: 80,
             downloaded_network_bytes: 40,
             visible_completed_bytes: 25,
-            verification_origin_complete: true,
-            verification_restore_downloaded_network_bytes: 100,
         };
 
-        normalize_completed_file_progress(&mut progress, 60);
+        normalize_completed_file_progress(&mut progress, Some(100), 60);
 
         assert_eq!(
             progress,

@@ -27,11 +27,11 @@ pub(super) fn sync_visible_files(
 ) -> Vec<TuiRow> {
     let selected_row = file_list_state.selected().unwrap_or(0);
     let mut visible_ids = FileIdSet::with_capacity_and_hasher(
-        core_state.files.len() + overlay_files.len(),
+        core_state.files().len() + overlay_files.len(),
         rustc_hash::FxBuildHasher,
     );
-    let mut remaining_files = core_state.files.values().peekable();
-    for (package_order, package) in core_state.packages.values().enumerate() {
+    let mut remaining_files = core_state.files().values().peekable();
+    for (package_order, package) in core_state.packages().values().enumerate() {
         while let Some(file) = remaining_files.next_if(|file| file.package_id == package.id) {
             let status_rank = file_lifecycle_rank(&file.lifecycle);
             let reuse_cached_sort_key = file_ui
@@ -68,7 +68,7 @@ pub(super) fn sync_visible_files(
         "visible sync expects files grouped in package order"
     );
 
-    overlay_files.retain(|id, _| !core_state.files.contains_key(id));
+    overlay_files.retain(|id, _| !core_state.files().contains_key(id));
     for (id, entry) in overlay_files.iter() {
         let source_url = entry.source_url().unwrap_or(id.as_str());
         let file = entry.file();

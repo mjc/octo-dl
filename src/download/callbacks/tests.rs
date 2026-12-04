@@ -61,13 +61,7 @@ fn resume_validation_status_progress_suppresses_regular_progress() {
     let progress = RecordingProgress::default();
     let wrapper = ResumeValidationStatusProgress::new(&progress);
 
-    wrapper.on_progress(
-        "file.bin",
-        ProgressDelta {
-            total_bytes_delta: 64,
-            network_bytes_delta: 0,
-        },
-    );
+    wrapper.on_progress("file.bin", ProgressDelta::local(64));
     wrapper.on_resume_validation_start("file.bin");
     wrapper.on_resume_validation_progress("file.bin", 25, 100);
 

@@ -180,7 +180,9 @@ fn package_status_from_files(state: &DownloadState, package_id: PackageId) -> Pa
         match file.lifecycle {
             FileLifecycle::Downloading => has_downloading = true,
             FileLifecycle::Failed { .. } => has_failed = true,
-            FileLifecycle::Queued | FileLifecycle::Planned => has_queued = true,
+            FileLifecycle::Queued | FileLifecycle::Planned | FileLifecycle::Verifying { .. } => {
+                has_queued = true;
+            }
             FileLifecycle::Complete => has_complete = true,
         }
     }
@@ -237,11 +239,18 @@ fn complete_file(state: &mut DownloadState, file_id: &FileId) {
     if state
         .files
         .get(file_id)
-        .is_some_and(|file| file.lifecycle.accepts_download_attempt_update())
+        .is_some_and(|file| !file.lifecycle.is_terminal())
     {
         mutate_file(state, file_id, |file| {
+            let restore_network_bytes = match file.lifecycle {
+                FileLifecycle::Verifying {
+                    origin_complete: true,
+                    restore_downloaded_network_bytes,
+                } => Some(restore_downloaded_network_bytes),
+                _ => None,
+            };
             file.lifecycle = FileLifecycle::Complete;
-            normalize_completed_file_progress(&mut file.progress, file.size);
+            normalize_completed_file_progress(&mut file.progress, restore_network_bytes, file.size);
         });
     }
 }
@@ -454,7 +463,6 @@ fn reduce_impl(
                         verified_existing_bytes: preserved_verified,
                         downloaded_network_bytes: 0,
                         visible_completed_bytes: preserved_visible,
-                        ..FileProgressState::default()
                     };
                     file.accounting = FileAccounting::CurrentRun;
                 });
@@ -467,10 +475,21 @@ fn reduce_impl(
         } => {
             if state.files.contains_key(&file_id) {
                 mutate_file(state, &file_id, |file| {
-                    if file.lifecycle.accepts_download_attempt_update()
-                        && (file.lifecycle == FileLifecycle::Downloading
-                            || file.lifecycle == FileLifecycle::Queued)
-                    {
+                    if match file.lifecycle {
+                        FileLifecycle::Downloading
+                        | FileLifecycle::Queued
+                        | FileLifecycle::Verifying {
+                            origin_complete: false,
+                            ..
+                        } => true,
+                        FileLifecycle::Planned
+                        | FileLifecycle::Complete
+                        | FileLifecycle::Failed { .. }
+                        | FileLifecycle::Verifying {
+                            origin_complete: true,
+                            ..
+                        } => false,
+                    } {
                         file.progress.visible_completed_bytes = file
                             .progress
                             .visible_completed_bytes
@@ -481,7 +500,21 @@ fn reduce_impl(
                             .downloaded_network_bytes
                             .saturating_add(network_bytes_delta)
                             .min(file.size);
-                        if file.lifecycle == FileLifecycle::Queued {
+                        if match file.lifecycle {
+                            FileLifecycle::Queued
+                            | FileLifecycle::Verifying {
+                                origin_complete: false,
+                                ..
+                            } => true,
+                            FileLifecycle::Planned
+                            | FileLifecycle::Downloading
+                            | FileLifecycle::Complete
+                            | FileLifecycle::Failed { .. }
+                            | FileLifecycle::Verifying {
+                                origin_complete: true,
+                                ..
+                            } => false,
+                        } {
                             file.lifecycle = FileLifecycle::Downloading;
                         }
                     }
@@ -491,30 +524,28 @@ fn reduce_impl(
         CoreEvent::FileVerificationStarted { file_id } => {
             if state.files.contains_key(&file_id) {
                 mutate_file(state, &file_id, |file| {
-                    let (
-                        verified_existing_bytes,
-                        verification_origin_complete,
-                        restore_network_bytes,
-                    ) = match file.lifecycle {
-                        FileLifecycle::Complete => (
-                            file.size,
-                            true,
-                            file.progress.downloaded_network_bytes.min(file.size),
-                        ),
-                        FileLifecycle::Queued => (
-                            file.progress.verified_existing_bytes.min(file.size),
-                            false,
-                            0,
-                        ),
-                        _ => (0, false, 0),
+                    let (verified_existing_bytes, origin_complete, restore_network_bytes) =
+                        match file.lifecycle {
+                            FileLifecycle::Complete => (
+                                file.size,
+                                true,
+                                file.progress.downloaded_network_bytes.min(file.size),
+                            ),
+                            FileLifecycle::Queued => (
+                                file.progress.verified_existing_bytes.min(file.size),
+                                false,
+                                0,
+                            ),
+                            _ => (0, false, 0),
+                        };
+                    file.lifecycle = FileLifecycle::Verifying {
+                        origin_complete,
+                        restore_downloaded_network_bytes: restore_network_bytes,
                     };
-                    file.lifecycle = FileLifecycle::Queued;
                     file.progress = FileProgressState {
                         verified_existing_bytes,
                         downloaded_network_bytes: 0,
                         visible_completed_bytes: 0,
-                        verification_origin_complete,
-                        verification_restore_downloaded_network_bytes: restore_network_bytes,
                     };
                 });
             }
@@ -523,7 +554,11 @@ fn reduce_impl(
             file_id,
             bytes_delta,
         } => {
-            if state.files.contains_key(&file_id) {
+            if state
+                .files
+                .get(&file_id)
+                .is_some_and(|file| file.lifecycle.is_verifying())
+            {
                 mutate_file(state, &file_id, |file| {
                     file.progress.visible_completed_bytes = file
                         .progress
@@ -538,7 +573,11 @@ fn reduce_impl(
             reused_bytes,
             reused_chunks: _,
         } => {
-            if state.files.contains_key(&file_id) {
+            if state
+                .files
+                .get(&file_id)
+                .is_some_and(|file| !file.lifecycle.is_terminal())
+            {
                 mutate_file(state, &file_id, |file| {
                     file.progress.verified_existing_bytes = file
                         .progress
@@ -560,7 +599,11 @@ fn reduce_impl(
             verified_bytes,
             verified_chunks: _,
         } => {
-            if state.files.contains_key(&file_id) {
+            if state
+                .files
+                .get(&file_id)
+                .is_some_and(|file| !file.lifecycle.is_terminal())
+            {
                 mutate_file(state, &file_id, |file| {
                     let verified = verified_bytes.min(file.size);
                     file.progress.verified_existing_bytes = verified;
@@ -577,29 +620,43 @@ fn reduce_impl(
                 mutate_file(state, &file_id, |file| {
                     if !file.lifecycle.is_terminal() {
                         file.lifecycle = FileLifecycle::Failed { message };
-                        file.progress.verification_origin_complete = false;
-                        file.progress.verification_restore_downloaded_network_bytes = 0;
                     }
                 });
             }
         }
         CoreEvent::FileCancelled { file_id } => {
             if state.files.contains_key(&file_id) {
-                mutate_file(state, &file_id, |file| {
-                    if !file.lifecycle.is_terminal() {
+                mutate_file(state, &file_id, |file| match file.lifecycle {
+                    FileLifecycle::Complete | FileLifecycle::Failed { .. } => {}
+                    FileLifecycle::Verifying {
+                        origin_complete: true,
+                        restore_downloaded_network_bytes,
+                    } => {
+                        file.lifecycle = FileLifecycle::Complete;
+                        normalize_completed_file_progress(
+                            &mut file.progress,
+                            Some(restore_downloaded_network_bytes),
+                            file.size,
+                        );
+                    }
+                    FileLifecycle::Verifying {
+                        origin_complete: false,
+                        ..
+                    } => {
+                        file.lifecycle = FileLifecycle::Queued;
+                        if file.progress.visible_completed_bytes == 0 {
+                            file.progress.visible_completed_bytes =
+                                file.progress.verified_existing_bytes.min(file.size);
+                            file.progress.downloaded_network_bytes = 0;
+                        }
+                    }
+                    FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Downloading => {
                         let was_downloading = file.lifecycle.is_downloading();
-                        if file.progress.verification_origin_complete {
-                            file.lifecycle = FileLifecycle::Complete;
-                            normalize_completed_file_progress(&mut file.progress, file.size);
-                        } else {
-                            file.lifecycle = FileLifecycle::Queued;
-                            if !was_downloading && file.progress.visible_completed_bytes == 0 {
-                                file.progress.visible_completed_bytes =
-                                    file.progress.verified_existing_bytes.min(file.size);
-                                file.progress.downloaded_network_bytes = 0;
-                            }
-                            file.progress.verification_origin_complete = false;
-                            file.progress.verification_restore_downloaded_network_bytes = 0;
+                        file.lifecycle = FileLifecycle::Queued;
+                        if !was_downloading && file.progress.visible_completed_bytes == 0 {
+                            file.progress.visible_completed_bytes =
+                                file.progress.verified_existing_bytes.min(file.size);
+                            file.progress.downloaded_network_bytes = 0;
                         }
                     }
                 });
@@ -1949,7 +2006,13 @@ mod tests {
         );
 
         let file = &state.files["file.bin"];
-        assert_eq!(file.lifecycle, FileLifecycle::Queued);
+        assert_eq!(
+            file.lifecycle,
+            FileLifecycle::Verifying {
+                origin_complete: false,
+                restore_downloaded_network_bytes: 0,
+            }
+        );
         assert_eq!(file.progress.visible_completed_bytes, 0);
         assert_eq!(file.progress.verified_existing_bytes, 0);
         assert_eq!(file.progress.downloaded_network_bytes, 0);
@@ -1981,7 +2044,13 @@ mod tests {
         );
 
         let file = &state.files["file.bin"];
-        assert_eq!(file.lifecycle, FileLifecycle::Queued);
+        assert_eq!(
+            file.lifecycle,
+            FileLifecycle::Verifying {
+                origin_complete: false,
+                restore_downloaded_network_bytes: 0,
+            }
+        );
         assert_eq!(file.progress.visible_completed_bytes, 45);
         assert_eq!(file.progress.verified_existing_bytes, 0);
         assert_eq!(file.progress.downloaded_network_bytes, 0);
@@ -2701,5 +2770,47 @@ mod tests {
         state.selection = Some(file_id);
         let _ = reduce(&mut state, CoreEvent::PackageDeleted { package_id });
         assert!(state.selection.is_none());
+    }
+
+    #[test]
+    fn verification_and_reuse_events_are_ignored_on_invalid_lifecycle_states() {
+        let mut state = sample_state();
+        let file_id = FileId::from("file.bin");
+
+        // Verification progress without Verifying lifecycle must be ignored.
+        let _ = reduce(
+            &mut state,
+            CoreEvent::FileVerificationProgress {
+                file_id: file_id.clone(),
+                bytes_delta: 25,
+            },
+        );
+        assert_eq!(state.files[&file_id].progress.visible_completed_bytes, 0);
+
+        // Terminal Complete ignores Reuse and ResumeReverified updates.
+        let _ = reduce(
+            &mut state,
+            CoreEvent::FileCompleted {
+                file_id: file_id.clone(),
+            },
+        );
+        let _ = reduce(
+            &mut state,
+            CoreEvent::FileReuseDetected {
+                file_id: file_id.clone(),
+                reused_bytes: 10,
+                reused_chunks: 1,
+            },
+        );
+        let _ = reduce(
+            &mut state,
+            CoreEvent::FileResumeReverified {
+                file_id: file_id.clone(),
+                verified_bytes: 10,
+                verified_chunks: 1,
+            },
+        );
+        assert_eq!(state.files[&file_id].progress.verified_existing_bytes, 0);
+        assert_eq!(state.files[&file_id].progress.visible_completed_bytes, 100);
     }
 }

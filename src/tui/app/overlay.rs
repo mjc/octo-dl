@@ -20,11 +20,11 @@ impl App {
     }
 
     pub(crate) fn visible_file_context(&self, id: &FileId) -> Option<VisibleFileContext> {
-        if let Some(core_file) = self.core_state.files.get(id) {
+        if let Some(core_file) = self.core_state.files().get(id) {
             let status = match &core_file.lifecycle {
-                crate::core::FileLifecycle::Planned | crate::core::FileLifecycle::Queued => {
-                    FileStatus::Queued
-                }
+                crate::core::FileLifecycle::Planned
+                | crate::core::FileLifecycle::Queued
+                | crate::core::FileLifecycle::Verifying { .. } => FileStatus::Queued,
                 crate::core::FileLifecycle::Downloading => FileStatus::Downloading,
                 crate::core::FileLifecycle::Complete => FileStatus::Complete,
                 crate::core::FileLifecycle::Failed { message } => {
@@ -55,7 +55,7 @@ impl App {
 
     pub(crate) fn show_overlay_error(&mut self, id: &FileId, name: &str, error: &str) {
         self.take_cancellation_token(id);
-        if self.core_state.files.contains_key(id) {
+        if self.core_state.files().contains_key(id) {
             // Core-backed rows are projected back into the TUI view.
         } else if let Some(file) = self.overlay_file_mut(id) {
             file.status = FileStatus::Error(error.to_string());

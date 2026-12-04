@@ -24,6 +24,7 @@ pub enum RetryTarget {
 fn reverify_target_for_core_file(file: &crate::core::FileState) -> Option<VerificationTarget> {
     match &file.lifecycle {
         FileLifecycle::Complete => Some(VerificationTarget::Completed),
+        FileLifecycle::Verifying { .. } => None,
         FileLifecycle::Downloading => Some(VerificationTarget::Resume),
         FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Failed { .. } => {
             (file.progress.visible_completed_bytes > 0
@@ -52,10 +53,6 @@ impl App {
         debug_assert_eq!(attempt_id.raw(), operation_id.raw());
         self.set_verifying(id.clone(), true);
         self.track_verification_run(id, Some(operation_id), Some(target), false);
-        self.apply_core_event(CoreEvent::FileVerificationStarted {
-            file_id: id.clone(),
-        });
-        self.refresh_visible_core_file(id);
         if was_downloading {
             self.apply_core_event(CoreEvent::FileCancelled {
                 file_id: id.clone(),
@@ -63,6 +60,10 @@ impl App {
             self.reset_file_ui_rate(id);
             self.set_reverify_pending(id.clone(), true);
         }
+        self.apply_core_event(CoreEvent::FileVerificationStarted {
+            file_id: id.clone(),
+        });
+        self.refresh_visible_core_file(id);
         self.set_reset_pending(id, false);
     }
 
@@ -182,7 +183,7 @@ impl App {
         self.set_paused(true);
         for file_id in downloading_ids {
             self.cancel_file_token(&file_id);
-            if self.core_state.files.contains_key(&file_id) {
+            if self.core_state.files().contains_key(&file_id) {
                 self.apply_core_event(CoreEvent::FileCancelled {
                     file_id: file_id.clone(),
                 });
@@ -207,7 +208,7 @@ impl App {
     fn ensure_core_file_from_context(&mut self, context: &VisibleFileContext) -> Option<String> {
         let source_url = context.source_url.clone();
         if let Some(source_url) = source_url.as_ref()
-            && !self.core_state.files.contains_key(&context.id)
+            && !self.core_state.files().contains_key(&context.id)
         {
             self.ensure_core_file(
                 &context.id,
@@ -265,14 +266,14 @@ impl App {
             && !self.reset_is_waiting_for_new_attempt(id)
             && self
                 .core_state
-                .files
+                .files()
                 .get(id)
                 .is_some_and(|file| file.lifecycle.accepts_download_attempt_update())
     }
 
     fn is_session_url(&self, url: &str) -> bool {
         self.core_state
-            .urls
+            .urls()
             .keys()
             .any(|tracked_url| tracked_url == url)
     }
@@ -346,7 +347,7 @@ impl App {
                 }
             }
             ErrorScope::File(file_id) => {
-                if self.core_state.files.contains_key(&file_id)
+                if self.core_state.files().contains_key(&file_id)
                     && self.verification_is_inflight(&file_id)
                 {
                     self.clear_verification_state(&file_id);
@@ -372,7 +373,7 @@ impl App {
     fn register_queued_file(&mut self, file: &QueuedFile) -> bool {
         if self
             .core_state
-            .files
+            .files()
             .get(&file.id)
             .is_some_and(|existing| existing.lifecycle.is_terminal())
         {
@@ -417,7 +418,7 @@ impl App {
         }
         if !self
             .core_state
-            .urls
+            .urls()
             .keys()
             .any(|url| url == &file.origin.source_url || url == &file.origin.submitted_url)
         {
@@ -458,7 +459,7 @@ impl App {
         if !self.event_matches_current_attempt(&id, attempt_id)
             || !self
                 .core_state
-                .files
+                .files()
                 .get(&id)
                 .is_some_and(|file| file.lifecycle.accepts_download_attempt_update())
         {
@@ -528,7 +529,7 @@ impl App {
         }
         self.apply_core_progress_event(CoreEvent::FileProgress {
             file_id: id.clone(),
-            total_bytes_delta: delta.total_bytes_delta,
+            total_bytes_delta: delta.total_bytes_delta(),
             network_bytes_delta: delta.network_bytes_delta,
         });
         self.refresh_visible_progress_file(&id, Instant::now(), selected_row);
@@ -561,7 +562,7 @@ impl App {
             log::info!("Ignoring verification progress without target: {id}");
             return;
         }
-        if !self.core_state.files.contains_key(&id) {
+        if !self.core_state.files().contains_key(&id) {
             log::info!("Ignoring verification progress for untracked file: {id}");
             return;
         }
@@ -622,7 +623,7 @@ impl App {
             log::info!("Ignoring stale resume reverify for {id}");
             return;
         }
-        if !self.core_state.files.contains_key(&id) {
+        if !self.core_state.files().contains_key(&id) {
             log::info!("Ignoring resume reverify for untracked file: {id}");
             return;
         }
@@ -669,13 +670,13 @@ impl App {
         self.set_verifying(&id, false);
         self.retire_inflight_verification(&id);
         self.resolve_shutdown_pending_file(&id);
-        if !self.core_state.files.contains_key(&id) {
+        if !self.core_state.files().contains_key(&id) {
             log::info!("Ignoring completed-file verification for untracked file: {id}");
             return;
         }
         let was_complete = self
             .core_state
-            .files
+            .files()
             .get(&id)
             .is_some_and(|file| file.lifecycle.is_complete());
         self.apply_core_event(CoreEvent::FileResumeReverified {
@@ -711,7 +712,7 @@ impl App {
         }
         self.resolve_shutdown_pending_file(&id);
         self.clear_verification_state(&id);
-        if !self.core_state.files.contains_key(&id) {
+        if !self.core_state.files().contains_key(&id) {
             log::info!("Ignoring verification skip for untracked file: {id}");
             return;
         }
@@ -739,12 +740,12 @@ impl App {
             return;
         }
         self.clear_verification_state(&id);
-        if !self.core_state.files.contains_key(&id) {
+        if !self.core_state.files().contains_key(&id) {
             return;
         }
         let display_name = self
             .core_state
-            .files
+            .files()
             .get(&id)
             .map_or_else(|| id.to_string(), |file| file.path.clone());
         self.apply_core_event(CoreEvent::FileFailed {
@@ -793,7 +794,7 @@ impl App {
     }
 
     pub(crate) fn perform_delete_file_action(&mut self, id: &FileId) {
-        let is_core_backed = self.core_state.files.contains_key(id);
+        let is_core_backed = self.core_state.files().contains_key(id);
         let is_url_overlay = self
             .overlay_files
             .get(id)
@@ -874,7 +875,7 @@ impl App {
         }
         self.apply_core_command(CoreCommand::DeletePackage { package_id });
         for source_url in source_urls {
-            if !self.core_state.urls.contains_key(&source_url) {
+            if !self.core_state.urls().contains_key(&source_url) {
                 self.deleted_url_tombstones.insert(source_url.clone());
             }
             let source_id = FileId::from(source_url.as_str());
@@ -887,7 +888,7 @@ impl App {
             self.retry_source_url(&url);
             return;
         }
-        let had_core_file = self.core_state.files.contains_key(id);
+        let had_core_file = self.core_state.files().contains_key(id);
         let context = self.visible_file_context(id);
         let has_source_url = context
             .as_ref()
@@ -912,14 +913,14 @@ impl App {
             self.reset_file_ui_rate(id);
         } else {
             self.status = format!("Retry unavailable for {id}");
-            if !self.core_state.files.contains_key(id) {
+            if !self.core_state.files().contains_key(id) {
                 self.show_overlay_error(id, id.as_str(), "Retry unavailable for this file");
             }
         }
     }
 
     pub(crate) fn perform_retry_package_action(&mut self, package_id: PackageId) {
-        let Some(package) = self.core_state.packages.get(&package_id) else {
+        let Some(package) = self.core_state.packages().get(&package_id) else {
             return;
         };
         let package_key = package.key.clone();
@@ -954,7 +955,7 @@ impl App {
             if source_urls.is_empty()
                 && self
                     .core_state
-                    .urls
+                    .urls()
                     .keys()
                     .any(|url| url == package_key.as_str())
             {
@@ -963,7 +964,7 @@ impl App {
             let _ = self.mutate_session_and_save(|session| {
                 session.packages.retain(|package| package.id != package_id);
             });
-            self.core_state.packages.shift_remove(&package_id);
+            self.apply_core_command(CoreCommand::DeletePackage { package_id });
             for source_url in source_urls {
                 self.retry_source_url(&source_url);
             }
@@ -978,7 +979,7 @@ impl App {
         };
         let Some(source_url) = self.ensure_core_file_from_context(&context) else {
             self.status = "Reverify unavailable for selected file".to_string();
-            if !self.core_state.files.contains_key(id) {
+            if !self.core_state.files().contains_key(id) {
                 self.show_overlay_error(id, id.as_str(), "Reverify unavailable for this file");
             }
             self.recompute_totals();
@@ -986,7 +987,7 @@ impl App {
         };
         let Some(target) = self
             .core_state
-            .files
+            .files()
             .get(id)
             .and_then(reverify_target_for_core_file)
         else {
@@ -1172,7 +1173,7 @@ impl App {
             return;
         };
         if self.ensure_core_file_from_context(&context).is_none() {
-            if !self.core_state.files.contains_key(id) {
+            if !self.core_state.files().contains_key(id) {
                 self.show_overlay_error(id, id.as_str(), "Reset unavailable for this file");
             }
             self.status = "Reset unavailable for selected file".to_string();

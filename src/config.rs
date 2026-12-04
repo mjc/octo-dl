@@ -16,7 +16,7 @@ use crate::core::{
     decode_credential_key, decrypt_credential_with_key, encrypt_credential_with_key,
 };
 
-const fn default_download_path() -> Option<String> {
+const fn default_download_path() -> Option<NonEmptyPath> {
     None
 }
 
@@ -71,15 +71,95 @@ impl std::fmt::Debug for CredentialKey {
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Validated non-empty filesystem path string used for configured download roots.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct NonEmptyPath(String);
+
+impl NonEmptyPath {
+    /// Creates a validated non-empty path string.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DownloadConfigError::EmptyPath`] when `path` is empty.
+    pub fn new(path: impl Into<String>) -> Result<Self, DownloadConfigError> {
+        let path = path.into();
+        if path.is_empty() {
+            return Err(DownloadConfigError::EmptyPath);
+        }
+        Ok(Self(path))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for NonEmptyPath {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<str> for NonEmptyPath {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for NonEmptyPath {
+    fn as_ref(&self) -> &Path {
+        Path::new(&self.0)
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for NonEmptyPath {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        std::ffi::OsStr::new(&self.0)
+    }
+}
+
+impl fmt::Display for NonEmptyPath {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for NonEmptyPath {
+    type Error = DownloadConfigError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl TryFrom<&str> for NonEmptyPath {
+    type Error = DownloadConfigError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl<'de> Deserialize<'de> for NonEmptyPath {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Configuration for download operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadConfig {
     /// Download directory path (used in service mode).
-    #[serde(
-        default = "default_download_path",
-        deserialize_with = "deserialize_non_empty_path"
-    )]
-    pub path: Option<String>,
+    #[serde(default = "default_download_path")]
+    pub path: Option<NonEmptyPath>,
     /// Number of parallel chunks per file download.
     #[serde(
         default = "default_chunks_per_file",
@@ -119,18 +199,6 @@ where
     D: serde::Deserializer<'de>,
 {
     NonZeroUsize::deserialize(deserializer)
-}
-
-fn deserialize_non_empty_path<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let path = Option::<String>::deserialize(deserializer)?;
-    path.map_or(Ok(None), |path| {
-        (!path.is_empty())
-            .then_some(Some(path))
-            .ok_or_else(|| serde::de::Error::custom("download path must not be empty"))
-    })
 }
 
 impl Default for DownloadConfig {
@@ -208,16 +276,15 @@ mod tests {
 
     #[test]
     fn debug_redacts_credential_material() {
-        let credentials = ServiceCredentials {
-            email: "private-email".into(),
-            password: "private-password".into(),
-            mfa: "private-mfa".into(),
-            saved_session: Some(crate::core::SavedMegaSession {
+        let credentials = ServiceCredentials::plaintext(
+            "private-email",
+            "private-password",
+            "private-mfa",
+            Some(crate::core::SavedMegaSession {
                 email: "private-session-email".into(),
                 session: "private-session".into(),
             }),
-            encrypted: false,
-        };
+        );
         let credential_debug = format!("{credentials:?}");
         for secret in [
             "private-email",
@@ -242,8 +309,12 @@ mod tests {
     }
     use proptest::{option, prelude::*, string::string_regex};
 
-    fn optional_path() -> impl Strategy<Value = Option<String>> {
-        option::of(string_regex("[A-Za-z0-9_./-]{1,32}").expect("valid path regex"))
+    fn optional_path() -> impl Strategy<Value = Option<NonEmptyPath>> {
+        option::of(
+            string_regex("[A-Za-z0-9_./-]{1,32}")
+                .expect("valid path regex")
+                .prop_map(|s| NonEmptyPath::new(s).expect("non-empty regex output")),
+        )
     }
 
     fn download_config_strategy() -> impl Strategy<Value = DownloadConfig> {
@@ -301,12 +372,8 @@ mod tests {
 
     #[test]
     fn validation_rejects_an_empty_download_root() {
-        let config = DownloadConfig {
-            path: Some(String::new()),
-            ..DownloadConfig::default()
-        };
-
-        assert_eq!(config.validate(), Err(DownloadConfigError::EmptyPath));
+        assert_eq!(NonEmptyPath::new(""), Err(DownloadConfigError::EmptyPath));
+        assert!(toml::from_str::<DownloadConfig>("path = \"\"\n").is_err());
     }
 
     #[test]
@@ -398,39 +465,267 @@ const fn default_api_port() -> u16 {
 }
 
 /// Credentials section of the service config file.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct ServiceCredentials {
+#[derive(Clone, PartialEq, Eq, Default)]
+pub enum ServiceCredentials {
+    #[default]
+    Unconfigured,
+    Plaintext {
+        email: String,
+        password: String,
+        mfa: String,
+        saved_session: Option<crate::core::SavedMegaSession>,
+    },
+    Encrypted {
+        email: String,
+        password: String,
+        mfa: String,
+        saved_session: Option<crate::core::SavedMegaSession>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+struct RawServiceCredentials {
     #[serde(default)]
-    pub encrypted: bool,
-    pub email: String,
-    pub password: String,
+    encrypted: bool,
+    email: String,
+    password: String,
     #[serde(default)]
-    pub mfa: String,
+    mfa: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub saved_session: Option<crate::core::SavedMegaSession>,
+    saved_session: Option<crate::core::SavedMegaSession>,
+}
+
+impl Serialize for ServiceCredentials {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let raw = match self {
+            Self::Unconfigured => RawServiceCredentials {
+                encrypted: false,
+                email: String::new(),
+                password: String::new(),
+                mfa: String::new(),
+                saved_session: None,
+            },
+            Self::Plaintext {
+                email,
+                password,
+                mfa,
+                saved_session,
+            } => RawServiceCredentials {
+                encrypted: false,
+                email: email.clone(),
+                password: password.clone(),
+                mfa: mfa.clone(),
+                saved_session: saved_session.clone(),
+            },
+            Self::Encrypted {
+                email,
+                password,
+                mfa,
+                saved_session,
+            } => RawServiceCredentials {
+                encrypted: true,
+                email: email.clone(),
+                password: password.clone(),
+                mfa: mfa.clone(),
+                saved_session: saved_session.clone(),
+            },
+        };
+        raw.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ServiceCredentials {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = RawServiceCredentials::deserialize(deserializer)?;
+        if raw.encrypted {
+            if raw.email.is_empty() || raw.password.is_empty() {
+                return Err(serde::de::Error::custom(
+                    "encrypted service credentials must include email and password",
+                ));
+            }
+            return Ok(Self::Encrypted {
+                email: raw.email,
+                password: raw.password,
+                mfa: raw.mfa,
+                saved_session: raw.saved_session,
+            });
+        }
+        if raw.email.is_empty()
+            && raw.password.is_empty()
+            && raw.mfa.is_empty()
+            && raw.saved_session.is_none()
+        {
+            return Ok(Self::Unconfigured);
+        }
+        Ok(Self::Plaintext {
+            email: raw.email,
+            password: raw.password,
+            mfa: raw.mfa,
+            saved_session: raw.saved_session,
+        })
+    }
 }
 
 impl fmt::Debug for ServiceCredentials {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ServiceCredentials")
-            .field("encrypted", &self.encrypted)
-            .field("email", &"[REDACTED]")
-            .field("password", &"[REDACTED]")
-            .field("mfa", &"[REDACTED]")
-            .field(
-                "saved_session",
-                &self.saved_session.as_ref().map(|_| "[REDACTED]"),
-            )
-            .finish()
+        match self {
+            Self::Unconfigured => formatter.write_str("ServiceCredentials::Unconfigured"),
+            Self::Plaintext { saved_session, .. } => formatter
+                .debug_struct("ServiceCredentials::Plaintext")
+                .field("email", &"[REDACTED]")
+                .field("password", &"[REDACTED]")
+                .field("mfa", &"[REDACTED]")
+                .field(
+                    "saved_session",
+                    &saved_session.as_ref().map(|_| "[REDACTED]"),
+                )
+                .finish(),
+            Self::Encrypted { saved_session, .. } => formatter
+                .debug_struct("ServiceCredentials::Encrypted")
+                .field("email", &"[REDACTED]")
+                .field("password", &"[REDACTED]")
+                .field("mfa", &"[REDACTED]")
+                .field(
+                    "saved_session",
+                    &saved_session.as_ref().map(|_| "[REDACTED]"),
+                )
+                .finish(),
+        }
     }
 }
 
 impl ServiceCredentials {
+    /// Builds credentials in plaintext, collapsing all-empty state to [`Self::Unconfigured`].
+    #[must_use]
+    pub fn plaintext(
+        email: impl Into<String>,
+        password: impl Into<String>,
+        mfa: impl Into<String>,
+        saved_session: Option<crate::core::SavedMegaSession>,
+    ) -> Self {
+        let email = email.into();
+        let password = password.into();
+        let mfa = mfa.into();
+        if email.is_empty() && password.is_empty() && mfa.is_empty() && saved_session.is_none() {
+            Self::Unconfigured
+        } else {
+            Self::Plaintext {
+                email,
+                password,
+                mfa,
+                saved_session,
+            }
+        }
+    }
+
+    /// Returns `true` when credentials are encrypted at rest.
+    #[must_use]
+    pub const fn is_encrypted(&self) -> bool {
+        match self {
+            Self::Encrypted { .. } => true,
+            Self::Unconfigured | Self::Plaintext { .. } => false,
+        }
+    }
+
+    /// Returns `true` when encrypted credentials already use the `v3:` format.
+    #[must_use]
+    pub fn is_v3_encrypted(&self) -> bool {
+        match self {
+            Self::Encrypted { email, .. } => email.starts_with("v3:"),
+            Self::Unconfigured | Self::Plaintext { .. } => false,
+        }
+    }
+
+    /// Returns the stored email field (plaintext or encrypted ciphertext).
+    #[must_use]
+    pub fn raw_email(&self) -> &str {
+        match self {
+            Self::Unconfigured => "",
+            Self::Plaintext { email, .. } | Self::Encrypted { email, .. } => email,
+        }
+    }
+
+    /// Returns the stored password field (plaintext or encrypted ciphertext).
+    #[must_use]
+    pub fn raw_password(&self) -> &str {
+        match self {
+            Self::Unconfigured => "",
+            Self::Plaintext { password, .. } | Self::Encrypted { password, .. } => password,
+        }
+    }
+
+    /// Returns the stored MFA field (plaintext or encrypted ciphertext).
+    #[must_use]
+    pub fn raw_mfa(&self) -> &str {
+        match self {
+            Self::Unconfigured => "",
+            Self::Plaintext { mfa, .. } | Self::Encrypted { mfa, .. } => mfa,
+        }
+    }
+
+    /// Returns the cached MEGA session token if any.
+    #[must_use]
+    pub const fn saved_session(&self) -> Option<&crate::core::SavedMegaSession> {
+        match self {
+            Self::Unconfigured => None,
+            Self::Plaintext { saved_session, .. } | Self::Encrypted { saved_session, .. } => {
+                saved_session.as_ref()
+            }
+        }
+    }
+
+    /// Replaces the cached MEGA session token, upgrading `Unconfigured` when setting `Some(...)`.
+    pub fn set_saved_session(&mut self, next: Option<crate::core::SavedMegaSession>) {
+        match self {
+            Self::Unconfigured => {
+                if let Some(session) = next {
+                    *self = Self::Plaintext {
+                        email: String::new(),
+                        password: String::new(),
+                        mfa: String::new(),
+                        saved_session: Some(session),
+                    };
+                }
+            }
+            Self::Plaintext {
+                email,
+                password,
+                mfa,
+                saved_session,
+            } => {
+                *saved_session = next;
+                if email.is_empty()
+                    && password.is_empty()
+                    && mfa.is_empty()
+                    && saved_session.is_none()
+                {
+                    *self = Self::Unconfigured;
+                }
+            }
+            Self::Encrypted { saved_session, .. } => {
+                *saved_session = next;
+            }
+        }
+    }
+
     /// Returns `true` if both email and password are non-empty.
     #[must_use]
     pub const fn has_credentials(&self) -> bool {
-        !self.email.is_empty() && !self.password.is_empty()
+        match self {
+            Self::Unconfigured => false,
+            Self::Plaintext {
+                email, password, ..
+            }
+            | Self::Encrypted {
+                email, password, ..
+            } => !email.is_empty() && !password.is_empty(),
+        }
     }
 
     /// Decrypts credentials using the random key persisted with the service config.
@@ -439,28 +734,56 @@ impl ServiceCredentials {
         &self,
         key: &CredentialKey,
     ) -> Option<(String, String, String)> {
-        if !self.encrypted {
-            return Some((self.email.clone(), self.password.clone(), self.mfa.clone()));
+        match self {
+            Self::Unconfigured => Some((String::new(), String::new(), String::new())),
+            Self::Plaintext {
+                email,
+                password,
+                mfa,
+                ..
+            } => Some((email.clone(), password.clone(), mfa.clone())),
+            Self::Encrypted {
+                email,
+                password,
+                mfa,
+                ..
+            } => {
+                let email = decrypt_credential_with_key(email, key)?;
+                let password = decrypt_credential_with_key(password, key)?;
+                let mfa = if mfa.is_empty() {
+                    String::new()
+                } else {
+                    decrypt_credential_with_key(mfa, key)?
+                };
+                Some((email, password, mfa))
+            }
         }
-        let email = decrypt_credential_with_key(&self.email, key)?;
-        let password = decrypt_credential_with_key(&self.password, key)?;
-        let mfa = if self.mfa.is_empty() {
-            String::new()
-        } else {
-            decrypt_credential_with_key(&self.mfa, key)?
-        };
-        Some((email, password, mfa))
     }
 
     /// Encrypts plaintext credentials with the service config's random key.
     pub fn encrypt_in_place_with_key(&mut self, key: &CredentialKey) {
-        if !self.encrypted && self.has_credentials() {
-            self.email = encrypt_credential_with_key(&self.email, key);
-            self.password = encrypt_credential_with_key(&self.password, key);
-            if !self.mfa.is_empty() {
-                self.mfa = encrypt_credential_with_key(&self.mfa, key);
-            }
-            self.encrypted = true;
+        if let Self::Plaintext {
+            email,
+            password,
+            mfa,
+            saved_session,
+        } = self
+            && !email.is_empty()
+            && !password.is_empty()
+        {
+            let encrypted_email = encrypt_credential_with_key(email, key);
+            let encrypted_password = encrypt_credential_with_key(password, key);
+            let encrypted_mfa = if mfa.is_empty() {
+                String::new()
+            } else {
+                encrypt_credential_with_key(mfa, key)
+            };
+            *self = Self::Encrypted {
+                email: encrypted_email,
+                password: encrypted_password,
+                mfa: encrypted_mfa,
+                saved_session: saved_session.take(),
+            };
         }
     }
 }
@@ -616,6 +939,16 @@ impl ServiceConfig {
             })?;
             config.credential_key = Some(decoded_key);
         }
+        if config.credentials.is_encrypted() && config.credential_key.is_none() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "encrypted credentials in {} require {}",
+                    path.display(),
+                    key_path.display()
+                ),
+            ));
+        }
         Ok(config)
     }
 
@@ -635,13 +968,7 @@ impl ServiceConfig {
             .map_err(|error| path_io_error("create config directory", parent, error))?;
 
         let template = Self {
-            credentials: ServiceCredentials {
-                encrypted: false,
-                email: String::new(),
-                password: String::new(),
-                mfa: String::new(),
-                saved_session: None,
-            },
+            credentials: ServiceCredentials::Unconfigured,
             credential_key: Some(CredentialKey::generate()),
             api: ApiConfig::default(),
             download: DownloadConfig {
@@ -906,13 +1233,7 @@ mod service_config_tests {
     #[test]
     fn service_config_round_trip() {
         let config = ServiceConfig {
-            credentials: ServiceCredentials {
-                encrypted: false,
-                email: "user@example.com".to_string(),
-                password: "secret".to_string(),
-                mfa: String::new(),
-                saved_session: None,
-            },
+            credentials: ServiceCredentials::plaintext("user@example.com", "secret", "", None),
             credential_key: None,
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
@@ -920,7 +1241,7 @@ mod service_config_tests {
 
         let toml_str = toml::to_string(&config).unwrap();
         let loaded: ServiceConfig = toml::from_str(&toml_str).unwrap();
-        assert_eq!(loaded.credentials.email, "user@example.com");
+        assert_eq!(loaded.credentials.raw_email(), "user@example.com");
         assert_eq!(loaded.api.port, 9723);
         assert_eq!(loaded.download.mega_chunks_per_request.get(), 2);
         assert_eq!(loaded.download.concurrent_files.get(), 4);
@@ -940,13 +1261,7 @@ mod service_config_tests {
     #[test]
     fn require_credential_key_does_not_create_missing_key() {
         let config = ServiceConfig {
-            credentials: ServiceCredentials {
-                encrypted: false,
-                email: String::new(),
-                password: String::new(),
-                mfa: String::new(),
-                saved_session: None,
-            },
+            credentials: ServiceCredentials::Unconfigured,
             credential_key: None,
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
@@ -982,18 +1297,12 @@ mod service_config_tests {
     #[test]
     fn service_credentials_encrypt_decrypt() {
         let key = CredentialKey::generate();
-        let mut creds = ServiceCredentials {
-            encrypted: false,
-            email: "test@test.com".to_string(),
-            password: "hunter2".to_string(),
-            mfa: String::new(),
-            saved_session: None,
-        };
+        let mut creds = ServiceCredentials::plaintext("test@test.com", "hunter2", "", None);
 
         creds.encrypt_in_place_with_key(&key);
-        assert!(creds.encrypted);
-        assert!(creds.email.starts_with("v3:"));
-        assert!(creds.password.starts_with("v3:"));
+        assert!(creds.is_encrypted());
+        assert!(creds.raw_email().starts_with("v3:"));
+        assert!(creds.raw_password().starts_with("v3:"));
 
         let (e2, p2, m2) = creds.decrypt_if_needed_with_key(&key).unwrap();
         assert_eq!(e2, "test@test.com");
@@ -1004,17 +1313,11 @@ mod service_config_tests {
     #[test]
     fn service_credentials_use_persisted_random_key_format() {
         let key = CredentialKey::generate();
-        let mut creds = ServiceCredentials {
-            encrypted: false,
-            email: "test@test.com".to_string(),
-            password: "hunter2".to_string(),
-            mfa: String::new(),
-            saved_session: None,
-        };
+        let mut creds = ServiceCredentials::plaintext("test@test.com", "hunter2", "", None);
 
         creds.encrypt_in_place_with_key(&key);
 
-        assert!(creds.email.starts_with("v3:"));
+        assert!(creds.raw_email().starts_with("v3:"));
         assert!(creds.decrypt_if_needed_with_key(&key).is_some());
         assert!(
             creds
@@ -1029,13 +1332,7 @@ mod service_config_tests {
         let path = dir.path().join("config.toml");
 
         let config = ServiceConfig {
-            credentials: ServiceCredentials {
-                encrypted: false,
-                email: "a@b.com".to_string(),
-                password: "pass".to_string(),
-                mfa: String::new(),
-                saved_session: None,
-            },
+            credentials: ServiceCredentials::plaintext("a@b.com", "pass", "", None),
             credential_key: None,
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
@@ -1043,8 +1340,8 @@ mod service_config_tests {
 
         config.save(&path).unwrap();
         let loaded = ServiceConfig::load(&path).unwrap();
-        assert_eq!(loaded.credentials.email, "a@b.com");
-        assert!(!loaded.credentials.encrypted);
+        assert_eq!(loaded.credentials.raw_email(), "a@b.com");
+        assert!(!loaded.credentials.is_encrypted());
     }
 
     #[test]
@@ -1053,13 +1350,7 @@ mod service_config_tests {
         let path = dir.path().join("config.toml");
         let credential_key = CredentialKey::generate();
         let config = ServiceConfig {
-            credentials: ServiceCredentials {
-                encrypted: false,
-                email: "a@b.com".to_string(),
-                password: "pass".to_string(),
-                mfa: String::new(),
-                saved_session: None,
-            },
+            credentials: ServiceCredentials::plaintext("a@b.com", "pass", "", None),
             credential_key: Some(credential_key),
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
@@ -1089,13 +1380,7 @@ mod service_config_tests {
         std::fs::write(&key_path, format!("{old_key}\n")).unwrap();
 
         let config = ServiceConfig {
-            credentials: ServiceCredentials {
-                encrypted: false,
-                email: "a@b.com".to_string(),
-                password: "pass".to_string(),
-                mfa: String::new(),
-                saved_session: None,
-            },
+            credentials: ServiceCredentials::plaintext("a@b.com", "pass", "", None),
             credential_key: Some(CredentialKey::generate()),
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
@@ -1114,13 +1399,7 @@ mod service_config_tests {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("config.toml");
         let initial = ServiceConfig {
-            credentials: ServiceCredentials {
-                encrypted: false,
-                email: "old@example.com".to_string(),
-                password: "old-pass".to_string(),
-                mfa: String::new(),
-                saved_session: None,
-            },
+            credentials: ServiceCredentials::plaintext("old@example.com", "old-pass", "", None),
             credential_key: None,
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
@@ -1151,8 +1430,8 @@ password = "pw"
         assert_eq!(config.api.port, 9723);
         assert_eq!(config.download.mega_chunks_per_request.get(), 2);
         assert_eq!(config.download.concurrent_files.get(), 4);
-        assert!(!config.credentials.encrypted);
-        assert!(config.credentials.mfa.is_empty());
+        assert!(!config.credentials.is_encrypted());
+        assert!(config.credentials.raw_mfa().is_empty());
     }
 
     #[test]
@@ -1210,13 +1489,7 @@ path = "/tmp/downloads"
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         let config = ServiceConfig {
-            credentials: ServiceCredentials {
-                encrypted: false,
-                email: "a@b.com".to_string(),
-                password: "pass".to_string(),
-                mfa: String::new(),
-                saved_session: None,
-            },
+            credentials: ServiceCredentials::plaintext("a@b.com", "pass", "", None),
             credential_key: None,
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
@@ -1240,17 +1513,38 @@ path = "/tmp/downloads"
 
     #[test]
     fn encrypt_in_place_with_key_ignores_empty_credentials() {
-        let mut creds = ServiceCredentials {
-            encrypted: false,
-            email: String::new(),
-            password: String::new(),
-            mfa: String::new(),
-            saved_session: None,
-        };
+        let mut creds = ServiceCredentials::Unconfigured;
         let key = CredentialKey::generate();
         creds.encrypt_in_place_with_key(&key);
-        assert!(!creds.encrypted);
+        assert!(!creds.is_encrypted());
         assert!(!creds.has_credentials());
+    }
+
+    #[test]
+    fn service_credentials_rejects_empty_encrypted_fields_on_deserialize() {
+        let toml_str = r#"
+[credentials]
+encrypted = true
+email = ""
+password = ""
+"#;
+        assert!(toml::from_str::<ServiceConfig>(toml_str).is_err());
+    }
+
+    #[test]
+    fn service_config_load_rejects_encrypted_credentials_without_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let toml_str = r#"
+[credentials]
+encrypted = true
+email = "v3:abc"
+password = "v3:def"
+"#;
+        std::fs::write(&path, toml_str).unwrap();
+        let error =
+            ServiceConfig::load(&path).expect_err("encrypted config without .key must fail");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     }
 
     #[test]
@@ -1271,13 +1565,12 @@ path = "/tmp/downloads"
             password in credential_field(),
             mfa in credential_field(),
         ) {
-            let mut creds = ServiceCredentials {
-                encrypted: false,
-                email: email.clone(),
-                password: password.clone(),
-                mfa: mfa.clone(),
-                saved_session: None,
-            };
+            let mut creds = ServiceCredentials::plaintext(
+                email.clone(),
+                password.clone(),
+                mfa.clone(),
+                None,
+            );
 
             let key = CredentialKey::generate();
             prop_assert_eq!(
@@ -1287,15 +1580,15 @@ path = "/tmp/downloads"
 
             creds.encrypt_in_place_with_key(&key);
 
-            prop_assert_eq!(creds.encrypted, creds.has_credentials());
+            prop_assert_eq!(creds.is_encrypted(), creds.has_credentials());
             prop_assert_eq!(
                 creds.decrypt_if_needed_with_key(&key),
                 Some((email, password, mfa.clone()))
             );
             if mfa.is_empty() || !creds.has_credentials() {
-                prop_assert_eq!(creds.mfa, mfa);
+                prop_assert_eq!(creds.raw_mfa(), mfa);
             } else {
-                prop_assert_ne!(creds.mfa, mfa);
+                prop_assert_ne!(creds.raw_mfa(), mfa);
             }
         }
 
@@ -1305,23 +1598,17 @@ path = "/tmp/downloads"
             password in credential_field(),
             mfa in credential_field(),
         ) {
-            let mut creds = ServiceCredentials {
-                encrypted: false,
-                email,
-                password,
-                mfa,
-                saved_session: None,
-            };
+            let mut creds = ServiceCredentials::plaintext(email, password, mfa, None);
 
             let key = CredentialKey::generate();
             creds.encrypt_in_place_with_key(&key);
             let once = creds.clone();
             creds.encrypt_in_place_with_key(&key);
 
-            prop_assert_eq!(creds.encrypted, once.encrypted);
-            prop_assert_eq!(creds.email, once.email);
-            prop_assert_eq!(creds.password, once.password);
-            prop_assert_eq!(creds.mfa, once.mfa);
+            prop_assert_eq!(creds.is_encrypted(), once.is_encrypted());
+            prop_assert_eq!(creds.raw_email(), once.raw_email());
+            prop_assert_eq!(creds.raw_password(), once.raw_password());
+            prop_assert_eq!(creds.raw_mfa(), once.raw_mfa());
         }
     }
 }

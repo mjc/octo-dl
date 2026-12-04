@@ -51,11 +51,11 @@ pub mod url;
 
 // Re-export main types for convenience
 pub use config::{
-    ApiConfig, ApiKey, ApiKeyError, DownloadConfig, DownloadConfigError, ServiceConfig,
-    ServiceCredentials,
+    ApiConfig, ApiKey, ApiKeyError, DownloadConfig, DownloadConfigError, NonEmptyPath,
+    ServiceConfig, ServiceCredentials,
 };
 pub use core::{
-    FileSnapshot, PackageSnapshot, SavedCredentials, SavedMegaSession, SessionSnapshot,
+    FileSnapshot, PackageSnapshot, SavedCredentials, SavedMegaSession, SessionId, SessionSnapshot,
 };
 pub use dlc::{DlcKeyCache, expand_dlc_path, parse_dlc_data, parse_dlc_file};
 pub use download::{

@@ -190,7 +190,10 @@ fn prepare_cli_download_root(config: &mut DownloadConfig) -> crate::Result<()> {
                 display_path.display()
             ))
         })?;
-    config.path = absolute_root.map(|path| path.to_string_lossy().into_owned());
+    config.path = absolute_root
+        .map(|path| crate::NonEmptyPath::new(path.to_string_lossy()))
+        .transpose()
+        .map_err(|error| crate::Error::Download(error.to_string()))?;
     Ok(())
 }
 
@@ -280,7 +283,7 @@ impl DownloadProgress for CliDownloadProgress {
         reason = "The progress display intentionally maps bounded transfer deltas into terminal counters"
     )]
     fn on_progress(&self, name: &str, delta: ProgressDelta) {
-        self.total_bar.inc(delta.total_bytes_delta);
+        self.total_bar.inc(delta.total_bytes_delta());
         let current_speed = self.total_bar.per_sec() as u64;
         self.session_peak
             .fetch_max(current_speed, Ordering::Relaxed);
@@ -290,7 +293,7 @@ impl DownloadProgress for CliDownloadProgress {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(name)
         {
-            bar.inc(delta.total_bytes_delta);
+            bar.inc(delta.total_bytes_delta());
         }
     }
 
@@ -1141,7 +1144,7 @@ async fn resume_session(
         restart.resume_file_ids.iter().cloned().collect();
     let ignored_paths: std::collections::HashSet<String> = restart
         .state
-        .files
+        .files()
         .values()
         .filter(|file| !resumable_file_ids.contains(&file.id))
         .map(|file| file.path.clone())
@@ -1324,7 +1327,7 @@ mod tests {
     #[test]
     fn resume_config_uses_saved_values_unless_cli_overrides_them() {
         let saved = DownloadConfig {
-            path: Some("/saved/root".to_string()),
+            path: Some(crate::NonEmptyPath::new("/saved/root").unwrap()),
             chunks_per_file: std::num::NonZeroUsize::new(6).unwrap(),
             mega_chunks_per_request: std::num::NonZeroUsize::new(3).unwrap(),
             concurrent_files: std::num::NonZeroUsize::new(9).unwrap(),
@@ -1449,7 +1452,7 @@ mod tests {
         let _cwd = CurrentDirGuard::set(temp.path());
         let root = temp.path().join("saved-root");
         let mut config = DownloadConfig {
-            path: Some("saved-root".into()),
+            path: Some(crate::NonEmptyPath::new("saved-root").unwrap()),
             ..DownloadConfig::default()
         };
         prepare_cli_download_root(&mut config).unwrap();

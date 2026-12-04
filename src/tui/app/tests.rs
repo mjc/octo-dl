@@ -34,7 +34,7 @@ fn test_app() -> App {
 fn rooted_download_paths_resolve_under_configured_root_and_reject_traversal() {
     let root = tempdir().expect("download root should exist");
     let mut app = test_app();
-    app.config.config.path = Some(root.path().to_string_lossy().into_owned());
+    app.config.config.path = Some(crate::NonEmptyPath::new(root.path().to_string_lossy()).unwrap());
 
     assert_eq!(
         app.rooted_download_path("nested/file.bin"),
@@ -417,7 +417,7 @@ fn transfer_rate_smooths_cumulative_samples() {
 fn aggregate_rate_ignores_startup_stall_before_the_first_bytes() {
     let start = Instant::now();
     let mut app = test_app();
-    app.core_state.totals.run_file_downloading = 1;
+    app.core_state.set_downloading_count_for_test(1);
     app.aggregate_rate.reset(0, start);
 
     app.update_speeds_at(start + Duration::from_secs(30));
@@ -462,7 +462,7 @@ fn aggregate_rate_uses_progress_since_current_baseline() {
     });
     app.total_downloaded = 1_000;
     app.total_network_downloaded = 1_000;
-    app.core_state.totals.run_file_downloading = 1;
+    app.core_state.set_downloading_count_for_test(1);
     app.aggregate_rate.reset(1_000, start);
 
     app.total_downloaded = app.total_downloaded.saturating_add(100);
@@ -484,7 +484,7 @@ fn aggregate_rate_ignores_reused_bytes() {
         status: FileStatus::Downloading,
     });
     app.total_downloaded = 1_000;
-    app.core_state.totals.run_file_downloading = 1;
+    app.core_state.set_downloading_count_for_test(1);
     app.aggregate_rate.reset(0, start);
 
     app.total_downloaded = app.total_downloaded.saturating_add(1_000);
@@ -519,7 +519,7 @@ fn update_speeds_only_initializes_downloading_file_ui() {
         downloaded: 2_000,
         status: FileStatus::Complete,
     });
-    app.core_state.totals.run_file_downloading = 1;
+    app.core_state.set_downloading_count_for_test(1);
     app.aggregate_rate.reset(1_000, start);
 
     app.update_speeds_at(start + Duration::from_secs(1));
@@ -580,10 +580,7 @@ fn progress_event_updates_visible_file_without_full_visible_sync() {
 
     app.handle_file_progress_event(
         "file.bin".into(),
-        crate::core::ProgressDelta {
-            total_bytes_delta: 40,
-            network_bytes_delta: 40,
-        },
+        crate::core::ProgressDelta::network(40),
         crate::tui::event::DownloadAttemptId::new(0),
     );
 
@@ -615,18 +612,12 @@ fn visible_row_cache_reorders_when_progress_changes_percent_sorting() {
 
     app.handle_file_progress_event(
         "a.bin".into(),
-        crate::core::ProgressDelta {
-            total_bytes_delta: 80,
-            network_bytes_delta: 80,
-        },
+        crate::core::ProgressDelta::network(80),
         crate::tui::event::DownloadAttemptId::new(0),
     );
     app.handle_file_progress_event(
         "b.bin".into(),
-        crate::core::ProgressDelta {
-            total_bytes_delta: 20,
-            network_bytes_delta: 20,
-        },
+        crate::core::ProgressDelta::network(20),
         crate::tui::event::DownloadAttemptId::new(0),
     );
 
@@ -682,7 +673,7 @@ fn verification_progress_updates_visible_file_without_network_rate() {
     assert_eq!(file.downloaded, 45);
     assert!(app.is_verifying("file.bin"));
     assert_eq!(
-        app.core_state.files["file.bin"]
+        app.core_state.files()["file.bin"]
             .progress
             .downloaded_network_bytes,
         0
@@ -758,15 +749,18 @@ fn completed_file_verified_preserves_existing_complete_lifecycle() {
     });
     app.refresh_visible_core_file(&file_id);
     assert_eq!(
-        app.core_state.files.get(&file_id).unwrap().lifecycle,
-        FileLifecycle::Queued
+        app.core_state.files().get(&file_id).unwrap().lifecycle,
+        FileLifecycle::Verifying {
+            origin_complete: true,
+            restore_downloaded_network_bytes: 0,
+        }
     );
 
     app.handle_completed_file_verified_event(file_id.clone(), 100);
 
     assert!(!app.is_verifying(&file_id));
     assert!(matches!(
-        app.core_state.files.get(&file_id).unwrap().lifecycle,
+        app.core_state.files().get(&file_id).unwrap().lifecycle,
         FileLifecycle::Complete
     ));
     assert_eq!(
@@ -802,7 +796,7 @@ fn verification_progress_is_ignored_for_skipped_file() {
     app.handle_verification_progress_event(file_id.clone(), 45);
 
     assert_eq!(
-        app.core_state.files[&file_id]
+        app.core_state.files()[&file_id]
             .progress
             .visible_completed_bytes,
         0
@@ -840,7 +834,7 @@ fn verification_skipped_clears_resume_verification_state() {
     assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
     assert_eq!(
-        app.core_state.files[&file_id]
+        app.core_state.files()[&file_id]
             .progress
             .visible_completed_bytes,
         0
@@ -881,7 +875,7 @@ fn verification_skipped_restores_completed_file_lifecycle() {
     assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
     assert!(matches!(
-        app.core_state.files[&file_id].lifecycle,
+        app.core_state.files()[&file_id].lifecycle,
         FileLifecycle::Complete
     ));
     assert_eq!(
@@ -902,7 +896,7 @@ fn verification_skipped_ignores_late_progress() {
     assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
     assert_eq!(
-        app.core_state.files[&file_id]
+        app.core_state.files()[&file_id]
             .progress
             .visible_completed_bytes,
         0
@@ -931,7 +925,7 @@ fn file_error_clears_verification_state() {
     assert!(!app.is_shutdown_pending(&file_id));
     assert!(!token.is_cancelled());
     assert!(matches!(
-        app.core_state.files[&file_id].lifecycle,
+        app.core_state.files()[&file_id].lifecycle,
         FileLifecycle::Failed { .. }
     ));
 }
@@ -950,7 +944,7 @@ fn file_cancelled_clears_verification_state() {
     assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
     assert!(matches!(
-        app.core_state.files[&file_id].lifecycle,
+        app.core_state.files()[&file_id].lifecycle,
         FileLifecycle::Queued
     ));
 }
@@ -975,7 +969,7 @@ fn file_complete_clears_verification_state() {
     assert!(!app.is_shutdown_pending(&file_id));
     assert!(!token.is_cancelled());
     assert!(matches!(
-        app.core_state.files[&file_id].lifecycle,
+        app.core_state.files()[&file_id].lifecycle,
         FileLifecycle::Complete
     ));
 }
@@ -997,7 +991,7 @@ fn file_start_clears_verification_state_and_pending_reverify() {
     assert!(!app.verification_is_inflight(&file_id));
     assert!(!app.is_reverify_pending(&file_id));
     assert!(matches!(
-        app.core_state.files[&file_id].lifecycle,
+        app.core_state.files()[&file_id].lifecycle,
         FileLifecycle::Downloading
     ));
 }
@@ -1013,7 +1007,7 @@ fn resume_reverified_without_pending_resume_finishes_verification_state() {
     assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
     assert_eq!(
-        app.core_state.files[&file_id]
+        app.core_state.files()[&file_id]
             .progress
             .verified_existing_bytes,
         64
@@ -1049,7 +1043,7 @@ fn retrying_failed_url_overlay_requeues_the_source_url() {
         .expect("URL should remain visible");
     assert_eq!(row.source_url(), Some(url));
     assert_eq!(row.file().status, FileStatus::Queued);
-    assert!(!app.core_state.files.contains_key(&id));
+    assert!(!app.core_state.files().contains_key(&id));
 }
 
 #[test]
@@ -1188,7 +1182,7 @@ fn verification_progress_requires_explicit_target() {
     app.handle_verification_progress_event(file_id.clone(), 75);
 
     assert_eq!(
-        app.core_state.files[&file_id]
+        app.core_state.files()[&file_id]
             .progress
             .visible_completed_bytes,
         0
@@ -1299,7 +1293,7 @@ fn reverify_file_and_package_actions_apply_the_same_active_file_transition() {
         app.sync_visible_files();
         app.set_cancellation_token(file_id.clone(), CancellationToken::new());
     }
-    let package_id = package_app.core_state.files[&file_id].package_id;
+    let package_id = package_app.core_state.files()[&file_id].package_id;
     let (file_tx, mut file_rx) = mpsc::channel(64);
     file_app.url_tx = file_tx;
     let (package_tx, mut package_rx) = mpsc::channel(64);
@@ -1482,7 +1476,7 @@ fn package_reverify_rejects_when_cancellation_and_verification_cannot_both_be_qu
     assert_eq!(app.attempt_id(&file_id), None);
     assert!(matches!(
         app.core_state
-            .files
+            .files()
             .get(&file_id)
             .map(|file| &file.lifecycle),
         Some(FileLifecycle::Downloading)
@@ -1515,7 +1509,7 @@ fn queued_file_from_url_retry_establishes_its_first_file_attempt() {
         },
     });
 
-    assert!(app.core_state.files.contains_key("newly-discovered.bin"));
+    assert!(app.core_state.files().contains_key("newly-discovered.bin"));
     app.handle_file_start_event(
         "newly-discovered.bin".into(),
         100,
@@ -1523,7 +1517,7 @@ fn queued_file_from_url_retry_establishes_its_first_file_attempt() {
     );
     assert!(matches!(
         app.core_state
-            .files
+            .files()
             .get("newly-discovered.bin")
             .map(|file| &file.lifecycle),
         Some(FileLifecycle::Downloading)
@@ -1584,10 +1578,7 @@ fn stale_old_attempt_progress_is_ignored_during_alt_r_reverify() {
     app.perform_reverify_file_action(&file_id);
     app.handle_download_event(crate::tui::event::DownloadEvent::Progress {
         id: file_id.clone(),
-        delta: crate::core::ProgressDelta {
-            total_bytes_delta: 5,
-            network_bytes_delta: 5,
-        },
+        delta: crate::core::ProgressDelta::network(5),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     });
 
@@ -1672,7 +1663,7 @@ fn verification_progress_is_ignored_after_verification_finishes() {
     app.handle_verification_progress_event("file.bin".into(), 45);
 
     assert_eq!(
-        app.core_state.files["file.bin"]
+        app.core_state.files()["file.bin"]
             .progress
             .visible_completed_bytes,
         0
@@ -1715,10 +1706,7 @@ fn visible_file_lookup_reads_core_progress_for_core_rows() {
 
     app.handle_file_progress_event(
         "file.bin".into(),
-        crate::core::ProgressDelta {
-            total_bytes_delta: 25,
-            network_bytes_delta: 25,
-        },
+        crate::core::ProgressDelta::network(25),
         crate::tui::event::DownloadAttemptId::new(0),
     );
 
@@ -1850,7 +1838,7 @@ fn file_queued_without_explicit_package_id_reuses_existing_package_for_url() {
 
     let file = app
         .core_state
-        .files
+        .files()
         .get("episode-1.mkv")
         .expect("queued file should be present");
     assert_eq!(
@@ -1901,7 +1889,7 @@ fn file_queued_does_not_demote_completed_file() {
     }));
 
     assert_eq!(
-        app.core_state.files["episode-1.mkv"].lifecycle,
+        app.core_state.files()["episode-1.mkv"].lifecycle,
         FileLifecycle::Complete
     );
 }
@@ -2035,7 +2023,7 @@ fn file_queued_retires_submitted_url_alias_after_resolution() {
         ["https://mega.nz/folder/resolved".to_string()].as_slice()
     );
     assert_eq!(
-        app.core_state.urls.keys().cloned().collect::<Vec<_>>(),
+        app.core_state.urls().keys().cloned().collect::<Vec<_>>(),
         vec!["https://mega.nz/folder/resolved".to_string()]
     );
     assert!(!app.overlay_files.contains_key("bundle.dlc"));
@@ -2104,7 +2092,7 @@ fn deleting_pending_url_removes_it_from_core_state_and_session() {
     app.flush_session_persistence();
 
     assert!(app.tracked_urls().is_empty());
-    assert!(app.core_state.urls.is_empty());
+    assert!(app.core_state.urls().is_empty());
     assert!(
         app.session_snapshot()
             .as_ref()
@@ -2131,7 +2119,7 @@ fn deleting_url_level_error_stays_deleted_after_shutdown_sync() {
 
     assert!(app.visible_rows().is_empty());
     assert!(app.tracked_urls().is_empty());
-    assert!(app.core_state.urls.is_empty());
+    assert!(app.core_state.urls().is_empty());
     assert!(
         app.session_snapshot()
             .as_ref()
@@ -2164,7 +2152,7 @@ fn empty_package_resolution_stays_gone_after_shutdown_restart() {
     app.flush_session_persistence();
 
     assert!(app.tracked_urls().is_empty());
-    assert!(app.core_state.urls.is_empty());
+    assert!(app.core_state.urls().is_empty());
     assert!(crate::core::SessionSnapshot::latest().is_none());
 
     let (event_tx, _event_rx) = DownloadEventSender::channel();
@@ -2193,7 +2181,7 @@ fn deleting_one_pending_url_preserves_other_pending_urls_across_shutdown() {
 
     assert_eq!(app.tracked_urls(), [kept.clone()].as_slice());
     assert_eq!(
-        app.core_state.urls.keys().cloned().collect::<Vec<_>>(),
+        app.core_state.urls().keys().cloned().collect::<Vec<_>>(),
         vec![kept.clone()]
     );
     let session = app.session_snapshot().expect("session should remain");
@@ -2265,7 +2253,7 @@ fn ensure_core_file_in_package_collapses_visible_syncs() {
     assert_eq!(crate::core::reducer::snapshot_from_state_call_count(), 1);
     assert!(
         app.core_state
-            .files
+            .files()
             .contains_key(&FileId::from("episode-1.mkv"))
     );
 }
@@ -2433,10 +2421,7 @@ fn shutdown_persists_latest_file_progress_after_non_persisted_progress_events() 
 
     app.handle_file_progress_event(
         file_id,
-        crate::core::ProgressDelta {
-            total_bytes_delta: 400,
-            network_bytes_delta: 400,
-        },
+        crate::core::ProgressDelta::network(400),
         crate::tui::event::DownloadAttemptId::new(0),
     );
 
@@ -2581,8 +2566,8 @@ fn deferred_core_persistence_materializes_once_for_nested_batches() {
 
     assert_eq!(app.session_persist_count, 1);
     assert_eq!(crate::core::reducer::snapshot_from_state_call_count(), 1);
-    assert_eq!(app.core_state.files.len(), 2);
-    assert_eq!(app.core_state.packages.len(), 2);
+    assert_eq!(app.core_state.files().len(), 2);
+    assert_eq!(app.core_state.packages().len(), 2);
 }
 
 #[test]
@@ -2692,7 +2677,7 @@ fn deferred_core_persistence_skips_snapshot_for_non_persist_events() {
     assert_eq!(app.session_persist_count, 0);
     assert_eq!(crate::core::reducer::snapshot_from_state_call_count(), 0);
     assert!(matches!(
-        app.core_state.files["episode-1.mkv"].lifecycle,
+        app.core_state.files()["episode-1.mkv"].lifecycle,
         FileLifecycle::Downloading
     ));
 }
@@ -2989,16 +2974,14 @@ fn failed_login_clears_in_flight_guard_for_retry() {
 fn visible_rows_hide_empty_failed_packages() {
     let mut app = test_app();
     let package_id = package_id("failed", "https://mega.nz/folder/failed");
-    app.core_state.packages.insert(
-        package_id,
-        crate::core::PackageState {
+    app.core_state
+        .insert_package_for_test(crate::core::PackageState {
             id: package_id,
             key: crate::core::PackageKey::new("https://mega.nz/folder/failed".to_string()),
             display_name: "Failed".to_string(),
             progress: crate::core::model::PackageProgressState::default(),
             error: Some("boom".to_string()),
-        },
-    );
+        });
 
     assert!(app.visible_rows().is_empty());
 }
@@ -3015,7 +2998,7 @@ fn late_queued_file_after_individual_delete_cannot_resurrect_sibling_source_file
 
     let deleted_id: crate::core::FileId = "deleted.bin".into();
     app.perform_delete_file_action(&deleted_id);
-    assert!(!app.core_state.files.contains_key(&deleted_id));
+    assert!(!app.core_state.files().contains_key(&deleted_id));
 
     app.handle_download_event(DownloadEvent::FileQueued(QueuedFile {
         id: deleted_id.clone(),
@@ -3031,7 +3014,7 @@ fn late_queued_file_after_individual_delete_cannot_resurrect_sibling_source_file
         },
     }));
 
-    assert!(!app.core_state.files.contains_key(&deleted_id));
+    assert!(!app.core_state.files().contains_key(&deleted_id));
     assert!(app.visible_file_ref(&deleted_id).is_none());
 }
 
@@ -3063,7 +3046,7 @@ fn queued_file_with_new_attempt_can_readd_path_after_delete() {
         },
     }));
 
-    assert!(app.core_state.files.contains_key(&file_id));
+    assert!(app.core_state.files().contains_key(&file_id));
     assert!(app.visible_file_ref(&file_id).is_some());
 }
 
@@ -3088,7 +3071,7 @@ fn stale_resume_validation_progress_operation_is_ignored_after_new_attempt() {
         bytes_delta: 40,
     });
     assert_eq!(
-        app.core_state.files[&file_id]
+        app.core_state.files()[&file_id]
             .progress
             .visible_completed_bytes,
         0
@@ -3100,7 +3083,7 @@ fn stale_resume_validation_progress_operation_is_ignored_after_new_attempt() {
         bytes_delta: 40,
     });
     assert_eq!(
-        app.core_state.files[&file_id]
+        app.core_state.files()[&file_id]
             .progress
             .visible_completed_bytes,
         40
@@ -3127,7 +3110,7 @@ fn collection_resume_validation_progress_uses_current_attempt_and_rejects_stale_
         bytes_delta: 25,
     });
     assert_eq!(
-        app.core_state.files[&file_id]
+        app.core_state.files()[&file_id]
             .progress
             .visible_completed_bytes,
         25
@@ -3147,7 +3130,7 @@ fn collection_resume_validation_progress_uses_current_attempt_and_rejects_stale_
         bytes_delta: 10,
     });
     assert_eq!(
-        app.core_state.files[&file_id]
+        app.core_state.files()[&file_id]
             .progress
             .visible_completed_bytes,
         0,
@@ -3160,7 +3143,7 @@ fn collection_resume_validation_progress_uses_current_attempt_and_rejects_stale_
         bytes_delta: 10,
     });
     assert_eq!(
-        app.core_state.files[&file_id]
+        app.core_state.files()[&file_id]
             .progress
             .visible_completed_bytes,
         10
@@ -3189,7 +3172,7 @@ fn stale_completed_verification_after_reset_cannot_complete_new_attempt() {
     });
 
     assert_eq!(
-        app.core_state.files[&file_id].lifecycle,
+        app.core_state.files()[&file_id].lifecycle,
         FileLifecycle::Queued
     );
     assert!(app.is_reset_pending(&file_id));
@@ -3222,7 +3205,7 @@ fn typed_stale_verification_operation_is_rejected_after_reset() {
     });
 
     assert_eq!(
-        app.core_state.files[&file_id].lifecycle,
+        app.core_state.files()[&file_id].lifecycle,
         FileLifecycle::Queued
     );
     assert!(app.is_reset_pending(&file_id));
@@ -3244,7 +3227,7 @@ fn file_scoped_verification_failure_becomes_visible_retryable_failure() {
     );
 
     assert!(matches!(
-        app.core_state.files[&file_id].lifecycle,
+        app.core_state.files()[&file_id].lifecycle,
         FileLifecycle::Failed { .. }
     ));
     assert!(!app.verification_is_inflight(&file_id));
@@ -3497,10 +3480,7 @@ fn downloading_file_can_reach_full_progress_before_complete_event() {
     });
     app.handle_download_event(crate::tui::event::DownloadEvent::Progress {
         id: "file-id".to_string().into(),
-        delta: crate::core::ProgressDelta {
-            total_bytes_delta: 100,
-            network_bytes_delta: 100,
-        },
+        delta: crate::core::ProgressDelta::network(100),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     });
 
@@ -3540,10 +3520,7 @@ fn duplicate_terminal_events_and_progress_after_completion_are_ignored() {
     app.handle_file_start_event(file_id.clone(), 100, attempt_id);
     app.handle_file_progress_event(
         file_id.clone(),
-        crate::core::ProgressDelta {
-            total_bytes_delta: 40,
-            network_bytes_delta: 40,
-        },
+        crate::core::ProgressDelta::network(40),
         attempt_id,
     );
     app.handle_file_complete_event(file_id.clone(), attempt_id);
@@ -3552,16 +3529,13 @@ fn duplicate_terminal_events_and_progress_after_completion_are_ignored() {
     app.handle_file_cancelled_event(file_id.clone(), attempt_id);
     app.handle_file_progress_event(
         file_id.clone(),
-        crate::core::ProgressDelta {
-            total_bytes_delta: 30,
-            network_bytes_delta: 30,
-        },
+        crate::core::ProgressDelta::network(30),
         attempt_id,
     );
 
     let file = app
         .core_state
-        .files
+        .files()
         .get(&file_id)
         .expect("file should remain tracked");
     assert_eq!(file.lifecycle, FileLifecycle::Complete);
@@ -3584,33 +3558,27 @@ fn failed_attempt_ignores_late_completion_and_progress() {
     app.handle_file_start_event(file_id.clone(), 100, attempt_id);
     app.handle_file_progress_event(
         file_id.clone(),
-        crate::core::ProgressDelta {
-            total_bytes_delta: 40,
-            network_bytes_delta: 40,
-        },
+        crate::core::ProgressDelta::network(40),
         attempt_id,
     );
     app.handle_file_error_event(file_id.clone(), "transfer failed".to_string(), attempt_id);
 
     let failed = app
         .core_state
-        .files
+        .files()
         .get(&file_id)
         .expect("failed file should remain tracked")
         .clone();
     app.handle_file_complete_event(file_id.clone(), attempt_id);
     app.handle_file_progress_event(
         file_id.clone(),
-        crate::core::ProgressDelta {
-            total_bytes_delta: 20,
-            network_bytes_delta: 20,
-        },
+        crate::core::ProgressDelta::network(20),
         attempt_id,
     );
 
     let after_late_events = app
         .core_state
-        .files
+        .files()
         .get(&file_id)
         .expect("failed file should remain tracked");
     assert_eq!(after_late_events.lifecycle, failed.lifecycle);
@@ -3634,7 +3602,7 @@ fn same_attempt_late_start_does_not_resurrect_failed_file() {
 
     let failed = app
         .core_state
-        .files
+        .files()
         .get(&file_id)
         .expect("failed file should remain tracked")
         .clone();
@@ -3642,7 +3610,7 @@ fn same_attempt_late_start_does_not_resurrect_failed_file() {
 
     let after_late_start = app
         .core_state
-        .files
+        .files()
         .get(&file_id)
         .expect("failed file should remain tracked");
     assert_eq!(after_late_start.lifecycle, failed.lifecycle);
@@ -3667,7 +3635,7 @@ fn same_attempt_late_resume_validation_start_is_ignored_after_terminal_state() {
     let attempt_id = crate::tui::event::DownloadAttemptId::new(0);
     let completed = app
         .core_state
-        .files
+        .files()
         .get(&completed_id)
         .expect("completed file should remain tracked")
         .clone();
@@ -3676,7 +3644,7 @@ fn same_attempt_late_resume_validation_start_is_ignored_after_terminal_state() {
 
     let after_late_validation = app
         .core_state
-        .files
+        .files()
         .get(&completed_id)
         .expect("completed file should remain tracked");
     assert_eq!(after_late_validation.lifecycle, completed.lifecycle);
@@ -3696,7 +3664,7 @@ fn same_attempt_late_resume_validation_start_is_ignored_after_terminal_state() {
     app.handle_file_error_event(failed_id.clone(), "transfer failed".to_string(), attempt_id);
     let failed = app
         .core_state
-        .files
+        .files()
         .get(&failed_id)
         .expect("failed file should remain tracked")
         .clone();
@@ -3705,7 +3673,7 @@ fn same_attempt_late_resume_validation_start_is_ignored_after_terminal_state() {
 
     let after_late_validation = app
         .core_state
-        .files
+        .files()
         .get(&failed_id)
         .expect("failed file should remain tracked");
     assert_eq!(after_late_validation.lifecycle, failed.lifecycle);
@@ -3810,17 +3778,14 @@ fn resume_reuse_then_progress_keeps_file_bandwidth_on_fresh_bytes_only() {
     });
     app.handle_download_event(crate::tui::event::DownloadEvent::Progress {
         id: "file-id".to_string().into(),
-        delta: crate::core::ProgressDelta {
-            total_bytes_delta: 25,
-            network_bytes_delta: 25,
-        },
+        delta: crate::core::ProgressDelta::network(25),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     });
 
     let file_id = crate::core::FileId::from("file-id");
     let core_file = app
         .core_state
-        .files
+        .files()
         .get(&file_id)
         .expect("core file should exist");
     assert_eq!(core_file.progress.visible_completed_bytes, 85);
@@ -3850,10 +3815,7 @@ fn fast_trusted_resume_progress_is_not_double_counted_when_reuse_event_arrives()
     });
     app.handle_download_event(crate::tui::event::DownloadEvent::Progress {
         id: file_id.clone(),
-        delta: crate::core::ProgressDelta {
-            total_bytes_delta: 60,
-            network_bytes_delta: 0,
-        },
+        delta: crate::core::ProgressDelta::local(60),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     });
     app.handle_download_event(crate::tui::event::DownloadEvent::ResumeReused {
@@ -3865,7 +3827,7 @@ fn fast_trusted_resume_progress_is_not_double_counted_when_reuse_event_arrives()
 
     let core_file = app
         .core_state
-        .files
+        .files()
         .get(&file_id)
         .expect("core file should exist");
     assert_eq!(core_file.progress.visible_completed_bytes, 60);
@@ -3915,10 +3877,7 @@ fn resume_validation_progress_transitions_to_download_progress_on_network_bytes(
 
     app.handle_download_event(crate::tui::event::DownloadEvent::Progress {
         id: file_id.clone(),
-        delta: crate::core::ProgressDelta {
-            total_bytes_delta: 15,
-            network_bytes_delta: 15,
-        },
+        delta: crate::core::ProgressDelta::network(15),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     });
 
@@ -4283,7 +4242,7 @@ fn pause_downloads_queues_core_backed_active_files() {
     assert!(token.is_cancelled());
     assert!(!app.has_cancellation_token("episode.bin"));
     assert_eq!(
-        app.core_state.files["episode.bin"].lifecycle,
+        app.core_state.files()["episode.bin"].lifecycle,
         FileLifecycle::Queued
     );
     assert_eq!(
@@ -4453,7 +4412,7 @@ fn drain_download_events_collapses_visible_syncs_for_batched_files() {
         }
     );
     assert!(url_rx.try_recv().is_err());
-    assert_eq!(app.core_state.files.len(), 3);
+    assert_eq!(app.core_state.files().len(), 3);
 }
 
 #[test]

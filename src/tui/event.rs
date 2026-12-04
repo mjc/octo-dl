@@ -390,12 +390,7 @@ impl DownloadEventSender {
         let lifecycle_pending = self.has_pending_lifecycle_events();
         if lifecycle_pending {
             let pending = values.entry(key).or_default();
-            pending.total_bytes_delta = pending
-                .total_bytes_delta
-                .saturating_add(delta.total_bytes_delta);
-            pending.network_bytes_delta = pending
-                .network_bytes_delta
-                .saturating_add(delta.network_bytes_delta);
+            *pending = pending.saturating_add(delta);
             drop(values);
             return Ok(());
         }
@@ -409,12 +404,7 @@ impl DownloadEventSender {
                 Ok(()) => {}
                 Err(mpsc::error::TrySendError::Full(_)) => {
                     let pending = values.entry(key).or_default();
-                    pending.total_bytes_delta = pending
-                        .total_bytes_delta
-                        .saturating_add(delta.total_bytes_delta);
-                    pending.network_bytes_delta = pending
-                        .network_bytes_delta
-                        .saturating_add(delta.network_bytes_delta);
+                    *pending = pending.saturating_add(delta);
                     drop(values);
                     return Err(mpsc::error::TrySendError::Full(event()));
                 }
@@ -430,12 +420,7 @@ impl DownloadEventSender {
         }
 
         let pending = values.entry(key).or_default();
-        pending.total_bytes_delta = pending
-            .total_bytes_delta
-            .saturating_add(delta.total_bytes_delta);
-        pending.network_bytes_delta = pending
-            .network_bytes_delta
-            .saturating_add(delta.network_bytes_delta);
+        *pending = pending.saturating_add(delta);
         drop(values);
         Ok(())
     }
@@ -1009,10 +994,7 @@ mod tests {
         .expect("second lifecycle event should enter the backlog");
         tx.send(DownloadEvent::Progress {
             id: progress_id.clone(),
-            delta: ProgressDelta {
-                total_bytes_delta: 5,
-                network_bytes_delta: 5,
-            },
+            delta: ProgressDelta::network(5),
             attempt_id: crate::tui::event::DownloadAttemptId::new(1),
         })
         .expect("progress should remain coalesced while lifecycle is retained");
@@ -1032,10 +1014,7 @@ mod tests {
             tx.take_pending_progress(&rx),
             vec![(
                 progress_id,
-                ProgressDelta {
-                    total_bytes_delta: 5,
-                    network_bytes_delta: 5,
-                },
+                ProgressDelta::network(5),
                 crate::tui::event::DownloadAttemptId::new(1),
             )]
         );
@@ -1049,29 +1028,20 @@ mod tests {
 
         tx.send(DownloadEvent::Progress {
             id: first_id.clone(),
-            delta: ProgressDelta {
-                total_bytes_delta: 2,
-                network_bytes_delta: 1,
-            },
+            delta: ProgressDelta::from_parts(1, 1),
             attempt_id: crate::tui::event::DownloadAttemptId::new(7),
         })
         .expect("first progress should be admitted");
         tx.send(DownloadEvent::Progress {
             id: first_id.clone(),
-            delta: ProgressDelta {
-                total_bytes_delta: 3,
-                network_bytes_delta: 4,
-            },
+            delta: ProgressDelta::network(3),
             attempt_id: crate::tui::event::DownloadAttemptId::new(7),
         })
         .expect("same progress identity should coalesce");
         assert!(matches!(
             tx.send(DownloadEvent::Progress {
                 id: second_id,
-                delta: ProgressDelta {
-                    total_bytes_delta: 1,
-                    network_bytes_delta: 1,
-                },
+                delta: ProgressDelta::network(1),
                 attempt_id: crate::tui::event::DownloadAttemptId::new(1),
             }),
             Err(mpsc::error::TrySendError::Full(
@@ -1088,10 +1058,7 @@ mod tests {
             tx.take_pending_progress(&rx),
             vec![(
                 first_id,
-                ProgressDelta {
-                    total_bytes_delta: 5,
-                    network_bytes_delta: 5,
-                },
+                ProgressDelta::from_parts(4, 1),
                 crate::tui::event::DownloadAttemptId::new(7),
             )]
         );
@@ -1109,10 +1076,7 @@ mod tests {
         .unwrap();
         tx.send(DownloadEvent::Progress {
             id: "file.bin".into(),
-            delta: ProgressDelta {
-                total_bytes_delta: 5,
-                network_bytes_delta: 5,
-            },
+            delta: ProgressDelta::network(5),
             attempt_id,
         })
         .unwrap();
@@ -1140,10 +1104,7 @@ mod tests {
         assert!(matches!(
             tx.send(DownloadEvent::Progress {
                 id: id.clone(),
-                delta: ProgressDelta {
-                    total_bytes_delta: 5,
-                    network_bytes_delta: 3,
-                },
+                delta: ProgressDelta::from_parts(3, 2),
                 attempt_id: crate::tui::event::DownloadAttemptId::new(7),
             }),
             Err(mpsc::error::TrySendError::Full(
@@ -1159,10 +1120,7 @@ mod tests {
             tx.take_pending_progress(&rx),
             vec![(
                 id,
-                ProgressDelta {
-                    total_bytes_delta: 5,
-                    network_bytes_delta: 3,
-                },
+                ProgressDelta::from_parts(3, 2),
                 crate::tui::event::DownloadAttemptId::new(7),
             )]
         );
@@ -1181,10 +1139,7 @@ mod tests {
         assert!(matches!(
             tx.send(DownloadEvent::Progress {
                 id: FileId::from("closed"),
-                delta: ProgressDelta {
-                    total_bytes_delta: 1,
-                    network_bytes_delta: 1,
-                },
+                delta: ProgressDelta::network(1),
                 attempt_id: crate::tui::event::DownloadAttemptId::new(1),
             }),
             Err(mpsc::error::TrySendError::Closed(

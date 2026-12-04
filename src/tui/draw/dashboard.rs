@@ -192,7 +192,7 @@ impl DashboardView for App {
                 .and_then(|file| file.error_message()),
             TuiRow::Package(package_id) => self
                 .core_state
-                .packages
+                .packages()
                 .get(package_id)
                 .and_then(|package| package.error.as_deref()),
         }
@@ -213,7 +213,7 @@ impl DashboardView for App {
         {
             match row {
                 TuiRow::Package(package_id) => {
-                    let Some(package) = self.core_state.packages.get(package_id) else {
+                    let Some(package) = self.core_state.packages().get(package_id) else {
                         render(row_index, None);
                         continue;
                     };

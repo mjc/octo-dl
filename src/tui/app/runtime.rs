@@ -407,9 +407,9 @@ impl App {
             });
             return;
         }
-        if self.core_state.urls.is_empty()
+        if self.core_state.urls().is_empty()
             && self.overlay_files.is_empty()
-            && self.core_state.files.is_empty()
+            && self.core_state.files().is_empty()
         {
             return;
         }
@@ -417,7 +417,7 @@ impl App {
         let mut session = SessionSnapshot::new(config.clone(), credentials);
         session.urls = self
             .core_state
-            .urls
+            .urls()
             .iter()
             .map(|(url, state)| SessionUrlSnapshot {
                 url: url.clone(),
@@ -645,12 +645,7 @@ impl App {
                                 pending_id == &id && *pending_attempt_id == attempt_id
                             },
                         ) {
-                            pending_delta.total_bytes_delta = pending_delta
-                                .total_bytes_delta
-                                .saturating_add(delta.total_bytes_delta);
-                            pending_delta.network_bytes_delta = pending_delta
-                                .network_bytes_delta
-                                .saturating_add(delta.network_bytes_delta);
+                            *pending_delta = pending_delta.saturating_add(delta);
                         } else {
                             pending_progress.push((id, delta, attempt_id));
                         }
@@ -691,7 +686,7 @@ impl App {
         let current_attempt = self.current_attempt_id(&file_id) == msg.attempt_id;
         let lifecycle_accepts_update = self
             .core_state
-            .files
+            .files()
             .get(&file_id)
             .is_some_and(|file| file.lifecycle.accepts_download_attempt_update());
         if !current_attempt || !lifecycle_accepts_update {
@@ -1507,7 +1502,7 @@ mod tests {
         );
         let file = app
             .core_state
-            .files
+            .files()
             .get(&file_id)
             .expect("file should remain tracked");
         assert_eq!(file.lifecycle, crate::core::FileLifecycle::Downloading);
@@ -1941,10 +1936,7 @@ mod tests {
             download_tx
                 .try_send(DownloadEvent::Progress {
                     id: "file.bin".into(),
-                    delta: crate::core::ProgressDelta {
-                        total_bytes_delta: 10,
-                        network_bytes_delta: 10,
-                    },
+                    delta: crate::core::ProgressDelta::network(10),
                     attempt_id: crate::tui::event::DownloadAttemptId::new(0),
                 })
                 .expect("progress event should send");
@@ -1954,7 +1946,7 @@ mod tests {
 
         let file = app
             .core_state
-            .files
+            .files()
             .get("file.bin")
             .expect("file should exist");
         assert_eq!(file.progress.visible_completed_bytes, 30);
@@ -2003,7 +1995,7 @@ mod tests {
 
         let file = app
             .core_state
-            .files
+            .files()
             .get("file.bin")
             .expect("file should exist");
         assert_eq!(file.progress.visible_completed_bytes, 25);
@@ -2049,7 +2041,7 @@ mod tests {
         );
         let file = app
             .core_state
-            .files
+            .files()
             .get("file.bin")
             .expect("file should exist");
         assert_eq!(file.progress.visible_completed_bytes, 0);
@@ -2122,10 +2114,7 @@ mod tests {
             event_tx
                 .send(DownloadEvent::Progress {
                     id: "file-a.bin".into(),
-                    delta: crate::core::ProgressDelta {
-                        total_bytes_delta: 1,
-                        network_bytes_delta: 1,
-                    },
+                    delta: crate::core::ProgressDelta::network(1),
                     attempt_id,
                 })
                 .expect("first transfer should enqueue a progress wakeup");
@@ -2139,10 +2128,7 @@ mod tests {
             event_tx
                 .send(DownloadEvent::Progress {
                     id: file_id.clone(),
-                    delta: crate::core::ProgressDelta {
-                        total_bytes_delta: 10,
-                        network_bytes_delta: 10,
-                    },
+                    delta: crate::core::ProgressDelta::network(10),
                     attempt_id,
                 })
                 .expect("second transfer progress should be retained");
@@ -2155,7 +2141,7 @@ mod tests {
 
             let file = app
                 .core_state
-                .files
+                .files()
                 .get(&file_id)
                 .expect("file should remain tracked");
             assert_eq!(file.progress.downloaded_network_bytes, 10);
@@ -2232,10 +2218,7 @@ mod tests {
             // A full channel still retains this delta in the real sender.
             let _ = event_tx.send(DownloadEvent::Progress {
                 id: file_id.clone(),
-                delta: crate::core::ProgressDelta {
-                    total_bytes_delta: 25,
-                    network_bytes_delta: 25,
-                },
+                delta: crate::core::ProgressDelta::network(25),
                 attempt_id,
             });
             event_tx
@@ -2261,7 +2244,7 @@ mod tests {
                     break;
                 }
             }
-            let file = &app.core_state.files[&file_id];
+            let file = &app.core_state.files()[&file_id];
             assert_eq!(
                 file.progress.downloaded_network_bytes, 25,
                 "{terminal}, channel capacity {capacity}"
@@ -2301,10 +2284,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Exercises the complete 250 ms refresh and live snapshot flow"
-    )]
     async fn headless_250ms_tick_updates_speeds_and_publishes_live_snapshot() {
         let dir = tempdir().expect("temp dir should exist");
         let _guard = StateDirectoryGuard::set(dir.path());
@@ -2343,10 +2322,7 @@ mod tests {
         );
         app.handle_file_progress_event(
             file_id.clone(),
-            crate::core::ProgressDelta {
-                total_bytes_delta: 1_200_000,
-                network_bytes_delta: 1_200_000,
-            },
+            crate::core::ProgressDelta::network(1_200_000),
             crate::tui::event::DownloadAttemptId::new(0),
         );
 
@@ -2448,10 +2424,7 @@ mod tests {
         );
         app.handle_file_progress_event(
             file_id.clone(),
-            crate::core::ProgressDelta {
-                total_bytes_delta: 1_200_000,
-                network_bytes_delta: 1_200_000,
-            },
+            crate::core::ProgressDelta::network(1_200_000),
             crate::tui::event::DownloadAttemptId::new(0),
         );
         let seeded_start = std::time::Instant::now()

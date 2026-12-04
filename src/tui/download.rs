@@ -540,10 +540,9 @@ impl VerificationProgress {
 
 impl DownloadProgress for VerificationProgress {
     fn on_progress(&self, _name: &str, delta: ProgressDelta) {
-        let previous = self
-            .pending_bytes
-            .fetch_add(delta.total_bytes_delta, Ordering::AcqRel);
-        if previous.saturating_add(delta.total_bytes_delta) < VERIFICATION_PROGRESS_EVENT_BYTES {
+        let delta_bytes = delta.total_bytes_delta();
+        let previous = self.pending_bytes.fetch_add(delta_bytes, Ordering::AcqRel);
+        if previous.saturating_add(delta_bytes) < VERIFICATION_PROGRESS_EVENT_BYTES {
             return;
         }
         let bytes_delta = self.pending_bytes.swap(0, Ordering::AcqRel);

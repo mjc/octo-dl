@@ -60,7 +60,7 @@ impl SessionAdapter {
 
         session.urls = restart
             .state
-            .urls
+            .urls()
             .iter()
             .map(|(url, state)| SessionUrlSnapshot {
                 url: url.clone(),
@@ -68,7 +68,7 @@ impl SessionAdapter {
             })
             .collect();
 
-        for package in restart.state.packages.values() {
+        for package in restart.state.packages().values() {
             upsert_package_metadata(
                 session,
                 package.id,
@@ -86,7 +86,7 @@ impl SessionAdapter {
 
         session.packages = restart
             .state
-            .packages
+            .packages()
             .values()
             .map(|package| crate::core::PackageSnapshot {
                 id: package.id,
@@ -346,7 +346,7 @@ mod tests {
     fn completed_session_with_pending_url_becomes_paused() {
         let mut session = SessionSnapshot {
             version: 6,
-            id: "session".to_string(),
+            id: crate::core::SessionId::new("session").unwrap(),
             created: Utc::now(),
             status: SessionRunStatus::Completed,
             config: crate::config::DownloadConfig::default(),
@@ -374,7 +374,7 @@ mod tests {
         let package_id = PackageId::for_package_key(&package_key);
         let mut session = SessionSnapshot {
             version: 6,
-            id: "session".to_string(),
+            id: crate::core::SessionId::new("session").unwrap(),
             created: Utc::now(),
             status: SessionRunStatus::InProgress,
             config: crate::config::DownloadConfig::default(),
@@ -415,7 +415,7 @@ mod tests {
     fn shutdown_keeps_empty_session_in_progress() {
         let mut session = SessionSnapshot {
             version: 6,
-            id: "session".to_string(),
+            id: crate::core::SessionId::new("session").unwrap(),
             created: Utc::now(),
             status: SessionRunStatus::InProgress,
             config: crate::config::DownloadConfig::default(),

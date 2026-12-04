@@ -219,7 +219,7 @@ mod tests {
             .build(mega::http_client_builder().unwrap().build().unwrap())
             .unwrap();
         let config = DownloadConfig {
-            path: Some(root.to_string_lossy().into_owned()),
+            path: Some(crate::NonEmptyPath::new(root.to_string_lossy()).unwrap()),
             ..DownloadConfig::default()
         };
         let downloader = Downloader::new(client, config);
@@ -262,7 +262,7 @@ mod tests {
         let downloader = Downloader::new(
             client,
             DownloadConfig {
-                path: Some(root.to_string_lossy().into_owned()),
+                path: Some(crate::NonEmptyPath::new(root.to_string_lossy()).unwrap()),
                 ..DownloadConfig::default()
             },
         );

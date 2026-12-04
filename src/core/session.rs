@@ -159,11 +159,88 @@ pub struct FileSnapshot {
     pub accounting: FileAccounting,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct SessionId(String);
+
+impl SessionId {
+    /// Creates a validated session identifier, rejecting empty or path-traversal IDs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SnapshotValidationError::InvalidSessionId`] when `id` is empty, `.` / `..`, or contains path separators.
+    pub fn new(id: impl Into<String>) -> Result<Self, SnapshotValidationError> {
+        let id = id.into();
+        if is_valid_session_id(&id) {
+            Ok(Self(id))
+        } else {
+            Err(SnapshotValidationError::InvalidSessionId(id))
+        }
+    }
+
+    #[must_use]
+    pub fn new_v4() -> Self {
+        Self(uuid::Uuid::new_v4().to_string())
+    }
+
+    #[must_use]
+    pub fn default_placeholder() -> Self {
+        Self("default-session".to_string())
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for SessionId {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<str> for SessionId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for SessionId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl PartialEq<str> for SessionId {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for SessionId {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::new(raw).map_err(serde::de::Error::custom)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "UnvalidatedSessionSnapshot")]
 pub struct SessionSnapshot {
     pub version: u32,
-    pub id: String,
+    pub id: SessionId,
     pub created: DateTime<Utc>,
     pub status: SessionRunStatus,
     #[serde(default)]
@@ -176,7 +253,7 @@ pub struct SessionSnapshot {
 #[derive(Deserialize)]
 struct UnvalidatedSessionSnapshot {
     version: u32,
-    id: String,
+    id: SessionId,
     created: DateTime<Utc>,
     status: SessionRunStatus,
     #[serde(default)]
@@ -223,7 +300,7 @@ impl SessionSnapshot {
     pub fn new(config: DownloadConfig, credentials: SavedCredentials) -> Self {
         Self {
             version: SESSION_VERSION,
-            id: uuid::Uuid::new_v4().to_string(),
+            id: SessionId::new_v4(),
             created: Utc::now(),
             status: SessionRunStatus::InProgress,
             urls: Vec::new(),
@@ -304,7 +381,8 @@ impl SessionSnapshot {
             return None;
         };
 
-        let mut canonical_sessions = HashMap::<String, (PathBuf, Self, Option<SystemTime>)>::new();
+        let mut canonical_sessions =
+            HashMap::<SessionId, (PathBuf, Self, Option<SystemTime>)>::new();
         for entry in read_dir.filter_map(Result::ok) {
             let path = entry.path();
             if !is_canonical_session_path(&path) {
@@ -576,7 +654,7 @@ pub fn is_valid_session_id(id: &str) -> bool {
 pub fn validate_snapshot(snapshot: &SessionSnapshot) -> Result<(), SnapshotValidationError> {
     if !is_valid_session_id(&snapshot.id) {
         return Err(SnapshotValidationError::InvalidSessionId(
-            snapshot.id.clone(),
+            snapshot.id.to_string(),
         ));
     }
     if snapshot.version != SESSION_VERSION {
@@ -1020,16 +1098,10 @@ packages = []
     }
 
     #[test]
-    fn validate_snapshot_rejects_unsafe_session_ids() {
+    fn session_id_rejects_unsafe_values() {
         for bad_id in ["", ".", "..", "../escape", "a/b", "a\\b", "bad\0id"] {
-            let mut snapshot = SessionSnapshot::new(DownloadConfig::default(), test_credentials());
-            snapshot.id = bad_id.to_string();
-            snapshot.urls.push(SessionUrlSnapshot {
-                url: "https://mega.nz/file/abc#key".to_string(),
-                error: None,
-            });
             assert!(matches!(
-                validate_snapshot(&snapshot),
+                SessionId::new(bad_id),
                 Err(SnapshotValidationError::InvalidSessionId(ref id)) if id == bad_id
             ));
         }

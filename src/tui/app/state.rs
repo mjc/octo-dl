@@ -77,7 +77,9 @@ impl<'a> VisibleFileRef<'a> {
     pub(crate) fn status_ref(&self) -> VisibleFileStatusRef<'a> {
         match self {
             Self::Core(file) => match &file.lifecycle {
-                FileLifecycle::Planned | FileLifecycle::Queued => VisibleFileStatusRef::Queued,
+                FileLifecycle::Planned
+                | FileLifecycle::Queued
+                | FileLifecycle::Verifying { .. } => VisibleFileStatusRef::Queued,
                 FileLifecycle::Downloading => VisibleFileStatusRef::Downloading,
                 FileLifecycle::Complete => VisibleFileStatusRef::Complete,
                 FileLifecycle::Failed { message } => VisibleFileStatusRef::Error(message),
@@ -101,7 +103,9 @@ impl<'a> VisibleFileRef<'a> {
     pub(crate) const fn is_queued(&self) -> bool {
         match self {
             Self::Core(file) => match file.lifecycle {
-                FileLifecycle::Planned | FileLifecycle::Queued => true,
+                FileLifecycle::Planned
+                | FileLifecycle::Queued
+                | FileLifecycle::Verifying { .. } => true,
                 FileLifecycle::Downloading
                 | FileLifecycle::Complete
                 | FileLifecycle::Failed { .. } => false,
@@ -120,6 +124,7 @@ impl<'a> VisibleFileRef<'a> {
                 FileLifecycle::Planned
                 | FileLifecycle::Queued
                 | FileLifecycle::Downloading
+                | FileLifecycle::Verifying { .. }
                 | FileLifecycle::Complete => false,
             },
             Self::Overlay(file) => file.status.is_error(),
@@ -140,7 +145,9 @@ impl<'a> VisibleFileRef<'a> {
     pub(crate) fn status(&self) -> FileStatus {
         match self {
             Self::Core(file) => match &file.lifecycle {
-                FileLifecycle::Planned | FileLifecycle::Queued => FileStatus::Queued,
+                FileLifecycle::Planned
+                | FileLifecycle::Queued
+                | FileLifecycle::Verifying { .. } => FileStatus::Queued,
                 FileLifecycle::Downloading => FileStatus::Downloading,
                 FileLifecycle::Complete => FileStatus::Complete,
                 FileLifecycle::Failed { message } => FileStatus::Error(message.clone()),
@@ -332,7 +339,7 @@ impl App {
     }
 
     pub(crate) fn visible_file_ref(&self, file_id: &FileId) -> Option<VisibleFileRef<'_>> {
-        if let Some(core_file) = self.core_state.files.get(file_id) {
+        if let Some(core_file) = self.core_state.files().get(file_id) {
             return Some(VisibleFileRef::Core(core_file));
         }
         self.overlay_files
@@ -347,13 +354,13 @@ impl App {
 
     pub(crate) fn iter_visible_files(&self) -> impl Iterator<Item = VisibleFileRef<'_>> {
         self.core_state
-            .files
+            .files()
             .values()
             .map(VisibleFileRef::Core)
             .chain(
                 self.overlay_files
                     .iter()
-                    .filter(|(id, _)| !self.core_state.files.contains_key(*id))
+                    .filter(|(id, _)| !self.core_state.files().contains_key(*id))
                     .map(|(_, row)| VisibleFileRef::Overlay(row.file())),
             )
     }
@@ -362,18 +369,18 @@ impl App {
         let overlay_only = self
             .overlay_files
             .keys()
-            .filter(|id| !self.core_state.files.contains_key(*id))
+            .filter(|id| !self.core_state.files().contains_key(*id))
             .count();
-        self.core_state.files.len().saturating_add(overlay_only)
+        self.core_state.files().len().saturating_add(overlay_only)
     }
 
     #[cfg(test)]
     pub(crate) fn has_visible_files(&self) -> bool {
-        !self.core_state.files.is_empty()
+        !self.core_state.files().is_empty()
             || self
                 .overlay_files
                 .keys()
-                .any(|id| !self.core_state.files.contains_key(id))
+                .any(|id| !self.core_state.files().contains_key(id))
     }
 
     pub(crate) fn seed_core_session_from_session(&mut self) {
@@ -393,7 +400,7 @@ impl App {
     }
 
     pub(crate) fn refresh_visible_core_file(&mut self, file_id: &FileId) {
-        let Some(core_file) = self.core_state.files.get(file_id) else {
+        let Some(core_file) = self.core_state.files().get(file_id) else {
             return;
         };
         if !core_file.lifecycle.is_downloading()
@@ -410,7 +417,7 @@ impl App {
         now: Instant,
         selected_row: Option<visible::TuiRow>,
     ) {
-        let Some(core_file) = self.core_state.files.get(file_id) else {
+        let Some(core_file) = self.core_state.files().get(file_id) else {
             return;
         };
         let network_downloaded = Self::core_file_network_downloaded(core_file);
@@ -517,7 +524,7 @@ impl App {
                 CoreEffect::EnqueueFileDownload { file_id } => {
                     let Some(source_url) = self
                         .core_state
-                        .files
+                        .files()
                         .get(&file_id)
                         .map(|file| file.source_url.clone())
                     else {
@@ -664,9 +671,9 @@ impl App {
         if !self.session_active {
             return;
         }
-        if self.core_state.urls.is_empty()
-            && self.core_state.packages.is_empty()
-            && self.core_state.files.is_empty()
+        if self.core_state.urls().is_empty()
+            && self.core_state.packages().is_empty()
+            && self.core_state.files().is_empty()
         {
             return;
         }
@@ -728,13 +735,13 @@ impl App {
                 file_id: file_id.clone(),
             });
         });
-        if let Some(file) = self.core_state.files.get_mut(file_id) {
-            file.source_url = source_url.to_string();
-            file.size = size;
-            file.path = path.to_string();
-            file.accounting = accounting;
-        }
-        crate::core::reducer::rebuild_derived_state(&mut self.core_state);
+        self.core_state.set_synthetic_file_details(
+            file_id,
+            source_url.to_string(),
+            size,
+            path.to_string(),
+            accounting,
+        );
         self.invalidate_visible_rows_cache();
         self.refresh_visible_core_file(file_id);
         self.apply_cached_totals();
@@ -852,7 +859,7 @@ impl App {
             self.core_state.clear_url_error(url);
             let has_files_for_url = restart
                 .state
-                .files
+                .files()
                 .values()
                 .any(|file| file.source_url == *url);
             if !has_files_for_url {
@@ -926,7 +933,7 @@ impl App {
         } else if self.files_completed == self.files_total && self.files_total > 0 {
             self.status = "All downloads complete".to_string();
         } else if self.files_total > 0 {
-            let activity = if self.core_state.totals.run_file_downloading > 0 {
+            let activity = if self.core_state.totals().run_file_downloading > 0 {
                 "Downloading"
             } else {
                 "Queued"
@@ -951,7 +958,7 @@ impl App {
                 .map(str::to_owned),
             visible::TuiRow::Package(package_id) => self
                 .core_state
-                .packages
+                .packages()
                 .get(package_id)
                 .and_then(|package| package.error.clone()),
         }

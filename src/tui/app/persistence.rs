@@ -52,7 +52,7 @@ enum SessionPersistenceRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct DurableSaveAck {
-    pub(super) session_id: String,
+    pub(super) session_id: crate::core::SessionId,
     pub(super) path: PathBuf,
 }
 
@@ -405,13 +405,13 @@ fn save_snapshot(
         Err(error) => {
             let reported_error = std::io::Error::other(error.to_string());
             let failure = SessionFlushError {
-                id: id.clone(),
+                id: id.to_string(),
                 path: path.clone(),
                 message: String::new(),
                 source: Some(error),
             };
             let _ = error_tx.send(SessionPersistenceError::Save {
-                id,
+                id: id.to_string(),
                 error: reported_error,
             });
             Err(failure)
@@ -658,11 +658,11 @@ mod tests {
         let mut last_save_result = None;
 
         let mut first = base.clone();
-        first.id = "session-0".to_string();
+        first.id = crate::core::SessionId::new("session-0").unwrap();
 
         for index in 1..10 {
             let mut session = base.clone();
-            session.id = format!("session-{index}");
+            session.id = crate::core::SessionId::new(format!("session-{index}")).unwrap();
             request_tx
                 .send(SessionPersistenceRequest::Save {
                     session: Box::new(session),

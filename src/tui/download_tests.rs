@@ -151,11 +151,7 @@ async fn resubmitted_deleted_download_uses_current_file_attempt_through_request_
         .unwrap();
     let config = DownloadConfig {
         path: Some(
-            directory
-                .path()
-                .join("downloads")
-                .to_string_lossy()
-                .into_owned(),
+            crate::NonEmptyPath::new(directory.path().join("downloads").to_string_lossy()).unwrap(),
         ),
         ..DownloadConfig::default()
     };
@@ -199,7 +195,7 @@ async fn resubmitted_deleted_download_uses_current_file_attempt_through_request_
                 .unwrap();
             app.drain_download_events(&mut event_rx);
             assert!(
-                app.core_state.files.is_empty(),
+                app.core_state.files().is_empty(),
                 "stale events must be rejected after resubmission too"
             );
         }
@@ -230,7 +226,7 @@ async fn resubmitted_deleted_download_uses_current_file_attempt_through_request_
         batch.emit_events(&event_tx);
         app.drain_download_events(&mut event_rx);
         assert!(
-            app.core_state.files.contains_key(&id),
+            app.core_state.files().contains_key(&id),
             "generation {generation} should be restored by real queued events"
         );
         assert_eq!(item.attempt_id, DownloadAttemptId::new(generation));
@@ -240,7 +236,7 @@ async fn resubmitted_deleted_download_uses_current_file_attempt_through_request_
         if generation == 0 {
             app.perform_delete_file_action(&id);
         } else {
-            let package_id = app.core_state.files[&id].package_id;
+            let package_id = app.core_state.files()[&id].package_id;
             app.perform_delete_package_action(package_id);
         }
         // Late events from the deleted generation must remain rejected.
@@ -250,7 +246,7 @@ async fn resubmitted_deleted_download_uses_current_file_attempt_through_request_
             ))
             .unwrap();
         app.drain_download_events(&mut event_rx);
-        assert!(!app.core_state.files.contains_key(&id));
+        assert!(!app.core_state.files().contains_key(&id));
         previous_item = Some(item);
     }
     app.flush_session_persistence();
@@ -718,8 +714,12 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
             break;
         }
     }
-    assert!(app.core_state.files.contains_key(failed_path.as_str()));
-    assert!(app.core_state.files.contains_key(succeeding_path.as_str()));
+    assert!(app.core_state.files().contains_key(failed_path.as_str()));
+    assert!(
+        app.core_state
+            .files()
+            .contains_key(succeeding_path.as_str())
+    );
 
     let mut scheduler = SchedulerState::new();
     scheduler.register_resolved_batch(CollectedBatch {
@@ -793,7 +793,7 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
     );
     app.drain_download_events(&mut event_rx);
     assert!(
-        app.core_state.files[failed_path.as_str()]
+        app.core_state.files()[failed_path.as_str()]
             .lifecycle
             .is_failed()
     );
@@ -819,7 +819,7 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
     );
     app.drain_download_events(&mut event_rx);
     assert_eq!(
-        app.core_state.files[succeeding_path.as_str()].lifecycle,
+        app.core_state.files()[succeeding_path.as_str()].lifecycle,
         FileLifecycle::Complete
     );
     assert!(output_dir.join("succeeding.bin").exists());
@@ -889,12 +889,12 @@ mod property_tests {
         crate::core::FileAccounting,
         u64,
     )> {
-        app.core_state.files.get(file_id).map(|file| {
+        app.core_state.files().get(file_id).map(|file| {
             (
                 file.lifecycle.clone(),
                 file.progress.visible_completed_bytes,
                 file.accounting,
-                app.core_state.totals.run_completed_bytes,
+                app.core_state.totals().run_completed_bytes,
             )
         })
     }
@@ -922,10 +922,7 @@ mod property_tests {
             event_rx,
             DownloadEvent::Progress {
                 id: file_id.clone(),
-                delta: ProgressDelta {
-                    total_bytes_delta: 17,
-                    network_bytes_delta: 17,
-                },
+                delta: ProgressDelta::network(17),
                 attempt_id,
             },
         );
@@ -1072,7 +1069,7 @@ mod property_tests {
                         enqueue_and_drain(&mut app, &event_tx, &mut event_rx, DownloadEvent::FileStart { id: file_id.clone(), size: 100, attempt_id });
                         enqueue_and_drain(&mut app, &event_tx, &mut event_rx, DownloadEvent::Progress {
                             id: file_id.clone(),
-                            delta: ProgressDelta { total_bytes_delta: 5, network_bytes_delta: 5 },
+                            delta: ProgressDelta::network(5),
                             attempt_id,
                         });
                     }
@@ -1091,9 +1088,9 @@ mod property_tests {
                     2 => {
                         let attempt_id = current_attempt(&app, &file_id);
                         enqueue_and_drain(&mut app, &event_tx, &mut event_rx, DownloadEvent::FileComplete { id: file_id.clone(), attempt_id });
-                        let completed_bytes = app.core_state.totals.run_completed_bytes;
+                        let completed_bytes = app.core_state.totals().run_completed_bytes;
                         enqueue_and_drain(&mut app, &event_tx, &mut event_rx, DownloadEvent::FileComplete { id: file_id.clone(), attempt_id });
-                        prop_assert_eq!(app.core_state.totals.run_completed_bytes, completed_bytes);
+                        prop_assert_eq!(app.core_state.totals().run_completed_bytes, completed_bytes);
                         app.perform_reverify_file_action(&file_id);
                     }
                     3 => {
@@ -1126,7 +1123,7 @@ mod property_tests {
                         let complete = lifecycle_snapshot(&app, &file_id);
                         enqueue_and_drain(&mut app, &event_tx, &mut event_rx, DownloadEvent::Progress {
                             id: file_id.clone(),
-                            delta: ProgressDelta { total_bytes_delta: 73, network_bytes_delta: 73 },
+                            delta: ProgressDelta::network(73),
                             attempt_id,
                         });
                         enqueue_and_drain(&mut app, &event_tx, &mut event_rx, DownloadEvent::FileStart { id: file_id.clone(), size: 100, attempt_id });
@@ -1136,12 +1133,12 @@ mod property_tests {
                         let attempt_id = current_attempt(&app, &file_id);
                         enqueue_and_drain(&mut app, &event_tx, &mut event_rx, DownloadEvent::Progress {
                             id: file_id.clone(),
-                            delta: ProgressDelta { total_bytes_delta: 3, network_bytes_delta: 3 },
+                            delta: ProgressDelta::network(3),
                             attempt_id,
                         });
                     }
                 }
-                if let Some(file) = app.core_state.files.get(&file_id) {
+                if let Some(file) = app.core_state.files().get(&file_id) {
                     prop_assert!(file.progress.visible_completed_bytes <= file.size);
                 }
             }
@@ -1239,10 +1236,7 @@ mod property_tests {
             for total_bytes_delta in &deltas {
                 progress.on_progress(
                     "file.bin",
-                    ProgressDelta {
-                        total_bytes_delta: *total_bytes_delta,
-                        network_bytes_delta: 0,
-                    },
+                    ProgressDelta::local(*total_bytes_delta),
                 );
             }
             progress.flush_pending();
@@ -1289,10 +1283,7 @@ mod property_tests {
             for delta in &deltas {
                 app.handle_download_event(DownloadEvent::Progress {
                     id: "test.bin".into(),
-                    delta: ProgressDelta {
-                        total_bytes_delta: *delta,
-                        network_bytes_delta: *delta,
-                    },
+                    delta: ProgressDelta::network(*delta),
                     attempt_id: crate::tui::event::DownloadAttemptId::new(0),
                 });
             }
@@ -1546,11 +1537,11 @@ fn file_queued_after_package_delete_is_ignored_when_source_is_untracked() {
             submitted_url: source_url.clone(),
         },
     }));
-    assert_eq!(app.core_state.files.len(), 1);
+    assert_eq!(app.core_state.files().len(), 1);
 
     app.handle_ui_action(UiAction::DeletePackage(package_id));
-    assert!(app.core_state.files.is_empty());
-    assert!(app.core_state.packages.is_empty());
+    assert!(app.core_state.files().is_empty());
+    assert!(app.core_state.packages().is_empty());
     assert!(!app.tracked_urls().iter().any(|url| url == &source_url));
 
     app.handle_download_event(DownloadEvent::FileQueued(QueuedFile {
@@ -1574,8 +1565,8 @@ fn file_queued_after_package_delete_is_ignored_when_source_is_untracked() {
             .map(|file| file.id().to_string())
             .collect::<Vec<_>>()
     );
-    assert!(app.core_state.files.is_empty());
-    assert!(app.core_state.packages.is_empty());
+    assert!(app.core_state.files().is_empty());
+    assert!(app.core_state.packages().is_empty());
 }
 
 #[test]
@@ -1778,10 +1769,7 @@ fn cumulative_values_as_deltas_are_capped_at_file_size() {
     for c in cumulatives {
         app.handle_download_event(DownloadEvent::Progress {
             id: "test.bin".into(),
-            delta: ProgressDelta {
-                total_bytes_delta: c,
-                network_bytes_delta: c,
-            },
+            delta: ProgressDelta::network(c),
             attempt_id: crate::tui::event::DownloadAttemptId::new(0),
         });
     }
@@ -1842,7 +1830,7 @@ async fn colliding_output_path_rename_keeps_remote_file_id_immutable() {
     let downloader = Arc::new(crate::Downloader::new(
         first_client,
         crate::DownloadConfig {
-            path: Some(temp.path().to_string_lossy().into_owned()),
+            path: Some(crate::NonEmptyPath::new(temp.path().to_string_lossy()).unwrap()),
             ..Default::default()
         },
     ));

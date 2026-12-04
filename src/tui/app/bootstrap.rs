@@ -590,7 +590,10 @@ impl App {
         }
 
         self.config.config = service_config.download.clone();
-        self.config.config.path = download_root.map(|path| path.to_string_lossy().into_owned());
+        self.config.config.path = download_root
+            .map(|path| crate::NonEmptyPath::new(path.to_string_lossy()))
+            .transpose()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         self.api_key.clone_from(&service_config.api.api_key);
 
         let mut credentials_from_config = false;
@@ -600,17 +603,14 @@ impl App {
                 log::info!("Loaded credentials from config file");
                 credentials_from_config = self.login.set_credentials(email, password, mfa);
 
-                if !service_config.credentials.encrypted
-                    || !service_config.credentials.email.starts_with("v3:")
-                {
+                if !service_config.credentials.is_v3_encrypted() {
                     log::info!("Encrypting plaintext credentials in config file");
-                    service_config.credentials = crate::ServiceCredentials {
-                        encrypted: false,
-                        email: self.login.email().to_string(),
-                        password: self.login.password().to_string(),
-                        mfa: String::new(),
-                        saved_session: service_config.credentials.saved_session.clone(),
-                    };
+                    service_config.credentials = crate::ServiceCredentials::plaintext(
+                        self.login.email(),
+                        self.login.password(),
+                        String::new(),
+                        service_config.credentials.saved_session().cloned(),
+                    );
                     service_config.credentials.encrypt_in_place_with_key(&key);
                     config_dirty = true;
                 }
@@ -642,8 +642,8 @@ impl App {
         self.saved_mega_session =
             service_config
                 .credentials
-                .saved_session
-                .clone()
+                .saved_session()
+                .cloned()
                 .filter(|saved_session| {
                     let Some((email, _)) = saved_session.decrypt_with_key(&key) else {
                         log::warn!("Failed to decrypt saved MEGA session from config");
@@ -675,19 +675,17 @@ impl App {
         let mut service_config = ServiceConfig::load_or_create(config_path)?;
         let key = service_config.ensure_credential_key();
         if self.login.has_credentials() {
-            service_config.credentials = crate::ServiceCredentials {
-                encrypted: false,
-                email: self.login.email().to_string(),
-                password: self.login.password().to_string(),
-                mfa: String::new(),
-                saved_session: self.saved_mega_session.clone(),
-            };
+            service_config.credentials = crate::ServiceCredentials::plaintext(
+                self.login.email(),
+                self.login.password(),
+                String::new(),
+                self.saved_mega_session.clone(),
+            );
             service_config.credentials.encrypt_in_place_with_key(&key);
         } else {
             service_config
                 .credentials
-                .saved_session
-                .clone_from(&self.saved_mega_session);
+                .set_saved_session(self.saved_mega_session.clone());
         }
         service_config.api.port = self.configured_api_port;
         service_config.api.api_key.clone_from(&self.api_key);

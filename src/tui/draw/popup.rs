@@ -290,7 +290,7 @@ pub(super) fn draw_confirm_popup(frame: &mut ratatui::Frame, app: &App) {
             "Delete",
             "package",
             app.core_state
-                .packages
+                .packages()
                 .get(id)
                 .map_or_else(|| id.to_string(), |package| package.display_name.clone()),
         ),
@@ -304,7 +304,7 @@ pub(super) fn draw_confirm_popup(frame: &mut ratatui::Frame, app: &App) {
             "Reset",
             "package",
             app.core_state
-                .packages
+                .packages()
                 .get(id)
                 .map_or_else(|| id.to_string(), |package| package.display_name.clone()),
         ),

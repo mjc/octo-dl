@@ -264,7 +264,7 @@ impl FakeMegaDownloadHarness {
         let fixture_dir = temp.path().join("fixture");
         let output_dir = temp.path().join("output");
         if use_output_dir_as_root {
-            config.path = Some(output_dir.to_string_lossy().into_owned());
+            config.path = Some(crate::NonEmptyPath::new(output_dir.to_string_lossy()).unwrap());
         }
         let fixture = create_fake_mega_fixture(&fixture_dir, "payload.bin", file_size, seed)
             .await
@@ -452,14 +452,18 @@ impl DownloadProgress for RecordingProgress {
     }
 
     fn on_progress(&self, _name: &str, delta: ProgressDelta) {
-        self.total
-            .fetch_add(delta.total_bytes_delta, std::sync::atomic::Ordering::SeqCst);
+        self.total.fetch_add(
+            delta.total_bytes_delta(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
         self.network.fetch_add(
             delta.network_bytes_delta,
             std::sync::atomic::Ordering::SeqCst,
         );
-        self.max_delta
-            .fetch_max(delta.total_bytes_delta, std::sync::atomic::Ordering::SeqCst);
+        self.max_delta.fetch_max(
+            delta.total_bytes_delta(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }

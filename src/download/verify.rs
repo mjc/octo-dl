@@ -76,13 +76,7 @@ async fn compute_completed_file_mac_from_file(
 
     if let Some((name, progress)) = progress {
         for bytes_delta in progress_deltas {
-            progress.on_progress(
-                name,
-                crate::core::ProgressDelta {
-                    total_bytes_delta: bytes_delta,
-                    network_bytes_delta: 0,
-                },
-            );
+            progress.on_progress(name, crate::core::ProgressDelta::local(bytes_delta));
         }
     }
 

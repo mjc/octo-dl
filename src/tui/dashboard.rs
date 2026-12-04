@@ -696,7 +696,7 @@ impl Serialize for DashboardPackagesRef<'_> {
         S: serde::Serializer,
     {
         let app = self.0;
-        if app.core_state.packages.is_empty() {
+        if app.core_state.packages().is_empty() {
             let seq = serializer.serialize_seq(Some(0))?;
             return seq.end();
         }
@@ -797,7 +797,7 @@ impl Serialize for DashboardFileRowRef<'_> {
         let package_id = self
             .app
             .core_state
-            .files
+            .files()
             .get(file.id())
             .map(|core_file| PackageIdRef::Core(core_file.package_id))
             .or_else(|| {
@@ -930,7 +930,7 @@ fn file_status_ref<'a>(
 fn core_package_rows(app: &App) -> Vec<CorePackageRowRef<'_>> {
     let mut package_rows = app
         .core_state
-        .packages
+        .packages()
         .values()
         .map(|package| {
             #[cfg(test)]
@@ -942,7 +942,7 @@ fn core_package_rows(app: &App) -> Vec<CorePackageRowRef<'_>> {
             }
         })
         .collect::<Vec<_>>();
-    let mut remaining_files = app.core_state.files.values().peekable();
+    let mut remaining_files = app.core_state.files().values().peekable();
     for package_row in &mut package_rows {
         while let Some(file) =
             remaining_files.next_if(|file| file.package_id == package_row.package.id)
@@ -970,10 +970,10 @@ fn core_package_rows(app: &App) -> Vec<CorePackageRowRef<'_>> {
 }
 
 pub(super) fn package_label_for_file_ref<'a>(app: &'a App, file_id: &FileId) -> Option<&'a str> {
-    if let Some(core_file) = app.core_state.files.get(file_id) {
+    if let Some(core_file) = app.core_state.files().get(file_id) {
         let configured = app
             .core_state
-            .packages
+            .packages()
             .get(&core_file.package_id)
             .map(|package| package.display_name.as_str());
         if configured
@@ -1029,11 +1029,11 @@ impl App {
 
     pub(crate) fn target_index(&self) -> TargetIndex {
         let mut index = TargetIndex::default();
-        index.packages.reserve(self.core_state.packages.len());
+        index.packages.reserve(self.core_state.packages().len());
         index
             .package_ids_by_name
-            .reserve(self.core_state.packages.len());
-        for (&package_id, package) in &self.core_state.packages {
+            .reserve(self.core_state.packages().len());
+        for (&package_id, package) in self.core_state.packages() {
             index.packages.insert(package_id);
             index
                 .package_ids_by_name
@@ -1055,7 +1055,7 @@ impl App {
 
     fn dashboard_totals(&self) -> DashboardTotals {
         let (run_total_bytes, run_completed_bytes, run_file_total, run_file_completed) =
-            if self.core_state.files.is_empty() {
+            if self.core_state.files().is_empty() {
                 (
                     self.total_size,
                     self.total_downloaded,
@@ -1064,10 +1064,10 @@ impl App {
                 )
             } else {
                 (
-                    self.core_state.totals.run_total_bytes,
-                    self.core_state.totals.run_completed_bytes,
-                    self.core_state.totals.run_file_total,
-                    self.core_state.totals.run_file_completed,
+                    self.core_state.totals().run_total_bytes,
+                    self.core_state.totals().run_completed_bytes,
+                    self.core_state.totals().run_file_total,
+                    self.core_state.totals().run_file_completed,
                 )
             };
         DashboardTotals {
@@ -1448,10 +1448,7 @@ mod tests {
         });
         app.handle_download_event(crate::tui::event::DownloadEvent::Progress {
             id: "file.bin".to_string().into(),
-            delta: crate::core::ProgressDelta {
-                total_bytes_delta: 100,
-                network_bytes_delta: 100,
-            },
+            delta: crate::core::ProgressDelta::network(100),
             attempt_id: crate::tui::event::DownloadAttemptId::new(0),
         });
 
@@ -1526,16 +1523,14 @@ mod tests {
         let (tx, _rx) = mpsc::channel(64);
         let mut app = App::new(9723, tx, true);
         let package_id = package_id("failed", "https://mega.nz/folder/failed");
-        app.core_state.packages.insert(
-            package_id,
-            crate::core::PackageState {
+        app.core_state
+            .insert_package_for_test(crate::core::PackageState {
                 id: package_id,
                 key: crate::core::PackageKey::new("https://mega.nz/folder/failed".to_string()),
                 display_name: "Failed".to_string(),
                 progress: crate::core::model::PackageProgressState::default(),
                 error: Some("boom".to_string()),
-            },
-        );
+            });
 
         let state = app.dashboard_state(DashboardUiMode::Tui, false);
 

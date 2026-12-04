@@ -912,7 +912,7 @@ fn handle_main_input_delete_does_not_surface_failed_package_without_files() {
         },
     });
     assert!(app.visible_rows().is_empty());
-    assert!(!app.core_state.packages.contains_key(&package_id(
+    assert!(!app.core_state.packages().contains_key(&package_id(
         "https://mega.nz/folder/failed",
         "https://mega.nz/folder/failed"
     )));
@@ -991,7 +991,7 @@ fn handle_main_input_shift_d_does_not_surface_failed_package_without_files() {
         },
     });
     assert!(app.visible_rows().is_empty());
-    assert!(!app.core_state.packages.contains_key(&package_id(
+    assert!(!app.core_state.packages().contains_key(&package_id(
         "https://mega.nz/folder/failed",
         "https://mega.nz/folder/failed"
     )));

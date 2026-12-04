@@ -412,10 +412,7 @@ mod tests {
         });
         app.handle_file_progress_event(
             file_id.clone(),
-            crate::core::ProgressDelta {
-                total_bytes_delta: 64,
-                network_bytes_delta: 64,
-            },
+            crate::core::ProgressDelta::network(64),
             crate::tui::event::DownloadAttemptId::new(0),
         );
         app.flush_session_persistence();
@@ -483,10 +480,7 @@ mod tests {
         });
         app.handle_file_progress_event(
             file_id,
-            crate::core::ProgressDelta {
-                total_bytes_delta: 64,
-                network_bytes_delta: 64,
-            },
+            crate::core::ProgressDelta::network(64),
             crate::tui::event::DownloadAttemptId::new(0),
         );
         app.flush_session_persistence();

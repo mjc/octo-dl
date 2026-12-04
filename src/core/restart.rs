@@ -144,7 +144,7 @@ pub fn reconcile_restart(
     let mut state = DownloadState::new(SessionMeta {
         session_id: session
             .as_ref()
-            .map_or_else(|| uuid::Uuid::new_v4().to_string(), |snap| snap.id.clone()),
+            .map_or_else(crate::core::SessionId::new_v4, |snap| snap.id.clone()),
         created: session.as_ref().map_or_else(Utc::now, |snap| snap.created),
         status: session
             .as_ref()
@@ -258,7 +258,6 @@ pub fn reconcile_restart(
                     } else {
                         local.existing_partial_bytes.min(file.size)
                     },
-                    ..FileProgressState::default()
                 };
                 file.accounting = FileAccounting::CurrentRun;
                 resume_file_ids.push(file.id.clone());
@@ -308,7 +307,7 @@ mod tests {
     fn sample_snapshot() -> SessionSnapshot {
         SessionSnapshot {
             version: 6,
-            id: "session".to_string(),
+            id: crate::core::SessionId::new("session").unwrap(),
             created: Utc::now(),
             status: SessionRunStatus::InProgress,
             urls: vec![SessionUrlSnapshot {
@@ -535,7 +534,6 @@ mod tests {
             verified_existing_bytes: 0,
             downloaded_network_bytes: 0,
             visible_completed_bytes: 95,
-            ..FileProgressState::default()
         };
         file.lifecycle = FileLifecycle::Failed {
             message: "corrupt".to_string(),
@@ -608,7 +606,6 @@ mod tests {
             verified_existing_bytes: 0,
             downloaded_network_bytes: 95,
             visible_completed_bytes: 95,
-            ..FileProgressState::default()
         };
 
         let restart = reconcile_restart(
