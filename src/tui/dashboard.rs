@@ -7,7 +7,6 @@
     clippy::too_many_lines
 )]
 
-use std::collections::HashSet;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -409,11 +408,8 @@ pub struct AttachedDashboard {
     pub(crate) url_input: String,
     pub(crate) url_input_active: bool,
     pub(crate) terminal_area: ratatui::layout::Rect,
-    /// Packages the attached user opened. The service snapshot stays collapsed
-    /// until this client inserts their files.
-    pub(crate) expanded_packages: HashSet<String>,
-    /// Packages the attached user closed after the service had them open.
-    pub(crate) collapsed_packages: HashSet<String>,
+    /// Client overrides for server package expansion state.
+    pub(crate) package_expansion_overrides: FxHashMap<String, bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -430,11 +426,7 @@ impl AttachedDashboard {
             .and_then(|state| self.list_state.selected().and_then(|i| state.rows.get(i)))
             .cloned();
         let previous_index = self.list_state.selected();
-        apply_attached_package_expansion(
-            &mut state,
-            &self.expanded_packages,
-            &self.collapsed_packages,
-        );
+        apply_attached_package_expansion(&mut state, &self.package_expansion_overrides);
         self.state = Some(state);
         if let Some(state) = &self.state {
             if let Some(index) =
@@ -468,18 +460,12 @@ impl AttachedDashboard {
             return;
         };
         if self.package_row_is_open(&package_id) {
-            self.expanded_packages.remove(&package_id);
-            self.collapsed_packages.insert(package_id);
+            self.package_expansion_overrides.insert(package_id, false);
         } else {
-            self.collapsed_packages.remove(&package_id);
-            self.expanded_packages.insert(package_id);
+            self.package_expansion_overrides.insert(package_id, true);
         }
         if let Some(state) = self.state.as_mut() {
-            apply_attached_package_expansion(
-                state,
-                &self.expanded_packages,
-                &self.collapsed_packages,
-            );
+            apply_attached_package_expansion(state, &self.package_expansion_overrides);
         }
     }
 
@@ -508,10 +494,9 @@ impl AttachedDashboard {
 
 fn apply_attached_package_expansion(
     state: &mut DownloadDashboardState,
-    expanded: &HashSet<String>,
-    collapsed: &HashSet<String>,
+    overrides: &FxHashMap<String, bool>,
 ) {
-    if expanded.is_empty() && collapsed.is_empty() {
+    if overrides.is_empty() {
         return;
     }
 
@@ -532,13 +517,10 @@ fn apply_attached_package_expansion(
                     server_children.push(file_id.clone());
                     index += 1;
                 }
-                let open = if expanded.contains(&package_id) {
-                    true
-                } else if collapsed.contains(&package_id) {
-                    false
-                } else {
-                    !server_children.is_empty()
-                };
+                let open = overrides
+                    .get(&package_id)
+                    .copied()
+                    .unwrap_or(!server_children.is_empty());
                 if let Some(package) = state
                     .packages
                     .iter_mut()
