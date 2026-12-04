@@ -192,7 +192,17 @@ pub fn collect_pure_source<'a, M>(
 }
 
 /// Ensures no two distinct remote handles claim the same output path.
-pub fn validate_distinct_output_owners<I, P, H>(owners: I) -> Result<(), String>
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error(
+    "different MEGA files ({existing_handle} and {conflicting_handle}) resolve to the same output path {path:?}"
+)]
+pub struct OutputPathCollision {
+    path: String,
+    existing_handle: String,
+    conflicting_handle: String,
+}
+
+pub fn validate_distinct_output_owners<I, P, H>(owners: I) -> Result<(), OutputPathCollision>
 where
     I: IntoIterator<Item = (P, H)>,
     P: AsRef<str>,
@@ -204,9 +214,11 @@ where
         let handle = handle.as_ref();
         if let Some(existing) = paths.get(path) {
             if existing != handle {
-                return Err(format!(
-                    "different MEGA files ({existing} and {handle}) resolve to the same output path {path:?}"
-                ));
+                return Err(OutputPathCollision {
+                    path: path.to_owned(),
+                    existing_handle: existing.clone(),
+                    conflicting_handle: handle.to_owned(),
+                });
             }
         } else {
             paths.insert(path.to_string(), handle.to_string());
@@ -219,7 +231,7 @@ where
 pub fn resolve_source_collisions<M>(
     policy: CollisionPolicy,
     sources: Vec<PureCollectedSource<'_, M>>,
-) -> Result<Vec<PureCollectedSource<'_, M>>, String> {
+) -> Result<Vec<PureCollectedSource<'_, M>>, OutputPathCollision> {
     match policy {
         CollisionPolicy::FailOnDistinctHandles => {
             validate_distinct_output_owners(sources.iter().flat_map(|source| {

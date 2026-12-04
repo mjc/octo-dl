@@ -82,7 +82,8 @@ fn append_cli_package_files<'a>(
                     .iter()
                     .map(|(path, handle)| (path, handle)),
             ),
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
 
     if let Some(existing) = package_files
         .iter_mut()
@@ -528,7 +529,7 @@ async fn collect_cli_batch<'a>(
             progress,
         )
         .await
-        .map_err(crate::Error::Download)?;
+        .map_err(|error| crate::Error::Download(error.to_string()))?;
 
     Ok(all_nodes
         .iter()

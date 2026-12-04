@@ -169,7 +169,7 @@ impl<F: FileSystem> Downloader<F> {
         sources: Vec<PureCollectedSource<'a, M>>,
         policy: CollisionPolicy,
         progress: &Arc<dyn DownloadProgress>,
-    ) -> std::result::Result<Vec<InspectedSource<'a, M>>, String> {
+    ) -> std::result::Result<Vec<InspectedSource<'a, M>>, super::OutputPathCollision> {
         let resolved = resolve_source_collisions(policy, sources)?;
         Ok(self.inspect_resolved_sources(resolved, progress).await)
     }

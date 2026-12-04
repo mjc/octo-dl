@@ -55,8 +55,9 @@ pub use self::collect::{
     CollectedFiles, DownloadItem, OwnedDownloadItem, infer_package_display_name, infer_package_id,
 };
 pub(crate) use self::collect::{
-    CollisionPolicy, InspectedCandidate, PureCollectedCandidate, PureCollectedSource,
-    collect_pure_source, resolve_source_collisions, validate_distinct_output_owners,
+    CollisionPolicy, InspectedCandidate, OutputPathCollision, PureCollectedCandidate,
+    PureCollectedSource, collect_pure_source, resolve_source_collisions,
+    validate_distinct_output_owners,
 };
 pub use self::downloader::{
     Downloader, delete_download_artifacts, delete_resume_artifacts, fetch_public_nodes,
