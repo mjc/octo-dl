@@ -1160,7 +1160,7 @@ path = "/tmp/downloads"
             );
             let error = toml::from_str::<ServiceConfig>(&toml_str)
                 .expect_err("zero download limits should be invalid");
-            assert!(error.to_string().contains("greater than zero"));
+            assert!(error.to_string().contains("nonzero"));
         }
     }
 
