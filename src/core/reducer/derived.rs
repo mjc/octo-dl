@@ -168,6 +168,7 @@ pub(super) fn apply_file_change(
     _file_id: &FileId,
     before: FileDerivedState,
     after: FileDerivedState,
+    recompute_session: bool,
 ) {
     remove_totals_contribution(&mut state.totals, before);
     if before.package_id != after.package_id || before.lifecycle_bucket != after.lifecycle_bucket {
@@ -175,7 +176,10 @@ pub(super) fn apply_file_change(
         add_package_progress(state, after.package_id, after.lifecycle_bucket);
     }
     add_totals_contribution(&mut state.totals, after);
-    if before.package_id != after.package_id || before.lifecycle_bucket != after.lifecycle_bucket {
+    if recompute_session
+        && (before.package_id != after.package_id
+            || before.lifecycle_bucket != after.lifecycle_bucket)
+    {
         super::recompute_session_status(state);
     }
 }

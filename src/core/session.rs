@@ -108,15 +108,18 @@ impl SessionCompletionFacts {
         FI: IntoIterator<Item = (&'file str, bool)>,
         UI: IntoIterator<Item = (&'url str, bool)>,
     {
-        let mut file_sources = Vec::new();
+        let mut file_sources =
+            std::collections::HashSet::<&'file str, rustc_hash::FxBuildHasher>::with_hasher(
+                rustc_hash::FxBuildHasher,
+            );
         let mut all_files_complete = true;
         for (source_url, is_complete) in files {
-            file_sources.push(source_url);
+            file_sources.insert(source_url);
             all_files_complete &= is_complete;
         }
         let all_sources_resolved = urls
             .into_iter()
-            .all(|(url, has_error)| !has_error && file_sources.contains(&url));
+            .all(|(url, has_error)| !has_error && file_sources.contains(url));
         Self {
             has_files: !file_sources.is_empty(),
             all_files_complete,

@@ -220,8 +220,12 @@ fn recompute_session_status(state: &mut DownloadState) {
     };
 }
 
-fn mutate_file<F>(state: &mut DownloadState, file_id: &FileId, mutation: F)
-where
+fn mutate_file_with_session_recompute<F>(
+    state: &mut DownloadState,
+    file_id: &FileId,
+    recompute_session: bool,
+    mutation: F,
+) where
     F: FnOnce(&mut FileState),
 {
     let delta = state.files.get_mut(file_id).map(|file| {
@@ -231,8 +235,15 @@ where
         (before, after)
     });
     if let Some((before, after)) = delta {
-        derived::apply_file_change(state, file_id, before, after);
+        derived::apply_file_change(state, file_id, before, after, recompute_session);
     }
+}
+
+fn mutate_file<F>(state: &mut DownloadState, file_id: &FileId, mutation: F)
+where
+    F: FnOnce(&mut FileState),
+{
+    mutate_file_with_session_recompute(state, file_id, true, mutation);
 }
 
 fn complete_file(state: &mut DownloadState, file_id: &FileId) {
@@ -255,7 +266,11 @@ fn complete_file(state: &mut DownloadState, file_id: &FileId) {
     }
 }
 
-fn insert_file_state(state: &mut DownloadState, file: FileState) {
+fn insert_file_state_with_session_recompute(
+    state: &mut DownloadState,
+    file: FileState,
+    recompute_session: bool,
+) {
     let derived = FileDerivedState::from(&file);
     add_package_progress(state, file.package_id, derived.lifecycle_bucket);
     add_totals_contribution(&mut state.totals, derived);
@@ -263,7 +278,14 @@ fn insert_file_state(state: &mut DownloadState, file: FileState) {
     state
         .files
         .shift_insert(insert_index, file.id.clone(), file);
-    recompute_session_status(state);
+    if recompute_session {
+        recompute_session_status(state);
+    }
+}
+
+#[cfg(test)]
+fn insert_file_state(state: &mut DownloadState, file: FileState) {
+    insert_file_state_with_session_recompute(state, file, true);
 }
 
 #[cfg(debug_assertions)]
@@ -393,11 +415,16 @@ fn reduce_impl(
                     }
                     Some(_) => {
                         if state.files.contains_key(&resolved.file_id) {
-                            mutate_file(state, &resolved.file_id, |file| {
-                                file.source_url.clone_from(&package.source_url);
-                                file.path.clone_from(&resolved.path);
-                                file.size = resolved.size;
-                            });
+                            mutate_file_with_session_recompute(
+                                state,
+                                &resolved.file_id,
+                                false,
+                                |file| {
+                                    file.source_url.clone_from(&package.source_url);
+                                    file.path.clone_from(&resolved.path);
+                                    file.size = resolved.size;
+                                },
+                            );
                         }
                     }
                     None => {
@@ -411,7 +438,7 @@ fn reduce_impl(
                             progress: FileProgressState::default(),
                             accounting: FileAccounting::CurrentRun,
                         };
-                        insert_file_state(state, file);
+                        insert_file_state_with_session_recompute(state, file, false);
                     }
                 }
             }

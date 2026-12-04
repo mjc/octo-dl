@@ -105,55 +105,61 @@ async fn compute_completed_file_mac_from_file(
     let final_path = final_path.to_path_buf();
     let aes_key = *aes_key;
     let aes_iv = *aes_iv;
-    let (condensed_mac, progress_deltas) =
-        tokio::task::spawn_blocking(move || -> Result<([u8; 8], Vec<u64>)> {
-            let mut condensed_mac = mega::MegaCondensedMac::new(&aes_key);
-            #[cfg(not(unix))]
-            let mut file = std::fs::File::open(&final_path)?;
-            #[cfg(unix)]
-            let file = std::fs::File::open(&final_path)?;
-            let mut buffer = vec![0; REVALIDATION_BUFFER_BYTES];
-            let mut progress_deltas = Vec::new();
-            for boundary in mega::mega_chunk_boundaries_iter(file_size) {
-                let chunk_mac = compute_chunk_mac_blocking(
-                    boundary,
-                    &aes_key,
-                    aes_iv,
-                    &mut buffer,
-                    None,
-                    |offset, read_buffer| {
-                        #[cfg(unix)]
-                        {
-                            read_exact_at_std_file(&file, offset, read_buffer)
-                        }
-                        #[cfg(not(unix))]
-                        {
-                            read_exact_at_std_file(&mut file, offset, read_buffer)
-                        }
-                    },
-                    |read_len| {
-                        progress_deltas.push(read_len);
-                        Ok(())
-                    },
-                )
-                .map_err(|error| match error {
-                    ChunkMacError::Cancelled => Error::Cancelled,
-                    ChunkMacError::Io(io_error) => Error::Io(io_error),
-                })?;
-                condensed_mac.update_chunk_mac(&chunk_mac);
-            }
-            Ok((condensed_mac.finalize(), progress_deltas))
-        })
-        .await
-        .map_err(|error| Error::Io(std::io::Error::other(error)))??;
+    let (progress_tx, progress_rx) = if progress.is_some() {
+        let (tx, rx) = tokio::sync::mpsc::channel::<u64>(256);
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
+    let handle = tokio::task::spawn_blocking(move || -> Result<[u8; 8]> {
+        let mut condensed_mac = mega::MegaCondensedMac::new(&aes_key);
+        #[cfg(not(unix))]
+        let mut file = std::fs::File::open(&final_path)?;
+        #[cfg(unix)]
+        let file = std::fs::File::open(&final_path)?;
+        let mut buffer = vec![0; REVALIDATION_BUFFER_BYTES];
+        for boundary in mega::mega_chunk_boundaries_iter(file_size) {
+            let chunk_mac = compute_chunk_mac_blocking(
+                boundary,
+                &aes_key,
+                aes_iv,
+                &mut buffer,
+                None,
+                |offset, read_buffer| {
+                    #[cfg(unix)]
+                    {
+                        read_exact_at_std_file(&file, offset, read_buffer)
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        read_exact_at_std_file(&mut file, offset, read_buffer)
+                    }
+                },
+                |read_len| {
+                    if let Some(tx) = progress_tx.as_ref() {
+                        let _ = tx.blocking_send(read_len);
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(|error| match error {
+                ChunkMacError::Cancelled => Error::Cancelled,
+                ChunkMacError::Io(io_error) => Error::Io(io_error),
+            })?;
+            condensed_mac.update_chunk_mac(&chunk_mac);
+        }
+        Ok(condensed_mac.finalize())
+    });
 
-    if let Some((name, progress)) = progress {
-        for bytes_delta in progress_deltas {
+    if let (Some((name, progress)), Some(mut rx)) = (progress, progress_rx) {
+        while let Some(bytes_delta) = rx.recv().await {
             progress.on_progress(name, crate::core::ProgressDelta::local(bytes_delta));
         }
     }
 
-    Ok(condensed_mac)
+    handle
+        .await
+        .map_err(|error| Error::Io(std::io::Error::other(error)))?
 }
 
 impl<F: FileSystem> Downloader<F> {

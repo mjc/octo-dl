@@ -35,8 +35,29 @@ impl<'a> PackageDisplayStats<'a> {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn new(app: &'a App, package_id: PackageId) -> Self {
         Self::from_files(app, app.core_state.package_files(&package_id))
+    }
+
+    pub(super) fn collect_for_packages(
+        app: &'a App,
+        package_ids: impl IntoIterator<Item = PackageId>,
+    ) -> rustc_hash::FxHashMap<PackageId, Self> {
+        let mut stats_by_package = rustc_hash::FxHashMap::<PackageId, Self>::default();
+        for package_id in package_ids {
+            stats_by_package
+                .entry(package_id)
+                .or_insert_with(Self::empty);
+        }
+        if !stats_by_package.is_empty() {
+            for file in app.core_state.files().values() {
+                if let Some(stats) = stats_by_package.get_mut(&file.package_id) {
+                    stats.record_file(app, file);
+                }
+            }
+        }
+        stats_by_package
     }
 
     pub(super) fn from_files(app: &'a App, files: impl IntoIterator<Item = &'a FileState>) -> Self {

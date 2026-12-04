@@ -221,6 +221,22 @@ impl DashboardView for App {
         limit: usize,
         render: &mut dyn FnMut(usize, Option<DashboardRowView<'_>>),
     ) {
+        let visible_package_stats = PackageDisplayStats::collect_for_packages(
+            self,
+            self.cached_visible_rows()
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .filter_map(|row| match row {
+                    TuiRow::Package(package_id)
+                        if self.core_state.packages().contains_key(package_id) =>
+                    {
+                        Some(*package_id)
+                    }
+                    _ => None,
+                }),
+        );
+
         for (row_index, row) in self
             .cached_visible_rows()
             .iter()
@@ -228,83 +244,92 @@ impl DashboardView for App {
             .skip(offset)
             .take(limit)
         {
-            match row {
+            let row_view = match row {
                 TuiRow::Package(package_id) => {
-                    let Some(package) = self.core_state.packages().get(package_id) else {
-                        render(row_index, None);
-                        continue;
-                    };
-                    let stats = PackageDisplayStats::new(self, *package_id);
-                    let package_status = package.status();
-                    let expanded = self.is_package_expanded(package_id, package_status.is_failed());
-                    render(
-                        row_index,
-                        Some(DashboardRowView::Package(DashboardPackageView {
-                            display_name: &package.display_name,
-                            folder_label: stats.folder_label(),
-                            status: package_status,
-                            active: stats.active(),
-                            present_files: stats.present_files,
-                            completed_files: stats.completed_files,
-                            downloaded_bytes: stats.downloaded_bytes,
-                            total_bytes: stats.total_bytes,
-                            percent: percent(stats.downloaded_bytes, stats.total_bytes),
-                            expanded,
-                            speed_label: stats.activity_label(package_status),
-                        })),
-                    );
+                    self.dashboard_package_row_view(*package_id, &visible_package_stats)
                 }
                 TuiRow::File {
                     package_id,
                     file_id,
-                } => {
-                    let Some(file) = self.visible_file_ref(file_id) else {
-                        render(row_index, None);
-                        continue;
-                    };
-                    let status = if self.is_verification_active(file.id()) {
-                        DashboardFileStatusView::Verifying
-                    } else {
-                        match file.status_ref() {
-                            crate::tui::app::VisibleFileStatusRef::Queued => {
-                                DashboardFileStatusView::Queued
-                            }
-                            crate::tui::app::VisibleFileStatusRef::Downloading => {
-                                DashboardFileStatusView::Downloading
-                            }
-                            crate::tui::app::VisibleFileStatusRef::Complete => {
-                                DashboardFileStatusView::Complete
-                            }
-                            crate::tui::app::VisibleFileStatusRef::Error(message) => {
-                                DashboardFileStatusView::Error(message)
-                            }
-                        }
-                    };
-                    let has_package = self.core_state.files().contains_key(file_id)
-                        || self
-                            .overlay_files
-                            .get(file_id)
-                            .and_then(|overlay| overlay.source_url())
-                            .is_some();
-                    let include_package = package_id.is_none() && has_package;
-                    let package_label = include_package
-                        .then(|| package_label_for_file_ref(self, file_id))
-                        .flatten();
-                    render(
-                        row_index,
-                        Some(DashboardRowView::File(DashboardFileView {
-                            name: file.name(),
-                            size: file.size(),
-                            downloaded: file.downloaded(),
-                            speed: self.file_speed(file_id),
-                            status,
-                            include_package,
-                            package_label,
-                        })),
-                    );
+                } => self.dashboard_file_row_view(*package_id, file_id),
+            };
+            render(row_index, row_view);
+        }
+    }
+}
+
+impl App {
+    fn dashboard_package_row_view<'a>(
+        &'a self,
+        package_id: crate::core::PackageId,
+        visible_package_stats: &rustc_hash::FxHashMap<
+            crate::core::PackageId,
+            PackageDisplayStats<'a>,
+        >,
+    ) -> Option<DashboardRowView<'a>> {
+        let package = self.core_state.packages().get(&package_id)?;
+        let stats = visible_package_stats
+            .get(&package_id)
+            .copied()
+            .unwrap_or_else(PackageDisplayStats::empty);
+        let package_status = package.status();
+        let expanded = self.is_package_expanded(&package_id, package_status.is_failed());
+        Some(DashboardRowView::Package(DashboardPackageView {
+            display_name: &package.display_name,
+            folder_label: stats.folder_label(),
+            status: package_status,
+            active: stats.active(),
+            present_files: stats.present_files,
+            completed_files: stats.completed_files,
+            downloaded_bytes: stats.downloaded_bytes,
+            total_bytes: stats.total_bytes,
+            percent: percent(stats.downloaded_bytes, stats.total_bytes),
+            expanded,
+            speed_label: stats.activity_label(package_status),
+        }))
+    }
+
+    fn dashboard_file_row_view<'a>(
+        &'a self,
+        package_id: Option<crate::core::PackageId>,
+        file_id: &'a crate::core::FileId,
+    ) -> Option<DashboardRowView<'a>> {
+        let file = self.visible_file_ref(file_id)?;
+        let status = if self.is_verification_active(file.id()) {
+            DashboardFileStatusView::Verifying
+        } else {
+            match file.status_ref() {
+                crate::tui::app::VisibleFileStatusRef::Queued => DashboardFileStatusView::Queued,
+                crate::tui::app::VisibleFileStatusRef::Downloading => {
+                    DashboardFileStatusView::Downloading
+                }
+                crate::tui::app::VisibleFileStatusRef::Complete => {
+                    DashboardFileStatusView::Complete
+                }
+                crate::tui::app::VisibleFileStatusRef::Error(message) => {
+                    DashboardFileStatusView::Error(message)
                 }
             }
-        }
+        };
+        let has_package = self.core_state.files().contains_key(file_id)
+            || self
+                .overlay_files
+                .get(file_id)
+                .and_then(|overlay| overlay.source_url())
+                .is_some();
+        let include_package = package_id.is_none() && has_package;
+        let package_label = include_package
+            .then(|| package_label_for_file_ref(self, file_id))
+            .flatten();
+        Some(DashboardRowView::File(DashboardFileView {
+            name: file.name(),
+            size: file.size(),
+            downloaded: file.downloaded(),
+            speed: self.file_speed(file_id),
+            status,
+            include_package,
+            package_label,
+        }))
     }
 }
 
@@ -629,38 +654,25 @@ fn draw_dashboard_view<V: DashboardView + ?Sized>(
         );
     }
 
+    let activity_counts = view.activity_counts();
     let show_url_input = !read_only && view.popup() == Popup::None && chrome.url_input_active;
     if show_url_input {
-        let url_block = Block::default()
-            .title(" Add URL(s): editing ")
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Yellow));
-        let url_inner = url_block.inner(layout.progress);
-        let (url_value, cursor_col) =
-            focused_url_input_view(chrome.url_input, chrome.url_input_cursor, url_inner.width);
-        frame.render_widget(
-            Paragraph::new(url_value)
-                .block(url_block)
-                .style(Style::default().fg(Color::White)),
-            layout.progress,
-        );
-        if let Some(cursor_col) = cursor_col
-            && url_inner.height > 0
-        {
-            frame.set_cursor_position(Position::new(url_inner.x + cursor_col, url_inner.y));
-        }
+        render_dashboard_url_input(frame, chrome, layout.progress);
     } else {
-        render_aggregate_progress(frame, view, layout.progress);
+        render_aggregate_progress(frame, view, activity_counts, layout.progress);
     }
 
     draw_dashboard_list_view(frame, view, viewport, layout.list);
 
-    let status_line = Paragraph::new(Line::from(dashboard_status_line_view_with_override(
-        view,
-        layout.status.width,
-        viewport.selected,
-        chrome.status_override,
-    )))
+    let status_line = Paragraph::new(Line::from(
+        dashboard_status_line_view_with_counts_and_override(
+            view,
+            activity_counts,
+            layout.status.width,
+            viewport.selected,
+            chrome.status_override,
+        ),
+    ))
     .style(Style::default().fg(Color::White));
     frame.render_widget(status_line, layout.status);
 
@@ -689,6 +701,27 @@ pub(super) fn draw_dashboard_file_list(
     let visible_height = usize::from(block.inner(area).height);
     let viewport = sync_list_viewport(list_state, state.rows.len(), visible_height);
     draw_dashboard_list_view(frame, state, viewport, area);
+}
+
+fn render_dashboard_url_input(frame: &mut Frame, chrome: &DashboardChrome<'_>, area: Rect) {
+    let url_block = Block::default()
+        .title(" Add URL(s): editing ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow));
+    let url_inner = url_block.inner(area);
+    let (url_value, cursor_col) =
+        focused_url_input_view(chrome.url_input, chrome.url_input_cursor, url_inner.width);
+    frame.render_widget(
+        Paragraph::new(url_value)
+            .block(url_block)
+            .style(Style::default().fg(Color::White)),
+        area,
+    );
+    if let Some(cursor_col) = cursor_col
+        && url_inner.height > 0
+    {
+        frame.set_cursor_position(Position::new(url_inner.x + cursor_col, url_inner.y));
+    }
 }
 
 fn draw_dashboard_list_view<V: DashboardView + ?Sized>(
@@ -757,7 +790,12 @@ fn draw_dashboard_list_view<V: DashboardView + ?Sized>(
     clippy::cast_sign_loss,
     reason = "A floating-point ratio keeps Ratatui's gauge and percent label consistent"
 )]
-fn render_aggregate_progress<V: DashboardView + ?Sized>(frame: &mut Frame, view: &V, area: Rect) {
+fn render_aggregate_progress<V: DashboardView + ?Sized>(
+    frame: &mut Frame,
+    view: &V,
+    counts: DashboardActivityCounts,
+    area: Rect,
+) {
     let totals = view.totals();
     let ratio = if totals.total_size > 0 {
         (totals.total_downloaded as f64 / totals.total_size as f64).min(1.0)
@@ -769,7 +807,7 @@ fn render_aggregate_progress<V: DashboardView + ?Sized>(frame: &mut Frame, view:
         .block(Block::default().borders(Borders::ALL))
         .gauge_style(Style::default().fg(Color::Green))
         .ratio(ratio)
-        .label(aggregate_progress_label_view(view, pct, area.width));
+        .label(aggregate_progress_label_view(view, counts, pct, area.width));
     frame.render_widget(gauge, area);
 }
 
@@ -1451,6 +1489,7 @@ const fn percent(downloaded: u64, size: u64) -> u64 {
 
 fn aggregate_progress_label_view<V: DashboardView + ?Sized>(
     view: &V,
+    counts: DashboardActivityCounts,
     pct: u16,
     width: u16,
 ) -> String {
@@ -1461,7 +1500,7 @@ fn aggregate_progress_label_view<V: DashboardView + ?Sized>(
     push_byte_label(&mut bytes, totals.total_downloaded);
     bytes.push_str(" / ");
     push_byte_label(&mut bytes, totals.total_size);
-    let transfer = aggregate_transfer_label_view(view);
+    let transfer = aggregate_transfer_label_view(view, counts);
     let mut full = String::with_capacity(32 + bytes.len() + transfer.len());
     let _ = write!(
         full,
@@ -1485,10 +1524,13 @@ fn aggregate_progress_label_view<V: DashboardView + ?Sized>(
     truncate_end(&shortest, usize::from(width.saturating_sub(2)))
 }
 
-fn aggregate_transfer_label_view<V: DashboardView + ?Sized>(view: &V) -> String {
+fn aggregate_transfer_label_view<V: DashboardView + ?Sized>(
+    view: &V,
+    counts: DashboardActivityCounts,
+) -> String {
     let totals = view.totals();
     if totals.current_speed == 0 {
-        return aggregate_activity_label_view(view);
+        return aggregate_activity_label_view(totals.current_speed, counts);
     }
     let mut speed = String::with_capacity(byte_label_width(totals.current_speed) + 2);
     push_byte_label(&mut speed, totals.current_speed);
@@ -1506,9 +1548,8 @@ fn aggregate_transfer_label_view<V: DashboardView + ?Sized>(view: &V) -> String 
     label
 }
 
-fn aggregate_activity_label_view<V: DashboardView + ?Sized>(view: &V) -> String {
-    let counts = view.activity_counts();
-    if view.totals().current_speed > 0 || counts.downloading > 0 || counts.verifying > 0 {
+fn aggregate_activity_label_view(current_speed: u64, counts: DashboardActivityCounts) -> String {
+    if current_speed > 0 || counts.downloading > 0 || counts.verifying > 0 {
         return "active".to_string();
     }
     if counts.queued > 0 {
@@ -1628,16 +1669,22 @@ pub(super) fn dashboard_status_line_view<V: DashboardView + ?Sized>(
     width: u16,
     selected: Option<usize>,
 ) -> Vec<Span<'static>> {
-    dashboard_status_line_view_with_override(view, width, selected, None)
+    dashboard_status_line_view_with_counts_and_override(
+        view,
+        view.activity_counts(),
+        width,
+        selected,
+        None,
+    )
 }
 
-pub(super) fn dashboard_status_line_view_with_override<V: DashboardView + ?Sized>(
+pub(super) fn dashboard_status_line_view_with_counts_and_override<V: DashboardView + ?Sized>(
     view: &V,
+    counts: DashboardActivityCounts,
     width: u16,
     selected: Option<usize>,
     status_override: Option<&str>,
 ) -> Vec<Span<'static>> {
-    let counts = view.activity_counts();
     let totals = view.totals();
     let selected_error = selected.and_then(|index| view.selected_error_message(index));
     status_line_policy(
