@@ -15,8 +15,8 @@ use crate::{
     ServiceConfig, SessionStats, SessionStatsBuilder,
     config::CredentialKey,
     core::{
-        PackageId, PackageKey, PackageSnapshot, ProgressDelta, SavedCredentials, SessionRunStatus,
-        SessionSnapshot, SessionUrlSnapshot, build_restart_snapshot,
+        FileId, PackageId, PackageKey, PackageSnapshot, ProgressDelta, SavedCredentials,
+        SessionRunStatus, SessionSnapshot, SessionUrlSnapshot, build_restart_snapshot,
     },
     download::build_http_client,
     format_bytes, format_duration,
@@ -29,48 +29,68 @@ const SEPARATOR: &str = "──────────────────�
 // CLI Configuration
 // ============================================================================
 
-struct CliConfig {
-    urls: Vec<String>,
-    dlc_files: Vec<String>,
-    download_config: DownloadConfig,
-    download_overrides: CliDownloadOverrides,
-    config_path: Option<PathBuf>,
-    resume: bool,
-    help: bool,
-}
-
-#[derive(Default)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct CliDownloadOverrides {
     chunks_per_file: Option<std::num::NonZeroUsize>,
     concurrent_files: Option<std::num::NonZeroUsize>,
-    force_overwrite: Option<bool>,
+    force_overwrite: bool,
 }
 
 impl CliDownloadOverrides {
-    const fn apply_to(&self, config: &mut DownloadConfig) {
+    fn to_download_config(self) -> DownloadConfig {
+        let mut config = DownloadConfig::default();
+        self.apply_to(&mut config);
+        config
+    }
+
+    const fn apply_to(self, config: &mut DownloadConfig) {
         if let Some(chunks) = self.chunks_per_file {
             config.chunks_per_file = chunks;
         }
         if let Some(concurrent) = self.concurrent_files {
             config.concurrent_files = concurrent;
         }
-        if let Some(force) = self.force_overwrite {
-            config.force_overwrite = force;
+        if self.force_overwrite {
+            config.force_overwrite = true;
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CliAction {
+    Help,
+    Resume {
+        urls: Vec<String>,
+        dlc_files: Vec<String>,
+    },
+    Download {
+        urls: Vec<String>,
+        dlc_files: Vec<String>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CliOptions {
+    action: CliAction,
+    overrides: CliDownloadOverrides,
+}
+
+struct CliDownloadItem<'a> {
+    file_id: FileId,
+    item: DownloadItem<'a>,
 }
 
 struct CliPackageFiles<'a> {
     id: PackageId,
     display_name: String,
-    files: Vec<DownloadItem<'a>>,
+    files: Vec<CliDownloadItem<'a>>,
     skipped: usize,
     partial: usize,
 }
 
 impl CliPackageFiles<'_> {
     fn total_size(&self) -> u64 {
-        self.files.iter().map(|item| item.node.size()).sum()
+        self.files.iter().map(|entry| entry.item.node.size()).sum()
     }
 }
 
@@ -86,12 +106,12 @@ fn merge_cli_package_files<'a>(
             let mut known_paths = existing
                 .files
                 .iter()
-                .map(|item| item.path.as_str())
+                .map(|entry| entry.item.path.as_str())
                 .collect::<HashSet<_>>();
             package
                 .files
                 .iter()
-                .map(|item| known_paths.insert(item.path.as_str()))
+                .map(|entry| known_paths.insert(entry.item.path.as_str()))
                 .collect::<Vec<_>>()
         };
         existing.files.extend(
@@ -99,7 +119,7 @@ fn merge_cli_package_files<'a>(
                 .files
                 .into_iter()
                 .zip(keep_flags)
-                .filter_map(|(item, keep)| keep.then_some(item)),
+                .filter_map(|(entry, keep)| keep.then_some(entry)),
         );
         existing.skipped += package.skipped;
         existing.partial += package.partial;
@@ -123,9 +143,12 @@ fn deduplicate_source_urls(urls: &mut Vec<String>) {
     urls.extend(seen);
 }
 
-fn effective_resume_config(saved: &DownloadConfig, cli: &CliConfig) -> DownloadConfig {
+fn effective_resume_config(
+    saved: &DownloadConfig,
+    overrides: CliDownloadOverrides,
+) -> DownloadConfig {
     let mut effective = saved.clone();
-    cli.download_overrides.apply_to(&mut effective);
+    overrides.apply_to(&mut effective);
     effective
 }
 
@@ -354,8 +377,12 @@ fn print_file_list(packages: &[CliPackageFiles<'_>]) {
     for package in packages {
         println!("Package: {}", package.display_name);
 
-        for item in &package.files {
-            println!("  {} ({})", item.path, format_bytes(item.node.size()));
+        for entry in &package.files {
+            println!(
+                "  {} ({})",
+                entry.item.path,
+                format_bytes(entry.item.node.size())
+            );
         }
 
         println!(
@@ -424,21 +451,6 @@ fn print_summary(stats: &SessionStats) {
     println!("{SEPARATOR}");
 }
 
-fn ensure_session_url<'a>(
-    session: &'a mut SessionSnapshot,
-    url: &str,
-) -> &'a mut SessionUrlSnapshot {
-    if let Some(index) = session.urls.iter().position(|entry| entry.url == url) {
-        return &mut session.urls[index];
-    }
-    let index = session.urls.len();
-    session.urls.push(SessionUrlSnapshot {
-        url: url.to_string(),
-        error: None,
-    });
-    &mut session.urls[index]
-}
-
 fn persist_session(session: &mut SessionSnapshot) -> crate::Result<()> {
     session.save()?;
     *session = SessionSnapshot::load(&session.state_path())?;
@@ -472,7 +484,14 @@ async fn collect_cli_batch<'a>(
             CliPackageFiles {
                 id: source.package_id,
                 display_name: source.package_display_name,
-                files: inspected.to_download.into_iter().map(|c| c.item).collect(),
+                files: inspected
+                    .to_download
+                    .into_iter()
+                    .map(|c| CliDownloadItem {
+                        file_id: FileId::for_remote_file(url, c.item.node.handle()),
+                        item: c.item,
+                    })
+                    .collect(),
                 skipped: inspected.skipped + source.filtered_out,
                 partial: inspected.partial,
             },
@@ -518,20 +537,20 @@ fn register_cli_package_in_session(
             .collect::<HashSet<_>>();
         let mut seen_handles = HashSet::new();
         let mut additions = Vec::new();
-        for item in &package.files {
-            let handle = item.node.handle();
-            if !legacy_paths.contains(item.path.as_str()) && seen_handles.insert(handle) {
-                let remote_id = crate::core::FileId::for_remote_file(source_url, handle);
-                if !existing_ids.contains(remote_id.as_str()) {
-                    legacy_paths.insert(item.path.as_str());
-                    additions.push(crate::core::queued_file_snapshot(
-                        remote_id,
-                        package.id,
-                        source_url.to_string(),
-                        item.path.clone(),
-                        item.node.size(),
-                    ));
-                }
+        for entry in &package.files {
+            let handle = entry.item.node.handle();
+            if !legacy_paths.contains(entry.item.path.as_str())
+                && seen_handles.insert(handle)
+                && !existing_ids.contains(entry.file_id.as_str())
+            {
+                legacy_paths.insert(entry.item.path.as_str());
+                additions.push(crate::core::queued_file_snapshot(
+                    entry.file_id.clone(),
+                    package.id,
+                    source_url.to_string(),
+                    entry.item.path.clone(),
+                    entry.item.node.size(),
+                ));
             }
         }
         additions
@@ -591,12 +610,12 @@ async fn collect_and_register_cli_packages<'a>(
 
 async fn run_cli_downloads(
     downloader: &crate::Downloader,
-    all_files: &[DownloadItem<'_>],
+    all_files: &[CliDownloadItem<'_>],
     total_skipped: usize,
     session: &mut SessionSnapshot,
 ) -> crate::Result<bool> {
     let progress = MultiProgress::new();
-    let total_size = all_files.iter().map(|item| item.node.size()).sum();
+    let total_size = all_files.iter().map(|entry| entry.item.node.size()).sum();
     let total_bar = progress.add(make_total_progress_bar(total_size));
     total_bar.enable_steady_tick(Duration::from_millis(250));
     let cli_progress = Arc::new(CliDownloadProgress::new(
@@ -638,7 +657,7 @@ fn finalize_cli_session(
 
 async fn download_all(
     downloader: &crate::Downloader,
-    files: &[DownloadItem<'_>],
+    files: &[CliDownloadItem<'_>],
     progress: &Arc<CliDownloadProgress>,
     builder: &mut SessionStatsBuilder,
     session_state: &mut SessionSnapshot,
@@ -651,15 +670,20 @@ async fn download_all(
     let progress_ref = &progress_trait;
 
     let mut downloads = stream::iter(files)
-        .map(|item| async move {
-            let result =
-                Box::pin(downloader.download_file(item.node, &item.path, progress_ref, None)).await;
-            (item.path.as_str(), result)
+        .map(|entry| async move {
+            let result = Box::pin(downloader.download_file(
+                entry.item.node,
+                &entry.item.path,
+                progress_ref,
+                None,
+            ))
+            .await;
+            (&entry.file_id, entry.item.path.as_str(), result)
         })
         .buffer_unordered(downloader.config().concurrent_files.get());
 
     let mut had_failures = false;
-    while let Some((path, result)) = downloads.next().await {
+    while let Some((file_id, path, result)) = downloads.next().await {
         let error_message = match result {
             Ok(file_stats) => {
                 builder.add_download(&file_stats);
@@ -671,15 +695,10 @@ async fn download_all(
                 Some(e.to_string())
             }
         };
-        let file_id = session_state
-            .iter_files()
-            .find(|file| file.path == path)
-            .map(|file| file.id.clone());
-        let file_id = file_id.as_ref().map_or(path, crate::core::FileId::as_str);
         if let Some(error) = error_message.as_deref() {
-            session_state.mark_file_error_by_id_or_path(file_id, path, error);
+            session_state.mark_file_error_by_id_or_path(file_id.as_str(), path, error);
         } else {
-            session_state.mark_file_complete_by_id_or_path(file_id, path);
+            session_state.mark_file_complete_by_id_or_path(file_id.as_str(), path);
         }
         if let Err(error) = session_state.save() {
             log::warn!("Failed to persist CLI session progress: {error}");
@@ -696,30 +715,27 @@ async fn download_all(
 // CLI Parsing
 // ============================================================================
 
-fn parse_args<I>(args: I) -> Result<CliConfig, String>
+fn parse_args<I>(args: I) -> Result<CliOptions, String>
 where
     I: IntoIterator<Item = String>,
 {
     let mut urls = Vec::new();
     let mut dlc_files = Vec::new();
-    let mut chunks_per_file = None;
-    let mut concurrent_files = None;
-    let mut force_overwrite = None;
+    let mut overrides = CliDownloadOverrides::default();
     let mut resume = false;
     let mut help = false;
-    let mut config_path = None;
 
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-j" | "--chunks" => {
-                chunks_per_file = Some(parse_positive_number(&mut args, &arg)?);
+                overrides.chunks_per_file = Some(parse_positive_number(&mut args, &arg)?);
             }
             "-p" | "--parallel" => {
-                concurrent_files = Some(parse_positive_number(&mut args, &arg)?);
+                overrides.concurrent_files = Some(parse_positive_number(&mut args, &arg)?);
             }
             "-f" | "--force" => {
-                force_overwrite = Some(true);
+                overrides.force_overwrite = true;
             }
             "-r" | "--resume" => {
                 resume = true;
@@ -728,16 +744,6 @@ where
                 help = true;
                 break;
             }
-            "--config" => {
-                config_path = Some(PathBuf::from(
-                    args.next()
-                        .ok_or_else(|| "--config requires a path".to_string())?,
-                ));
-            }
-            flag if crate::cli_flags::GLOBAL_VALUE_FLAGS.contains(&flag) => {
-                let _ = args.next(); // consume the value
-            }
-            flag if crate::cli_flags::GLOBAL_BARE_FLAGS.contains(&flag) => {}
             _ if !arg.starts_with('-') => match DownloadSource::parse(&arg) {
                 Ok(DownloadSource::Mega(url)) => urls.push(url.into_string()),
                 Ok(DownloadSource::Dlc(path)) => dlc_files.push(path.into_string()),
@@ -753,23 +759,15 @@ where
 
     deduplicate_source_urls(&mut urls);
 
-    let download_overrides = CliDownloadOverrides {
-        chunks_per_file,
-        concurrent_files,
-        force_overwrite,
+    let action = if help {
+        CliAction::Help
+    } else if resume {
+        CliAction::Resume { urls, dlc_files }
+    } else {
+        CliAction::Download { urls, dlc_files }
     };
-    let mut download_config = DownloadConfig::default();
-    download_overrides.apply_to(&mut download_config);
 
-    Ok(CliConfig {
-        urls,
-        dlc_files,
-        download_config,
-        download_overrides,
-        config_path,
-        resume,
-        help,
-    })
+    Ok(CliOptions { action, overrides })
 }
 
 fn parse_positive_number<I>(args: &mut I, flag: &str) -> Result<std::num::NonZeroUsize, String>
@@ -829,75 +827,82 @@ fn get_credentials() -> crate::Result<(String, String, Option<String>)> {
 ///
 /// # Errors
 /// Returns an error if download operations fail or configuration loading fails.
-pub async fn run() -> crate::Result<()> {
-    let mut config = parse_args(std::env::args().skip(1)).map_err(crate::Error::Download)?;
-    if config.help {
-        print_usage();
-        return Ok(());
-    }
-
-    // Check for resumable session
-    if config.resume {
-        if let Some(session) = SessionSnapshot::latest() {
-            println!(
-                "Resuming session {} ({} files, {} completed)",
-                session.id,
-                session.file_count(),
-                session.completed_count()
-            );
-            let credential_key =
-                load_cli_resume_key(&session.credentials, config.config_path.as_deref())?;
-            return resume_session(session, &config, &credential_key).await;
-        }
-        println!("No resumable session found, starting fresh.");
-    } else if config.urls.is_empty() && config.dlc_files.is_empty() {
-        // Check if there's a session to resume
-        if let Some(session) = SessionSnapshot::latest() {
-            println!(
-                "Found incomplete session: {} ({} remaining files)",
-                session.id,
-                session.remaining_count()
-            );
-            println!("Use --resume to continue, or provide URLs to start a new session.");
+pub async fn run(args: Vec<String>, config_path: Option<PathBuf>) -> crate::Result<()> {
+    let options = parse_args(args).map_err(crate::Error::Download)?;
+    let (mut urls, dlc_files) = match options.action {
+        CliAction::Help => {
+            print_usage();
             return Ok(());
         }
-        print_usage();
-        return Err(crate::Error::Download(
-            "no download URLs or DLC files provided".to_string(),
-        ));
-    }
+        CliAction::Resume { urls, dlc_files } => {
+            if let Some(session) = SessionSnapshot::latest() {
+                println!(
+                    "Resuming session {} ({} files, {} completed)",
+                    session.id,
+                    session.file_count(),
+                    session.completed_count()
+                );
+                let credential_key =
+                    load_cli_resume_key(&session.credentials, config_path.as_deref())?;
+                return resume_session(session, options.overrides, &credential_key).await;
+            }
+            if urls.is_empty() && dlc_files.is_empty() {
+                println!("No resumable session found.");
+                return Ok(());
+            }
+            println!("No resumable session found, starting fresh.");
+            (urls, dlc_files)
+        }
+        CliAction::Download { urls, dlc_files } => {
+            if urls.is_empty() && dlc_files.is_empty() {
+                if let Some(session) = SessionSnapshot::latest() {
+                    println!(
+                        "Found incomplete session: {} ({} remaining files)",
+                        session.id,
+                        session.remaining_count()
+                    );
+                    println!("Use --resume to continue, or provide URLs to start a new session.");
+                    return Ok(());
+                }
+                print_usage();
+                return Err(crate::Error::Download(
+                    "no download URLs or DLC files provided".to_string(),
+                ));
+            }
+            (urls, dlc_files)
+        }
+    };
 
-    let credential_key = load_cli_credential_key(config.config_path.as_deref())?;
+    let credential_key = load_cli_credential_key(config_path.as_deref())?;
 
     let (email, password, mfa) = get_credentials()?;
 
     let http = build_http_client()?;
 
     // Process DLC files before logging in
-    if !config.dlc_files.is_empty() {
+    if !dlc_files.is_empty() {
         println!("Processing DLC files...\n");
         let dlc_cache = DlcKeyCache::new();
-        for dlc_path in &config.dlc_files {
+        for dlc_path in &dlc_files {
             print!("  {dlc_path} ... ");
-            let urls = crate::parse_dlc_file(dlc_path, &http, &dlc_cache)
+            let expanded_urls = crate::parse_dlc_file(dlc_path, &http, &dlc_cache)
                 .await
                 .inspect_err(|_| println!())?;
-            println!("{} MEGA link(s)", urls.len());
-            config.urls.extend(urls);
+            println!("{} MEGA link(s)", expanded_urls.len());
+            urls.extend(expanded_urls);
         }
-        deduplicate_source_urls(&mut config.urls);
+        deduplicate_source_urls(&mut urls);
         println!();
     }
 
-    let mut fresh_download_config = config.download_config;
+    let mut fresh_download_config = options.overrides.to_download_config();
     prepare_cli_download_root(&mut fresh_download_config)?;
 
     let mut session_state = SessionSnapshot::new(
         fresh_download_config.clone(),
         SavedCredentials::encrypt_with_key(&email, &password, None, &credential_key),
     );
-    session_state.urls = config
-        .urls
+    session_state.urls = urls
         .iter()
         .map(|url| SessionUrlSnapshot {
             url: url.clone(),
@@ -912,12 +917,10 @@ pub async fn run() -> crate::Result<()> {
         mfa.as_deref(),
         fresh_download_config,
         &mut session_state,
-        config
-            .urls
-            .iter()
+        urls.iter()
             .enumerate()
             .map(|(index, url)| (index, url.as_str())),
-        FetchUrlUpdate::EnsureByUrl,
+        false,
         |_, _| true,
     )
     .await
@@ -926,10 +929,10 @@ pub async fn run() -> crate::Result<()> {
 /// Resume a previous incomplete session.
 async fn resume_session(
     mut session: SessionSnapshot,
-    config: &CliConfig,
+    overrides: CliDownloadOverrides,
     credential_key: &CredentialKey,
 ) -> crate::Result<()> {
-    let mut resume_config = effective_resume_config(&session.config, config);
+    let mut resume_config = effective_resume_config(&session.config, overrides);
     prepare_cli_download_root(&mut resume_config)?;
     session.config.clone_from(&resume_config);
     let restart = build_restart_snapshot(&session)?;
@@ -968,7 +971,7 @@ async fn resume_session(
         remaining_urls
             .iter()
             .map(|(index, url)| (*index, url.as_str())),
-        FetchUrlUpdate::ByOriginalIndex,
+        true,
         |url, item| {
             should_collect_resumable_item(
                 url,
@@ -980,12 +983,6 @@ async fn resume_session(
         },
     )
     .await
-}
-
-#[derive(Clone, Copy)]
-enum FetchUrlUpdate {
-    EnsureByUrl,
-    ByOriginalIndex,
 }
 
 #[expect(
@@ -1000,7 +997,7 @@ async fn execute_cli_session<'a, I>(
     download_config: DownloadConfig,
     session_state: &mut SessionSnapshot,
     sources: I,
-    url_update: FetchUrlUpdate,
+    is_resume: bool,
     keep_file: impl FnMut(&str, &DownloadItem<'_>) -> bool,
 ) -> crate::Result<()>
 where
@@ -1032,15 +1029,8 @@ where
                 Some(error)
             }
         };
-        match url_update {
-            FetchUrlUpdate::EnsureByUrl => {
-                ensure_session_url(session_state, url).error = error;
-            }
-            FetchUrlUpdate::ByOriginalIndex => {
-                if let Some(entry) = session_state.urls.get_mut(idx) {
-                    entry.error = error;
-                }
-            }
+        if let Some(entry) = session_state.urls.get_mut(idx) {
+            entry.error = error;
         }
     }
 
@@ -1057,17 +1047,13 @@ where
     print_file_list(&package_files);
 
     let total_skipped: usize = package_files.iter().map(|package| package.skipped).sum();
-    let all_files: Vec<DownloadItem> = package_files
+    let all_files: Vec<CliDownloadItem> = package_files
         .into_iter()
         .flat_map(|package| package.files)
         .collect();
 
     if all_files.is_empty() {
-        let print_all_done = match url_update {
-            FetchUrlUpdate::ByOriginalIndex => true,
-            FetchUrlUpdate::EnsureByUrl => total_skipped > 0,
-        };
-        if !had_fetch_failures && print_all_done {
+        if !had_fetch_failures && (is_resume || total_skipped > 0) {
             println!("All files already downloaded.");
         }
         return finalize_cli_session(session_state, had_fetch_failures, false);
@@ -1099,614 +1085,5 @@ where
     fetched
 }
 
-// ============================================================================
-// Tests
-// ============================================================================
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::{
-        CurrentDirGuard, FileFixtureStatus, UrlFixtureStatus, push_file, session_snapshot,
-    };
-
-    #[test]
-    fn progress_bar_creation() {
-        let bar = make_progress_bar(1000, "test.txt");
-        assert_eq!(bar.length(), Some(1000));
-    }
-
-    #[test]
-    fn malformed_numeric_cli_values_are_rejected() {
-        let error = parse_args(["--parallel", "not-a-number"].map(str::to_string))
-            .err()
-            .expect("malformed parallel value should be rejected");
-        assert!(error.contains("--parallel requires a positive integer"));
-
-        let error = parse_args(["--chunks", "0"].map(str::to_string))
-            .err()
-            .expect("zero chunks value should be rejected");
-        assert!(error.contains("--chunks requires a positive integer"));
-    }
-
-    #[test]
-    fn cli_source_boundary_normalizes_and_types_inputs() {
-        let config =
-            parse_args(["https://mega.nz/#F!folder!key", "./links.DLC"].map(str::to_string))
-                .expect("supported sources should parse");
-
-        assert_eq!(config.urls, ["https://mega.nz/folder/folder#key"]);
-        assert_eq!(config.dlc_files, ["./links.DLC"]);
-    }
-
-    #[test]
-    fn cli_preserves_explicit_service_config_path_for_session_credentials() {
-        let config = parse_args(["--config", "/tmp/octo-config.toml"].map(str::to_string))
-            .expect("global config path should be accepted by the CLI parser");
-        assert_eq!(
-            config.config_path.as_deref(),
-            Some(Path::new("/tmp/octo-config.toml"))
-        );
-    }
-
-    #[test]
-    fn duplicate_direct_sources_are_admitted_once() {
-        let config = parse_args(
-            [
-                "https://mega.nz/file/abc#key",
-                "https://mega.nz/file/abc#key",
-            ]
-            .map(str::to_string),
-        )
-        .expect("duplicate source inputs should be accepted");
-
-        assert_eq!(config.urls, ["https://mega.nz/file/abc#key"]);
-    }
-
-    #[test]
-    fn source_deduplication_preserves_first_seen_order_across_expansions() {
-        let mut urls = vec![
-            "https://mega.nz/file/one#key".to_string(),
-            "https://mega.nz/file/two#key".to_string(),
-            "https://mega.nz/file/one#key".to_string(),
-        ];
-        deduplicate_source_urls(&mut urls);
-        assert_eq!(
-            urls,
-            [
-                "https://mega.nz/file/one#key",
-                "https://mega.nz/file/two#key"
-            ]
-        );
-    }
-
-    #[test]
-    fn completion_requires_successful_fetches_and_downloads() {
-        assert!(cli_run_can_complete(false, false));
-        assert!(!cli_run_can_complete(true, false));
-        assert!(!cli_run_can_complete(false, true));
-        assert!(!cli_run_can_complete(true, true));
-    }
-
-    #[test]
-    fn distinct_remote_handles_cannot_claim_the_same_output_path() {
-        assert!(
-            crate::download::validate_distinct_output_owners([("payload.bin", "same-handle"); 2])
-                .is_ok()
-        );
-        assert!(
-            crate::download::validate_distinct_output_owners([
-                ("payload.bin", "handle-a"),
-                ("payload.bin", "handle-b"),
-            ])
-            .is_err()
-        );
-        assert!(
-            crate::download::validate_distinct_output_owners([
-                ("one.bin", "handle-a"),
-                ("two.bin", "handle-b"),
-            ])
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn resume_config_uses_saved_values_unless_cli_overrides_them() {
-        let saved = DownloadConfig {
-            path: Some(crate::NonEmptyPath::new("/saved/root").unwrap()),
-            chunks_per_file: std::num::NonZeroUsize::new(6).unwrap(),
-            mega_chunks_per_request: std::num::NonZeroUsize::new(3).unwrap(),
-            concurrent_files: std::num::NonZeroUsize::new(9).unwrap(),
-            force_overwrite: true,
-            cleanup_on_error: true,
-        };
-        let defaults = parse_args(std::iter::empty()).expect("defaults should parse");
-        let resumed = effective_resume_config(&saved, &defaults);
-        assert_eq!(resumed, saved);
-
-        let overrides =
-            parse_args(["--chunks", "8", "--parallel", "2", "--force"].map(str::to_string))
-                .expect("explicit options should parse");
-        let resumed = effective_resume_config(&saved, &overrides);
-        assert_eq!(resumed.path.as_deref(), Some("/saved/root"));
-        assert_eq!(resumed.chunks_per_file.get(), 8);
-        assert_eq!(resumed.concurrent_files.get(), 2);
-        assert!(resumed.force_overwrite);
-        assert!(resumed.cleanup_on_error);
-    }
-
-    #[test]
-    fn no_option_cli_download_config_matches_download_defaults() {
-        let cli = parse_args(std::iter::empty()).expect("defaults should parse");
-
-        assert_eq!(cli.download_config, DownloadConfig::default());
-    }
-
-    #[test]
-    fn resume_prefers_current_mfa_and_rejects_replaying_saved_code() {
-        assert_eq!(
-            resume_mfa(Some("111111".into()), Some("222222".into())).unwrap(),
-            Some("222222".into())
-        );
-        assert!(
-            resume_mfa(Some("111111".into()), None)
-                .unwrap_err()
-                .contains("MEGA_MFA")
-        );
-        assert_eq!(resume_mfa(None, None).unwrap(), None);
-    }
-
-    #[test]
-    fn cli_credentials_use_the_persisted_random_config_key() {
-        let temp = tempfile::tempdir().unwrap();
-        let config_path = temp.path().join("config.toml");
-        let first = load_cli_credential_key(Some(&config_path)).unwrap();
-        let second = load_cli_credential_key(Some(&config_path)).unwrap();
-        assert_eq!(first, second);
-
-        let saved = SavedCredentials::encrypt_with_key("user", "password", None, &first);
-        assert_eq!(
-            saved.decrypt_with_key(&second),
-            Some(("user".into(), "password".into(), None))
-        );
-    }
-
-    #[test]
-    fn cli_resume_keeps_original_key_across_directories_and_configs() {
-        let state = tempfile::tempdir().unwrap();
-        let _state = crate::test_support::StateDirectoryGuard::set(state.path());
-        let first_dir = tempfile::tempdir().unwrap();
-        let second_dir = tempfile::tempdir().unwrap();
-        let key;
-        let path;
-        {
-            let _cwd = CurrentDirGuard::set(first_dir.path());
-            key = load_cli_credential_key(None).unwrap();
-            let mut session = session_snapshot(vec![(
-                "https://mega.nz/file/pending",
-                UrlFixtureStatus::Pending,
-            )]);
-            session.credentials =
-                SavedCredentials::encrypt_with_key("original", "password", None, &key);
-            session.save().unwrap();
-            path = session.state_path();
-        }
-        let _cwd = CurrentDirGuard::set(second_dir.path());
-        let other_key = load_cli_credential_key(None).unwrap();
-        assert_ne!(other_key, key);
-        // Neither changing config nor losing the original config loses the archived key.
-        std::fs::remove_file(first_dir.path().join("config.toml.key")).unwrap();
-        std::fs::remove_file(first_dir.path().join("config.toml")).unwrap();
-        let restored = SessionSnapshot::load(&path).unwrap();
-        assert_eq!(
-            load_cli_resume_key(&restored.credentials, None).unwrap(),
-            key
-        );
-        assert_eq!(
-            load_cli_resume_key(&restored.credentials, Some(Path::new("config.toml"))).unwrap(),
-            key
-        );
-        let absent = second_dir.path().join("absent.toml");
-        assert_eq!(
-            load_cli_resume_key(&restored.credentials, Some(&absent)).unwrap(),
-            key
-        );
-        assert!(!absent.exists());
-        assert_eq!(
-            restored.credentials.decrypt_with_key(&key),
-            Some(("original".into(), "password".into(), None))
-        );
-    }
-
-    #[test]
-    fn cli_refuses_to_create_session_credentials_when_key_archive_cannot_be_written() {
-        let state = tempfile::tempdir().unwrap();
-        let _state = crate::test_support::StateDirectoryGuard::set(state.path());
-        std::fs::create_dir_all(SessionSnapshot::state_dir()).unwrap();
-        std::fs::write(
-            SessionSnapshot::state_dir().join("credential-keys"),
-            b"blocked",
-        )
-        .unwrap();
-        assert!(load_cli_credential_key(Some(&state.path().join("config.toml"))).is_err());
-        assert!(SessionSnapshot::latest().is_none());
-    }
-
-    #[test]
-    fn configured_download_root_is_absolute_without_changing_cwd() {
-        let temp = tempfile::tempdir().unwrap();
-        let _cwd = CurrentDirGuard::set(temp.path());
-        let root = temp.path().join("saved-root");
-        let mut config = DownloadConfig {
-            path: Some(crate::NonEmptyPath::new("saved-root").unwrap()),
-            ..DownloadConfig::default()
-        };
-        prepare_cli_download_root(&mut config).unwrap();
-        assert_eq!(
-            std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap(),
-            std::fs::canonicalize(temp.path()).unwrap()
-        );
-        assert_eq!(
-            std::fs::canonicalize(config.path.as_deref().unwrap()).unwrap(),
-            std::fs::canonicalize(&root).unwrap()
-        );
-    }
-
-    async fn spawn_test_downloader(
-        file_name: &str,
-        size: u64,
-        seed: u64,
-    ) -> (
-        crate::fake_mega::FakeMegaServer,
-        crate::Downloader,
-        mega::Nodes,
-    ) {
-        let fixture = crate::fake_mega::create_fake_mega_fixture(file_name, size, seed).unwrap();
-        let server = crate::fake_mega::FakeMegaServer::spawn(fixture, 1).unwrap();
-        let http = mega::http_client_builder().unwrap().build().unwrap();
-        let client = mega::Client::builder()
-            .origin(server.origin().clone())
-            .build(http)
-            .unwrap();
-        let nodes = client
-            .fetch_public_nodes(&server.fixture().public_url())
-            .await
-            .unwrap();
-        let downloader = crate::Downloader::new(client, DownloadConfig::default());
-        (server, downloader, nodes)
-    }
-
-    #[tokio::test]
-    async fn newly_resolved_resume_files_are_registered_before_download_scheduling() {
-        let temp = tempfile::tempdir().unwrap();
-        let _cwd = CurrentDirGuard::set(temp.path());
-        let (server, downloader, nodes) = spawn_test_downloader("payload.bin", 64, 19).await;
-        let source_url = server.fixture().public_url();
-        let mut session = session_snapshot(vec![(
-            source_url.as_str(),
-            UrlFixtureStatus::Error("unavailable during first run".into()),
-        )]);
-
-        let all_nodes = [(source_url.as_str(), nodes)];
-        let (_, package) = collect_cli_batch(&downloader, &NoProgress, &all_nodes, |_, _| true)
-            .await
-            .unwrap()
-            .into_iter()
-            .next()
-            .unwrap();
-        register_cli_package_in_session(&mut session, &source_url, &package).unwrap();
-
-        let file = session
-            .iter_files()
-            .next()
-            .expect("newly collected file must be tracked before it is scheduled");
-        assert_eq!(file.path, package.files[0].path);
-        assert_eq!(file.source_url, source_url);
-        assert!(matches!(
-            &file.lifecycle,
-            crate::core::FileLifecycle::Queued
-        ));
-        server.shutdown().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn colliding_output_paths_from_distinct_remote_handles_fail_collection() {
-        let temp = tempfile::tempdir().unwrap();
-        let _cwd = CurrentDirGuard::set(temp.path());
-        let (first_server, first_downloader, first_nodes) =
-            spawn_test_downloader("payload.bin", 64, 19).await;
-        let (second_server, _second_downloader, second_nodes) =
-            spawn_test_downloader("payload.bin", 64, 29).await;
-        let first_url = first_server.fixture().public_url();
-        let second_url = second_server.fixture().public_url();
-        let all_nodes = [
-            (first_url.as_str(), first_nodes),
-            (second_url.as_str(), second_nodes),
-        ];
-
-        let error = collect_cli_batch(&first_downloader, &NoProgress, &all_nodes, |_, _| true)
-            .await
-            .err()
-            .expect("different remote handles must not silently share a destination")
-            .to_string();
-        assert!(error.contains("same output path"));
-        first_server.shutdown().await.unwrap();
-        second_server.shutdown().await.unwrap();
-    }
-
-    #[test]
-    fn cli_source_boundary_rejects_unsupported_inputs() {
-        let Err(error) = parse_args(["https://example.com/file/id"].map(str::to_string)) else {
-            panic!("non-MEGA URLs should be rejected at submission");
-        };
-        assert!(error.contains("invalid download source"));
-    }
-
-    #[test]
-    fn persist_session_reloads_canonical_snapshot() {
-        let dir = tempfile::tempdir().unwrap();
-        let _guard = crate::test_support::StateDirectoryGuard::set(dir.path());
-        let mut session = session_snapshot(vec![(
-            "https://mega.nz/file/root",
-            UrlFixtureStatus::Fetched,
-        )]);
-        push_file(
-            &mut session,
-            0,
-            "episode-1.mkv",
-            128,
-            FileFixtureStatus::Pending,
-        );
-        persist_session(&mut session).unwrap();
-
-        assert_eq!(
-            session
-                .iter_files()
-                .map(|file| file.id.clone())
-                .collect::<Vec<_>>(),
-            vec![crate::core::FileId::from("episode-1.mkv")]
-        );
-    }
-
-    #[test]
-    fn resume_url_selection_includes_pending_and_fetched() {
-        let session = session_snapshot(vec![
-            ("https://mega.nz/file/pending", UrlFixtureStatus::Pending),
-            ("https://mega.nz/file/fetched", UrlFixtureStatus::Fetched),
-            (
-                "https://mega.nz/file/error",
-                UrlFixtureStatus::Error("nope".to_string()),
-            ),
-        ]);
-
-        let restart = build_restart_snapshot(&session).expect("fixture snapshot is valid");
-        let urls = resumable_urls(&session, restart.resumable_urls());
-        assert_eq!(
-            urls,
-            vec![
-                (0, "https://mega.nz/file/pending".to_string()),
-                (1, "https://mega.nz/file/fetched".to_string()),
-                (2, "https://mega.nz/file/error".to_string()),
-            ]
-        );
-    }
-
-    #[test]
-    fn resume_url_selection_excludes_fetched_urls_with_only_terminal_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let _cwd = CurrentDirGuard::set(dir.path());
-        let mut session = session_snapshot(vec![(
-            "https://mega.nz/file/complete",
-            UrlFixtureStatus::Fetched,
-        )]);
-        push_file(
-            &mut session,
-            0,
-            "complete.bin",
-            123,
-            FileFixtureStatus::Completed,
-        );
-        std::fs::write("complete.bin", vec![0_u8; 123]).unwrap();
-
-        let restart = build_restart_snapshot(&session).expect("fixture snapshot is valid");
-        let urls = resumable_urls(&session, restart.resumable_urls());
-        assert!(urls.is_empty());
-    }
-
-    #[test]
-    fn resumable_url_indices_preserve_original_positions_around_terminal_sources() {
-        let dir = tempfile::tempdir().unwrap();
-        let _cwd = CurrentDirGuard::set(dir.path());
-        let mut session = session_snapshot(vec![
-            ("https://mega.nz/file/pending", UrlFixtureStatus::Pending),
-            ("https://mega.nz/file/complete", UrlFixtureStatus::Fetched),
-            (
-                "https://mega.nz/file/error",
-                UrlFixtureStatus::Error("nope".into()),
-            ),
-        ]);
-        push_file(
-            &mut session,
-            1,
-            "complete.bin",
-            123,
-            FileFixtureStatus::Completed,
-        );
-        std::fs::write("complete.bin", vec![0_u8; 123]).unwrap();
-
-        let restart = build_restart_snapshot(&session).expect("fixture snapshot is valid");
-        let urls = resumable_urls(&session, restart.resumable_urls());
-
-        assert_eq!(
-            urls,
-            vec![
-                (0, "https://mega.nz/file/pending".to_string()),
-                (2, "https://mega.nz/file/error".to_string()),
-            ]
-        );
-    }
-
-    #[test]
-    fn duplicate_session_package_registration_is_deduplicated() {
-        let mut session = session_snapshot(vec![(
-            "https://mega.nz/file/root",
-            UrlFixtureStatus::Fetched,
-        )]);
-        let package_id = crate::test_support::package_id("pkg", "pkg");
-        session.packages.push(PackageSnapshot {
-            id: package_id,
-            key: PackageKey::new("pkg"),
-            display_name: "pkg".to_string(),
-            files: vec![crate::core::queued_file_snapshot(
-                "episode-1.mkv".to_string(),
-                package_id,
-                "https://mega.nz/file/root".to_string(),
-                "episode-1.mkv".to_string(),
-                128,
-            )],
-            error: None,
-        });
-
-        let package_entry = session
-            .packages
-            .iter_mut()
-            .find(|entry| entry.id == package_id)
-            .expect("package exists");
-        let mut known_file_ids = package_entry
-            .files
-            .iter()
-            .map(|file| file.id.clone())
-            .collect::<std::collections::HashSet<_>>();
-        for path in ["episode-1.mkv", "episode-1.mkv", "episode-2.mkv"] {
-            if known_file_ids.insert(path.to_string().into()) {
-                package_entry.files.push(crate::core::queued_file_snapshot(
-                    path.to_string(),
-                    package_id,
-                    "https://mega.nz/file/root".to_string(),
-                    path.to_string(),
-                    128,
-                ));
-            }
-        }
-        session.prune_empty_packages();
-        crate::core::validate_snapshot(&session).unwrap();
-
-        assert_eq!(
-            session
-                .iter_files()
-                .map(|file| file.id.clone())
-                .collect::<Vec<_>>(),
-            vec![
-                crate::core::FileId::from("episode-1.mkv"),
-                crate::core::FileId::from("episode-2.mkv")
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn collect_and_register_cli_packages_assigns_distinct_source_urls_per_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let _cwd = crate::test_support::CurrentDirGuard::set(dir.path());
-        let (first_server, downloader, first_nodes) =
-            spawn_test_downloader("shared.bin", 128, 11).await;
-        let (second_server, _second_downloader, second_nodes) =
-            spawn_test_downloader("shared", 128, 12).await;
-
-        let url1 = first_server.fixture().public_url();
-        let url2 = second_server.fixture().public_url();
-        let mut session = session_snapshot(vec![
-            (url1.as_str(), UrlFixtureStatus::Fetched),
-            (url2.as_str(), UrlFixtureStatus::Fetched),
-        ]);
-        let all_nodes = vec![(url1.as_str(), first_nodes), (url2.as_str(), second_nodes)];
-
-        let packages = collect_and_register_cli_packages(
-            &downloader,
-            &NoProgress,
-            &all_nodes,
-            &mut session,
-            |_, _| true,
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(packages.len(), 1);
-        assert_eq!(session.packages.len(), 1);
-        assert_eq!(session.packages[0].files.len(), 2);
-        assert_eq!(session.packages[0].files[0].path, "shared/shared.bin");
-        assert_eq!(session.packages[0].files[0].source_url, url1);
-        assert_eq!(session.packages[0].files[1].path, "shared/shared");
-        assert_eq!(session.packages[0].files[1].source_url, url2);
-
-        first_server.shutdown().await.unwrap();
-        second_server.shutdown().await.unwrap();
-    }
-
-    #[test]
-    fn resume_filter_skips_ignored_paths_when_resumable_file_ids_is_empty() {
-        let resumable_file_ids = std::collections::HashSet::new();
-        let ignored_paths = HashSet::from(["done.bin"]);
-        assert!(!should_collect_resumable_item(
-            "https://mega.nz/file/root",
-            "node-1",
-            "done.bin",
-            &resumable_file_ids,
-            &ignored_paths
-        ));
-        assert!(should_collect_resumable_item(
-            "https://mega.nz/file/root",
-            "node-2",
-            "pending.bin",
-            &resumable_file_ids,
-            &ignored_paths
-        ));
-    }
-
-    #[tokio::test]
-    async fn download_all_persists_completed_file_incrementally() {
-        let dir = tempfile::tempdir().unwrap();
-        let _state_guard = crate::test_support::StateDirectoryGuard::set(&dir.path().join("state"));
-        std::fs::create_dir_all(dir.path().join("out")).unwrap();
-        let _cwd = crate::test_support::CurrentDirGuard::set(&dir.path().join("out"));
-
-        let (good_server, downloader, good_nodes) =
-            spawn_test_downloader("good.bin", 1024, 21).await;
-        let url = good_server.fixture().public_url();
-        let all_nodes = [(url.as_str(), good_nodes)];
-        let packages = collect_cli_batch(&downloader, &NoProgress, &all_nodes, |_, _| true)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|(_, package)| package)
-            .collect::<Vec<_>>();
-
-        let mut session = session_snapshot(vec![(url.as_str(), UrlFixtureStatus::Fetched)]);
-        register_cli_package_in_session(&mut session, &url, &packages[0]).unwrap();
-        persist_session(&mut session).unwrap();
-
-        let items: Vec<DownloadItem> = packages.into_iter().flat_map(|p| p.files).collect();
-        let multi = MultiProgress::new();
-        let bar = multi.add(ProgressBar::hidden());
-        let cli_progress = Arc::new(CliDownloadProgress::new(multi, bar));
-        let mut builder = SessionStatsBuilder::new();
-        let had_failures = download_all(
-            &downloader,
-            &items,
-            &cli_progress,
-            &mut builder,
-            &mut session,
-        )
-        .await
-        .unwrap();
-
-        assert!(!had_failures);
-        let reloaded = SessionSnapshot::load(&session.state_path()).unwrap();
-        assert!(
-            reloaded
-                .iter_files()
-                .all(|file| file.lifecycle.is_complete())
-        );
-
-        good_server.shutdown().await.unwrap();
-    }
-}
+mod tests;

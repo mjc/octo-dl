@@ -6,8 +6,10 @@ use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use octo_dl::cli_flags::{CLI_BARE_FLAGS, CLI_VALUE_FLAGS};
 use octo_dl::config::ApiKey;
+
+const CLI_VALUE_FLAGS: &[&str] = &["-j", "--chunks", "-p", "--parallel"];
+const CLI_BARE_FLAGS: &[&str] = &["-f", "--force", "-r", "--resume"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HelpTopic {
@@ -20,7 +22,10 @@ enum HelpTopic {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum StartupPlan {
     Help(HelpTopic),
-    Cli,
+    Cli {
+        args: Vec<String>,
+        config_path: Option<PathBuf>,
+    },
     Tui {
         host: Option<String>,
         config_path: Option<PathBuf>,
@@ -41,7 +46,7 @@ enum StartupPlan {
 impl StartupPlan {
     const fn startup_log_mode(&self) -> Option<&'static str> {
         match self {
-            Self::Cli => Some("cli"),
+            Self::Cli { .. } => Some("cli"),
             Self::Headless { .. } => Some("headless"),
             Self::Tui { .. } | Self::Attach { .. } | Self::Help(_) => None,
         }
@@ -50,7 +55,7 @@ impl StartupPlan {
     const fn detaches_native_tui_logs(&self) -> bool {
         match self {
             Self::Tui { .. } => true,
-            Self::Cli | Self::Headless { .. } | Self::Attach { .. } | Self::Help(_) => false,
+            Self::Cli { .. } | Self::Headless { .. } | Self::Attach { .. } | Self::Help(_) => false,
         }
     }
 }
@@ -117,7 +122,7 @@ fn log_writer(plan: &StartupPlan) -> Option<Box<dyn Write + Send>> {
     let primary_writer = match plan {
         StartupPlan::Headless { .. } => Some(headless_log_writer()),
         StartupPlan::Tui { .. } => Some(native_tui_log_writer()),
-        StartupPlan::Cli | StartupPlan::Attach { .. } | StartupPlan::Help(_) => None,
+        StartupPlan::Cli { .. } | StartupPlan::Attach { .. } | StartupPlan::Help(_) => None,
     };
     let debug_file_writer = (debug_logging_enabled() && plan.detaches_native_tui_logs())
         .then(debug_log_file_writer)
@@ -219,12 +224,14 @@ fn parse_startup_plan(args: &[String]) -> Result<StartupPlan, String> {
     let mut config_path: Option<PathBuf> = None;
     let mut saw_help = false;
     let mut only_help = true;
+    let mut cli_args = Vec::new();
 
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-h" | "--help" => {
                 saw_help = true;
+                cli_args.push(arg.clone());
                 continue;
             }
             "--tui" => set_mode(&mut mode, SelectedMode::Tui, "--tui")?,
@@ -265,13 +272,17 @@ fn parse_startup_plan(args: &[String]) -> Result<StartupPlan, String> {
                 )?));
             }
             flag if CLI_VALUE_FLAGS.contains(&flag) => {
-                if iter.next().is_none() {
-                    return Err(format!("{flag} requires a value"));
-                }
+                let value = next_flag_value(&mut iter, &format!("{flag} requires a value"))?;
+                cli_args.push(arg.clone());
+                cli_args.push(value.clone());
             }
-            flag if CLI_BARE_FLAGS.contains(&flag) => {}
+            flag if CLI_BARE_FLAGS.contains(&flag) => {
+                cli_args.push(arg.clone());
+            }
             arg if arg.starts_with('-') => return Err(format!("unknown option {arg}")),
-            _ => {}
+            _ => {
+                cli_args.push(arg.clone());
+            }
         }
         only_help = false;
     }
@@ -283,6 +294,7 @@ fn parse_startup_plan(args: &[String]) -> Result<StartupPlan, String> {
         api_key,
         host,
         config_path,
+        cli_args,
         saw_help,
         only_help,
         args.is_empty(),
@@ -297,6 +309,7 @@ fn finalize_startup_plan(
     api_key: Option<ApiKey>,
     host: Option<String>,
     config_path: Option<PathBuf>,
+    cli_args: Vec<String>,
     saw_help: bool,
     only_help: bool,
     args_empty: bool,
@@ -350,7 +363,10 @@ fn finalize_startup_plan(
             config_path,
             listen,
         },
-        None => StartupPlan::Cli,
+        None => StartupPlan::Cli {
+            args: cli_args,
+            config_path,
+        },
     })
 }
 
@@ -562,13 +578,14 @@ async fn main() -> octo_dl::Result<()> {
                 std::process::exit(1);
             }
         }
-        StartupPlan::Cli => {
+        StartupPlan::Cli { args, config_path } => {
             #[cfg(feature = "cli")]
             {
-                octo_dl::cli::run().await
+                octo_dl::cli::run(args, config_path).await
             }
             #[cfg(not(feature = "cli"))]
             {
+                let _ = (args, config_path);
                 eprintln!("CLI support not compiled in");
                 std::process::exit(1);
             }
@@ -604,7 +621,10 @@ mod tests {
         );
         assert_eq!(
             parse_startup_plan(&args(&["--chunks", "4", "--help"])).unwrap(),
-            StartupPlan::Cli
+            StartupPlan::Cli {
+                args: args(&["--chunks", "4", "--help"]),
+                config_path: None,
+            }
         );
     }
 
@@ -638,7 +658,14 @@ mod tests {
 
     #[test]
     fn startup_log_mode_skips_tui_and_labels_non_tui_modes() {
-        assert_eq!(StartupPlan::Cli.startup_log_mode(), Some("cli"));
+        assert_eq!(
+            StartupPlan::Cli {
+                args: Vec::new(),
+                config_path: None,
+            }
+            .startup_log_mode(),
+            Some("cli")
+        );
         assert_eq!(
             StartupPlan::Headless {
                 host: None,
@@ -669,10 +696,28 @@ mod tests {
     }
 
     #[test]
-    fn startup_plan_allows_cli_owned_flags() {
+    fn startup_plan_allows_cli_owned_flags_and_forwards_config_path() {
         assert_eq!(
-            parse_startup_plan(&args(&["--parallel", "3", "--chunks", "2"])).unwrap(),
-            StartupPlan::Cli
+            parse_startup_plan(&args(&[
+                "--config",
+                "/tmp/octo-config.toml",
+                "--parallel",
+                "3",
+                "--chunks",
+                "2",
+                "https://mega.nz/file/abc#key",
+            ]))
+            .unwrap(),
+            StartupPlan::Cli {
+                args: args(&[
+                    "--parallel",
+                    "3",
+                    "--chunks",
+                    "2",
+                    "https://mega.nz/file/abc#key",
+                ]),
+                config_path: Some(PathBuf::from("/tmp/octo-config.toml")),
+            }
         );
     }
 
