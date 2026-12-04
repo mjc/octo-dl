@@ -105,7 +105,7 @@ fn resume_session_requeues_urls() {
         ]
     );
 
-    let mut url_rx = app.url_rx.take().expect("url_rx should exist");
+    let mut url_rx = app.take_pending_url_receiver();
     assert_eq!(
         url_rx.try_recv().unwrap(),
         DownloadRequest::SubmitUrl {
@@ -159,7 +159,7 @@ fn resume_session_clears_empty_failed_package_errors_and_requeues_urls() {
         "https://mega.nz/file/stale-error"
     )));
 
-    let mut url_rx = app.url_rx.take().expect("url_rx should exist");
+    let mut url_rx = app.take_pending_url_receiver();
     assert_eq!(
         url_rx.try_recv().unwrap(),
         DownloadRequest::SubmitUrl {
@@ -309,7 +309,7 @@ fn resume_session_restores_files_and_only_requeues_remaining_urls() {
     assert_eq!(pending.status, FileStatus::Queued);
     assert_eq!(pending.downloaded, 0);
 
-    let mut url_rx = app.url_rx.take().expect("url_rx should exist");
+    let mut url_rx = app.take_pending_url_receiver();
     assert_eq!(
         url_rx.try_recv().unwrap(),
         DownloadRequest::ResumeFileIds {
@@ -362,7 +362,7 @@ fn resume_session_requeues_package_url_once_for_multiple_pending_files() {
         ["https://mega.nz/folder/pending".to_string()].as_slice()
     );
 
-    let mut url_rx = app.url_rx.take().expect("url_rx should exist");
+    let mut url_rx = app.take_pending_url_receiver();
     if let DownloadRequest::ResumeFileIds {
         source_url,
         mut file_ids,
@@ -433,7 +433,7 @@ fn resume_session_requeues_each_source_url_for_merged_package() {
     );
     assert_eq!(app.visible_rows(), vec![TuiRow::Package(package_id)]);
 
-    let mut url_rx = app.url_rx.take().expect("url_rx should exist");
+    let mut url_rx = app.take_pending_url_receiver();
     let first = url_rx.try_recv().unwrap();
     let second = url_rx.try_recv().unwrap();
     assert!(url_rx.try_recv().is_err());
@@ -550,7 +550,7 @@ fn ui_add_urls_enqueues_each_unique_url_once() {
     let _guard = StateDirectoryGuard::set(dir.path());
     let (event_tx, _event_rx) = DownloadEventSender::channel();
     let mut app = App::new(0, event_tx, true);
-    let mut url_rx = app.url_rx.take().expect("url_rx should exist");
+    let mut url_rx = app.take_pending_url_receiver();
 
     app.handle_ui_action(UiAction::AddUrls(vec![
         "https://mega.nz/file/one".to_string(),
@@ -637,7 +637,7 @@ fn resume_session_missing_completed_file_stays_complete_and_is_not_requeued() {
     assert_eq!(completed.downloaded, 128);
     assert!(app.tracked_urls().is_empty());
 
-    let mut url_rx = app.url_rx.take().expect("url_rx should exist");
+    let mut url_rx = app.take_pending_url_receiver();
     assert!(url_rx.try_recv().is_err());
 }
 

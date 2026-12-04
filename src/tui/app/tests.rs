@@ -2171,7 +2171,7 @@ fn empty_package_resolution_stays_gone_after_shutdown_restart() {
 
     assert!(resumed.tracked_urls().is_empty());
     assert!(resumed.visible_rows().is_empty());
-    let mut url_rx = resumed.url_rx.take().expect("url_rx should exist");
+    let mut url_rx = resumed.take_pending_url_receiver();
     assert!(url_rx.try_recv().is_err());
 }
 

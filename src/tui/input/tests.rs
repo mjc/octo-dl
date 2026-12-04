@@ -1513,7 +1513,7 @@ fn add_url_deduplicates() {
     let dir = tempdir().unwrap();
     let _guard = StateDirectoryGuard::set(dir.path());
     let mut app = test_app();
-    let mut url_rx = app.url_rx.take().expect("url_rx should exist");
+    let mut url_rx = app.take_pending_url_receiver();
     app.submit_url("https://mega.nz/file/abc".to_string());
     app.submit_url("https://mega.nz/file/abc".to_string());
     assert_eq!(app.tracked_urls().len(), 1);

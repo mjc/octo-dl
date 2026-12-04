@@ -325,11 +325,7 @@ mod tests {
     async fn interactive_shutdown_cancels_late_download_tokens() {
         let (event_tx, _event_rx) = mpsc::unbounded_channel();
         let mut app = App::new(9723, event_tx, true);
-        let token_tx = app
-            .token_tx
-            .as_ref()
-            .expect("the app should own the token sender")
-            .clone();
+        let token_tx = app.pending_token_sender();
         let token = tokio_util::sync::CancellationToken::new();
         let late_token = token.clone();
 

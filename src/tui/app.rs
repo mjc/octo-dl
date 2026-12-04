@@ -169,16 +169,10 @@ pub struct App {
     pub event_tx: super::event::DownloadEventSender,
     /// Always valid — URLs buffer in the channel until the download task starts.
     pub url_tx: mpsc::Sender<DownloadRequest>,
-    /// Taken by `start_download_task` to give the receiver to the download task.
-    pub(super) url_rx: Option<mpsc::Receiver<DownloadRequest>>,
     /// Broadcasts pause state changes to the background download task.
     pub pause_tx: watch::Sender<bool>,
-    /// Taken by `start_download_task` to give the receiver to the download task.
-    pub(super) pause_rx: Option<watch::Receiver<bool>>,
     /// Always valid — tokens arrive once the download task is running.
     pub token_rx: mpsc::Receiver<TokenMessage>,
-    /// Taken by `start_download_task` to give the sender to the download task.
-    pub(super) token_tx: Option<mpsc::Sender<TokenMessage>>,
     /// Receives the authenticated client from the login task.
     pub client_rx: Option<tokio::sync::oneshot::Receiver<super::event::AuthenticatedClient>>,
     pub(super) download_task: runtime::DownloadTaskLifecycle,
@@ -214,6 +208,29 @@ pub struct App {
 }
 
 impl App {
+    #[cfg(test)]
+    pub(crate) fn take_pending_url_receiver(&mut self) -> mpsc::Receiver<DownloadRequest> {
+        let channels = self
+            .download_task
+            .take_pending_channels()
+            .expect("download channels should still be pending");
+        let (_url_tx, url_rx) = mpsc::channel(1);
+        let test_channels = runtime::PendingDownloadChannels {
+            url_rx,
+            pause_rx: channels.pause_rx,
+            token_tx: channels.token_tx,
+        };
+        self.download_task = runtime::DownloadTaskLifecycle::new(test_channels);
+        channels.url_rx
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_token_sender(&self) -> mpsc::Sender<TokenMessage> {
+        self.download_task
+            .pending_token_sender()
+            .expect("download token sender should still be pending")
+    }
+
     pub(crate) fn track_verification_run(
         &mut self,
         id: &FileId,

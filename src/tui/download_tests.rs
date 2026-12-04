@@ -161,7 +161,7 @@ async fn resubmitted_deleted_download_uses_current_file_attempt_through_request_
     let cache = Arc::new(DlcKeyCache::new());
     let (event_tx, mut event_rx) = DownloadEventSender::channel();
     let mut app = App::new(9723, event_tx.clone(), true);
-    let mut requests = app.url_rx.take().unwrap();
+    let mut requests = app.take_pending_url_receiver();
     let url = fixture.public_url();
     let mut scheduler = SchedulerState::new();
     let mut previous_item: Option<QueuedDownload> = None;

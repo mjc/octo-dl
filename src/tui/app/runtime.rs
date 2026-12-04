@@ -17,19 +17,26 @@ use crate::{
     tui::dashboard::{DashboardUiMode, SharedDashboardSnapshot},
 };
 
-use super::{App, DownloadEvent, FileEntry, FileIdSet, FileStatus, UiAction};
+use super::{
+    App, DownloadEvent, DownloadRequest, FileEntry, FileIdSet, FileStatus, TokenMessage, UiAction,
+};
 
 const MAX_DOWNLOAD_EVENTS_PER_TICK: usize = 256;
 const MAX_TOKEN_MESSAGES_PER_TICK: usize = 256;
 const HEADLESS_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Debug, PartialEq, Eq)]
 pub(in crate::tui) enum DownloadTaskState {
-    NotStarted,
+    NotStarted(PendingDownloadChannels),
     Running,
     Stopping,
     Stopped,
     Failed(String),
+}
+
+pub(in crate::tui) struct PendingDownloadChannels {
+    pub url_rx: mpsc::Receiver<DownloadRequest>,
+    pub pause_rx: watch::Receiver<bool>,
+    pub token_tx: mpsc::Sender<TokenMessage>,
 }
 
 struct OwnedDownloadTask {
@@ -43,10 +50,31 @@ pub(in crate::tui) struct DownloadTaskLifecycle {
 }
 
 impl DownloadTaskLifecycle {
-    pub(super) const fn new() -> Self {
+    pub(super) const fn new(channels: PendingDownloadChannels) -> Self {
         Self {
-            state: DownloadTaskState::NotStarted,
+            state: DownloadTaskState::NotStarted(channels),
             task: None,
+        }
+    }
+
+    pub(super) fn take_pending_channels(
+        &mut self,
+    ) -> Result<PendingDownloadChannels, &'static str> {
+        let state = std::mem::replace(&mut self.state, DownloadTaskState::Stopped);
+        match state {
+            DownloadTaskState::NotStarted(channels) => Ok(channels),
+            state => {
+                self.state = state;
+                Err("download task channels are unavailable")
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_token_sender(&self) -> Option<mpsc::Sender<TokenMessage>> {
+        match &self.state {
+            DownloadTaskState::NotStarted(channels) => Some(channels.token_tx.clone()),
+            _ => None,
         }
     }
 
@@ -62,11 +90,19 @@ impl DownloadTaskLifecycle {
 
     #[cfg(test)]
     pub(super) fn set_running_for_test(&mut self) {
-        self.state = DownloadTaskState::Running;
+        if matches!(self.state, DownloadTaskState::NotStarted(_)) {
+            self.state = DownloadTaskState::Running;
+        }
     }
 
-    pub(super) fn has_started(&self) -> bool {
-        self.state != DownloadTaskState::NotStarted
+    pub(super) const fn has_started(&self) -> bool {
+        match &self.state {
+            DownloadTaskState::NotStarted(_) => false,
+            DownloadTaskState::Running
+            | DownloadTaskState::Stopping
+            | DownloadTaskState::Stopped
+            | DownloadTaskState::Failed(_) => true,
+        }
     }
 
     pub(super) fn is_finished(&self) -> bool {
@@ -76,18 +112,23 @@ impl DownloadTaskLifecycle {
     }
 
     pub(super) fn request_stop(&mut self) {
-        if self.state != DownloadTaskState::Running {
-            return;
+        match &self.state {
+            DownloadTaskState::Running => {
+                if let Some(task) = &self.task {
+                    task.cancellation.cancel();
+                }
+                self.state = DownloadTaskState::Stopping;
+            }
+            DownloadTaskState::NotStarted(_)
+            | DownloadTaskState::Stopping
+            | DownloadTaskState::Stopped
+            | DownloadTaskState::Failed(_) => {}
         }
-        if let Some(task) = &self.task {
-            task.cancellation.cancel();
-        }
-        self.state = DownloadTaskState::Stopping;
     }
 
     pub(super) async fn await_stop(&mut self) -> Result<(), String> {
         let Some(task) = self.task.as_mut() else {
-            return if self.state == DownloadTaskState::NotStarted {
+            return if let DownloadTaskState::NotStarted(_) = &self.state {
                 self.state = DownloadTaskState::Stopped;
                 Ok(())
             } else {
@@ -324,12 +365,11 @@ impl App {
         let tx = self.event_tx.clone();
         let config = self.config.config.clone();
 
-        if self.url_rx.is_none() || self.pause_rx.is_none() || self.token_tx.is_none() {
-            return Err("download task channels are unavailable");
-        }
-        let url_rx = self.url_rx.take().ok_or("URL channel is unavailable")?;
-        let pause_rx = self.pause_rx.take().ok_or("pause channel is unavailable")?;
-        let token_tx = self.token_tx.take().ok_or("token channel is unavailable")?;
+        let super::runtime::PendingDownloadChannels {
+            url_rx,
+            pause_rx,
+            token_tx,
+        } = self.download_task.take_pending_channels()?;
 
         self.ensure_download_session(&config);
         let task_cancellation = CancellationToken::new();
@@ -1317,11 +1357,7 @@ mod tests {
         let (event_tx, download_rx) = DownloadEventSender::channel();
         let (_action_tx, action_rx) = mpsc::channel(64);
         let mut app = App::new(9723, event_tx.clone(), true);
-        let token_tx = app
-            .token_tx
-            .as_ref()
-            .expect("token tx should exist")
-            .clone();
+        let token_tx = app.pending_token_sender();
         let file_id = crate::core::FileId::from("episode.bin");
 
         app.apply_core_event(CoreEvent::PackageResolved {
@@ -1475,11 +1511,7 @@ mod tests {
         let (event_tx, download_rx) = DownloadEventSender::channel();
         let (_action_tx, action_rx) = mpsc::channel(64);
         let mut app = App::new(9723, event_tx.clone(), true);
-        let token_tx = app
-            .token_tx
-            .as_ref()
-            .expect("token tx should exist")
-            .clone();
+        let token_tx = app.pending_token_sender();
         let file_id = crate::core::FileId::from("episode.bin");
 
         app.apply_core_event(CoreEvent::PackageResolved {
