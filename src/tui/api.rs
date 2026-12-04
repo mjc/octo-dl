@@ -182,9 +182,9 @@ fn dispatch_target_action(
 
 #[derive(Deserialize)]
 struct ConfigUpdateRequest {
-    chunks_per_file: Option<usize>,
-    mega_chunks_per_request: Option<usize>,
-    concurrent_files: Option<usize>,
+    chunks_per_file: Option<std::num::NonZeroUsize>,
+    mega_chunks_per_request: Option<std::num::NonZeroUsize>,
+    concurrent_files: Option<std::num::NonZeroUsize>,
     force_overwrite: Option<bool>,
     cleanup_on_error: Option<bool>,
 }

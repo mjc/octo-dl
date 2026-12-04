@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use super::super::resume_validation::{ResumeReuseSource, ResumeValidation};
+use super::super::resume_validation::{ResumeReuseSource, ResumeReverify, ResumeValidation};
 use super::super::sidecar::part_path;
 use super::super::sidecar_store::{
     ResumeSidecar, VerifiedChunkRecord, load_sidecar, save_sidecar_atomic,
@@ -103,10 +103,15 @@ async fn run_restart_revalidation_and_manual_reverify_parity_test() {
         (manual, automatic)
     };
 
-    assert_eq!(manual.chunks, 1);
-    assert_eq!(manual.bytes, first.length);
-    assert_eq!(automatic.trusted_count, manual.chunks);
-    assert_eq!(automatic.trusted_bytes, manual.bytes);
+    assert_eq!(
+        manual,
+        ResumeReverify::Verified {
+            chunks: 1,
+            bytes: first.length,
+        }
+    );
+    assert_eq!(automatic.trusted_count, 1);
+    assert_eq!(automatic.trusted_bytes, first.length);
     assert_eq!(
         automatic.trusted_chunks[usize_from_u32(first.index)],
         Some(sidecar.verified_chunks[0].mac)
@@ -138,9 +143,7 @@ async fn manual_reverify_ignores_historical_artifact_names() {
         .await
         .unwrap();
 
-    assert!(!result.sidecar_loaded);
-    assert_eq!(result.chunks, 0);
-    assert_eq!(result.bytes, 0);
+    assert_eq!(result, ResumeReverify::NoSidecar);
     assert!(!harness.part_path.exists());
     assert!(!harness.sidecar_path.exists());
     assert!(old_part.exists());
@@ -196,7 +199,8 @@ async fn persist_revalidated_sidecar_writes_verified_chunks_and_current_fingerpr
                 mac: [3_u8; 16]
             }
         ]
-        .into()
+        .try_into()
+        .unwrap()
     );
     assert_eq!(persisted.part_fingerprint, Some(expected_fingerprint));
 }
@@ -223,8 +227,13 @@ async fn run_manual_reverify_refreshes_sidecar_fingerprint_test() {
             .await
             .unwrap()
     };
-    assert_eq!(result.chunks, 1);
-    assert_eq!(result.bytes, first.length);
+    assert_eq!(
+        result,
+        ResumeReverify::Verified {
+            chunks: 1,
+            bytes: first.length,
+        }
+    );
 
     let refreshed = load_sidecar(&harness.sidecar_path)
         .await
@@ -262,8 +271,13 @@ async fn run_manual_reverify_with_progress_reports_disk_validation_bytes_test() 
             .unwrap()
     };
 
-    assert_eq!(result.chunks, 1);
-    assert_eq!(result.bytes, first.length);
+    assert_eq!(
+        result,
+        ResumeReverify::Verified {
+            chunks: 1,
+            bytes: first.length,
+        }
+    );
     assert_eq!(progress.validation_starts.load(Ordering::SeqCst), 1);
     assert!(progress.calls.load(Ordering::SeqCst) > 0);
     assert_eq!(progress.total.load(Ordering::SeqCst), first.length);

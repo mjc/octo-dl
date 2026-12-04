@@ -7,7 +7,7 @@ use crate::fs::FileSystem;
 
 use super::callbacks::DownloadProgress;
 use super::downloader::Downloader;
-use super::inspect::FileStatus;
+use super::inspect::InspectedLocalFile;
 /// A file to be downloaded with its destination path.
 pub struct DownloadItem<'a> {
     /// Local file path where the file will be saved.
@@ -231,12 +231,22 @@ where
     Ok(())
 }
 
+/// Pure collected source after collision resolution.
+pub struct ResolvedCollectedSource<'a, M = ()>(PureCollectedSource<'a, M>);
+
+impl<'a, M> ResolvedCollectedSource<'a, M> {
+    #[must_use]
+    pub fn candidates(&self) -> &[PureCollectedCandidate<'a, M>] {
+        &self.0.candidates
+    }
+}
+
 /// Applies the requested collision policy to pure collected sources before disk inspection.
 pub fn resolve_source_collisions<M>(
     policy: CollisionPolicy,
     sources: Vec<PureCollectedSource<'_, M>>,
-) -> Result<Vec<PureCollectedSource<'_, M>>, OutputPathCollision> {
-    match policy {
+) -> Result<Vec<ResolvedCollectedSource<'_, M>>, OutputPathCollision> {
+    let resolved = match policy {
         CollisionPolicy::FailOnDistinctHandles => {
             validate_distinct_output_owners(sources.iter().flat_map(|source| {
                 source
@@ -244,10 +254,11 @@ pub fn resolve_source_collisions<M>(
                     .iter()
                     .map(|(path, handle)| (path.as_str(), handle.as_str()))
             }))?;
-            Ok(sources)
+            sources
         }
-        CollisionPolicy::DeduplicateAndRename => Ok(deduplicate_and_rename_sources(sources)),
-    }
+        CollisionPolicy::DeduplicateAndRename => deduplicate_and_rename_sources(sources),
+    };
+    Ok(resolved.into_iter().map(ResolvedCollectedSource).collect())
 }
 
 #[derive(Clone, Copy)]
@@ -398,11 +409,11 @@ pub(super) async fn collect_files_with_downloader<'a, F: FileSystem>(
 
 pub(super) async fn inspect_resolved_sources_with_downloader<'a, F: FileSystem, M>(
     downloader: &Downloader<F>,
-    sources: Vec<PureCollectedSource<'a, M>>,
+    sources: Vec<ResolvedCollectedSource<'a, M>>,
     progress: &Arc<dyn DownloadProgress>,
 ) -> Vec<InspectedSource<'a, M>> {
     let mut inspected = Vec::with_capacity(sources.len());
-    for source in sources {
+    for ResolvedCollectedSource(source) in sources {
         let (to_download, completed, skipped, partial) =
             inspect_candidates(downloader, source.candidates, progress).await;
         inspected.push(InspectedSource {
@@ -443,8 +454,8 @@ async fn inspect_candidates<'a, F: FileSystem, M>(
         let local = downloader
             .inspect_local_file_target(&target, item.node.size())
             .await;
-        match local.status {
-            FileStatus::Complete => {
+        match local {
+            InspectedLocalFile::Complete => {
                 match downloader
                     .complete_existing_file(item.node, &target, progress)
                     .await
@@ -463,17 +474,16 @@ async fn inspect_candidates<'a, F: FileSystem, M>(
                     }
                 }
             }
-            FileStatus::Partial => {
-                progress.on_partial_detected(
-                    &item.path,
-                    local.existing_partial_bytes,
-                    item.node.size(),
-                );
+            InspectedLocalFile::Partial {
+                existing_partial_bytes,
+                ..
+            } => {
+                progress.on_partial_detected(&item.path, existing_partial_bytes, item.node.size());
                 partial += 1;
                 item.was_partial = true;
                 to_download.push(InspectedCandidate { item, meta });
             }
-            FileStatus::Missing => {
+            InspectedLocalFile::Missing => {
                 to_download.push(InspectedCandidate { item, meta });
             }
         }
@@ -939,7 +949,9 @@ mod tests {
         let progress: Arc<dyn DownloadProgress> = progress_impl.clone();
 
         let pure = collect_pure_source(&nodes, |_| None::<()>);
-        let package = inspect_resolved_sources_with_downloader(&downloader, vec![pure], &progress)
+        let resolved =
+            resolve_source_collisions(CollisionPolicy::DeduplicateAndRename, vec![pure]).unwrap();
+        let package = inspect_resolved_sources_with_downloader(&downloader, resolved, &progress)
             .await
             .into_iter()
             .next()

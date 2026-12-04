@@ -1,13 +1,16 @@
+use std::collections::BTreeMap;
+
 use super::resume_validation::CURRENT_RESUME_SIDECAR_VERSION;
-use super::sidecar_store::{ResumeSidecar, VerifiedChunkRecord, VerifiedChunks};
+use super::sidecar_store::{ResumeSidecar, VerifiedChunks};
+use super::sidecar_writer::SidecarGeneration;
 
 #[derive(Debug)]
 pub(super) struct ResumeTracker {
     file_size: u64,
     expected_condensed_mac: [u8; 8],
-    chunk_macs: Vec<Option<[u8; 16]>>,
-    verified_chunks: VerifiedChunks,
-    verified_positions: Vec<Option<usize>>,
+    chunk_count: usize,
+    verified: BTreeMap<u32, [u8; 16]>,
+    next_generation: u64,
 }
 
 impl ResumeTracker {
@@ -16,52 +19,42 @@ impl ResumeTracker {
         expected_condensed_mac: [u8; 8],
         chunk_macs: Vec<Option<[u8; 16]>>,
     ) -> Self {
-        let mut verified_chunks =
-            VerifiedChunks::with_capacity(chunk_macs.iter().flatten().count());
-        let mut verified_positions = vec![None; chunk_macs.len()];
-        for (position, mac) in chunk_macs.iter().copied().enumerate() {
+        let chunk_count = chunk_macs.len();
+        let mut verified = BTreeMap::new();
+        for (position, mac) in chunk_macs.into_iter().enumerate() {
             let Some(mac) = mac else {
                 continue;
             };
             let index = u32::try_from(position).expect("verified chunk index fits in u32");
-            verified_positions[position] = Some(verified_chunks.len());
-            verified_chunks.push(VerifiedChunkRecord { index, mac });
+            verified.insert(index, mac);
         }
         Self {
             file_size,
             expected_condensed_mac,
-            chunk_macs,
-            verified_chunks,
-            verified_positions,
+            chunk_count,
+            verified,
+            next_generation: 0,
         }
     }
 
     pub(super) fn mark_verified(&mut self, index: u32, mac: [u8; 16]) -> bool {
-        let position = index as usize;
-        let Some(slot) = self.chunk_macs.get_mut(position) else {
-            return false;
-        };
-        let changed = slot.as_ref() != Some(&mac);
-        if !changed {
+        if (index as usize) >= self.chunk_count {
             return false;
         }
-        if let Some(verified_position) = self.verified_positions[position] {
-            if !self.verified_chunks.update_mac(verified_position, mac) {
-                return false;
-            }
-        } else {
-            let insert_at = self
-                .verified_chunks
-                .binary_search_by_key(&index, |record| record.index)
-                .unwrap_or_else(|insert_at| insert_at);
-            self.verified_chunks
-                .insert(insert_at, VerifiedChunkRecord { index, mac });
-            for (offset, record) in self.verified_chunks[insert_at..].iter().enumerate() {
-                self.verified_positions[record.index as usize] = Some(insert_at + offset);
-            }
+        if self.verified.get(&index) == Some(&mac) {
+            return false;
         }
-        *slot = Some(mac);
+        self.verified.insert(index, mac);
         true
+    }
+
+    pub(super) const fn next_generation(&mut self) -> SidecarGeneration {
+        self.next_generation = self.next_generation.saturating_add(1);
+        SidecarGeneration::new(self.next_generation)
+    }
+
+    pub(super) const fn current_generation(&self) -> SidecarGeneration {
+        SidecarGeneration::new(self.next_generation)
     }
 
     pub(super) fn snapshot(&self) -> ResumeSidecar {
@@ -69,7 +62,7 @@ impl ResumeTracker {
             version: CURRENT_RESUME_SIDECAR_VERSION,
             file_size: self.file_size,
             expected_condensed_mac: self.expected_condensed_mac,
-            verified_chunks: self.verified_chunks.clone(),
+            verified_chunks: VerifiedChunks::from_map(&self.verified),
             part_fingerprint: None,
         }
     }

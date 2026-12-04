@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
 use super::super::resume_validation::{ResumeReuseSource, resume_validation_percent};
-use super::super::sidecar_store::{ResumeSidecar, VerifiedChunkRecord, save_sidecar_atomic};
+use super::super::sidecar_store::{
+    ResumeSidecar, VerifiedChunkRecord, VerifiedChunks, save_sidecar_atomic,
+};
 use super::super::test_support::*;
 use super::super::verify::REVALIDATION_BUFFER_BYTES;
 use super::*;
@@ -222,7 +224,8 @@ async fn revalidate_sidecar_trusts_matching_fingerprint_even_with_low_allocation
                 mac: [5u8; 16],
             },
         ]
-        .into(),
+        .into_iter()
+        .collect(),
         part_fingerprint: None,
     };
     let allocated = first.length.saturating_add(second.length).saturating_sub(1);
@@ -268,7 +271,8 @@ async fn revalidate_sidecar_rejects_multiple_chunks_with_incomplete_fingerprint(
                 mac: [5u8; 16],
             },
         ]
-        .into(),
+        .into_iter()
+        .collect(),
         part_fingerprint: Some(fingerprint_with_allocated_bytes(file_size, None)),
     };
     let fs = MockFileSystem::new();
@@ -934,7 +938,7 @@ async fn revalidate_sidecar_with_matching_fingerprint_keeps_first_duplicate_chun
         version: CURRENT_RESUME_SIDECAR_VERSION,
         file_size,
         expected_condensed_mac: expected,
-        verified_chunks: vec![
+        verified_chunks: VerifiedChunks::from_raw_for_test(vec![
             VerifiedChunkRecord {
                 index: first.index,
                 mac: [1u8; 16],
@@ -943,8 +947,7 @@ async fn revalidate_sidecar_with_matching_fingerprint_keeps_first_duplicate_chun
                 index: first.index,
                 mac,
             },
-        ]
-        .into(),
+        ]),
         part_fingerprint: None,
     };
     let fingerprint = fingerprint_with_allocated_bytes(file_size, Some(first.length));
@@ -1069,7 +1072,8 @@ async fn stale_sidecar_without_matching_metadata_trusts_nothing() {
                 index: 0,
                 mac: [1u8; 16],
             }]
-            .into(),
+            .into_iter()
+            .collect(),
             part_fingerprint: None,
         },
     )
@@ -1110,27 +1114,24 @@ async fn legacy_v1_sidecar_trusts_nothing() {
     let first = &boundaries[0];
     let first_data = chunk_data(&data, first);
     let mac = mega::compute_mega_chunk_mac(first_data, &TEST_AES_KEY, &TEST_AES_IV);
-    save_sidecar_atomic(
-        &sidecar,
-        &ResumeSidecar {
-            version: 1,
-            file_size,
-            expected_condensed_mac: expected,
-            verified_chunks: vec![VerifiedChunkRecord {
-                index: first.index,
-                mac,
-            }]
-            .into(),
-            part_fingerprint: None,
-        },
-    )
-    .await
-    .unwrap();
+    let v1_sidecar = ResumeSidecar {
+        version: 1,
+        file_size,
+        expected_condensed_mac: expected,
+        verified_chunks: vec![VerifiedChunkRecord {
+            index: first.index,
+            mac,
+        }]
+        .into_iter()
+        .collect(),
+        part_fingerprint: None,
+    };
+    save_sidecar_atomic(&sidecar, &v1_sidecar).await.unwrap();
 
-    let loaded_sidecar = load_sidecar(&sidecar).await.unwrap();
+    assert!(load_sidecar(&sidecar).await.is_none());
     let validation = tokio_downloader()
         .revalidate_sidecar_chunks(
-            sidecar_validation_input(&boundaries, &part, &loaded_sidecar, None),
+            sidecar_validation_input(&boundaries, &part, &v1_sidecar, None),
             None,
         )
         .await

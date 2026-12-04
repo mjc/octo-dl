@@ -31,14 +31,13 @@ mod property_tests {
                     final_size,
                     part_size,
                     part_allocated_bytes,
-                    has_sidecar,
-                    verified_resume_bytes,
+                    resume_sidecar_bytes: has_sidecar.then_some(verified_resume_bytes),
                 },
                 expected_size,
                 true,
             );
 
-            prop_assert_eq!(local, InspectedLocalFile::default());
+            prop_assert_eq!(local, InspectedLocalFile::Missing);
         }
 
         #[test]
@@ -54,17 +53,13 @@ mod property_tests {
                     final_size: Some(expected_size),
                     part_size,
                     part_allocated_bytes,
-                    has_sidecar,
-                    verified_resume_bytes,
+                    resume_sidecar_bytes: has_sidecar.then_some(verified_resume_bytes),
                 },
                 expected_size,
                 false,
             );
 
-            prop_assert_eq!(local.status, FileStatus::Complete);
-            prop_assert_eq!(local.existing_partial_bytes, 0);
-            prop_assert!(!local.has_resume_sidecar);
-            prop_assert_eq!(local.verified_resume_bytes, 0);
+            prop_assert_eq!(local, InspectedLocalFile::Complete);
         }
 
         #[test]
@@ -75,27 +70,32 @@ mod property_tests {
             has_sidecar in any::<bool>(),
             verified_resume_bytes in 0u64..2_000_001,
         ) {
+            let resume_sidecar_bytes = has_sidecar.then_some(verified_resume_bytes);
             let local = classify_observed_local_file(
                 ObservedLocalFile {
                     final_size: None,
                     part_size: Some(part_size),
                     part_allocated_bytes,
-                    has_sidecar,
-                    verified_resume_bytes,
+                    resume_sidecar_bytes,
                 },
                 expected_size,
                 false,
             );
 
             let verified_clamped = verified_resume_bytes.min(part_size).min(expected_size);
-            prop_assert_eq!(local.status, FileStatus::Partial);
-            prop_assert_eq!(local.has_resume_sidecar, has_sidecar);
-            prop_assert_eq!(local.verified_resume_bytes, verified_clamped);
-            prop_assert!(local.existing_partial_bytes >= verified_clamped);
-            prop_assert!(local.existing_partial_bytes <= part_size.min(expected_size));
+            let InspectedLocalFile::Partial {
+                existing_partial_bytes,
+                resume_sidecar_bytes,
+            } = local else {
+                prop_assert!(false, "expected Partial, got {local:?}");
+                unreachable!();
+            };
+            prop_assert_eq!(resume_sidecar_bytes, has_sidecar.then_some(verified_clamped));
+            prop_assert!(existing_partial_bytes >= resume_sidecar_bytes.unwrap_or(0));
+            prop_assert!(existing_partial_bytes <= part_size.min(expected_size));
 
             if part_allocated_bytes.is_none() && !has_sidecar {
-                prop_assert_eq!(local.existing_partial_bytes, part_size.min(expected_size));
+                prop_assert_eq!(existing_partial_bytes, part_size.min(expected_size));
             }
         }
     }
@@ -107,7 +107,7 @@ async fn classify_file_complete() {
     fs.add_file("movie.mkv", 1_000_000);
     let dl = mock_downloader(fs);
     assert_eq!(
-        dl.inspect_local_file("movie.mkv", 1_000_000).await.status,
+        dl.inspect_local_file("movie.mkv", 1_000_000).await.status(),
         FileStatus::Complete
     );
 }
@@ -118,7 +118,7 @@ async fn classify_file_size_mismatch_checks_part() {
     fs.add_file("movie.mkv", 500);
     let dl = mock_downloader(fs);
     assert_eq!(
-        dl.inspect_local_file("movie.mkv", 1_000_000).await.status,
+        dl.inspect_local_file("movie.mkv", 1_000_000).await.status(),
         FileStatus::Missing
     );
 }
@@ -129,7 +129,7 @@ async fn classify_file_partial() {
     fs.add_file(part_path("movie.mkv"), 500_000);
     let dl = mock_downloader(fs);
     assert_eq!(
-        dl.inspect_local_file("movie.mkv", 1_000_000).await.status,
+        dl.inspect_local_file("movie.mkv", 1_000_000).await.status(),
         FileStatus::Partial
     );
 }
@@ -144,8 +144,7 @@ async fn classify_file_ignores_legacy_unhashed_part_and_sidecar_formats() {
     let dl = mock_downloader(fs);
     let local = dl.inspect_local_file("movie.mkv", 1_000_000).await;
 
-    assert_eq!(local.status, FileStatus::Missing);
-    assert!(!local.has_resume_sidecar);
+    assert_eq!(local, InspectedLocalFile::Missing);
 }
 
 #[tokio::test]
@@ -153,7 +152,7 @@ async fn classify_file_missing() {
     let fs = MockFileSystem::new();
     let dl = mock_downloader(fs);
     assert_eq!(
-        dl.inspect_local_file("movie.mkv", 1_000_000).await.status,
+        dl.inspect_local_file("movie.mkv", 1_000_000).await.status(),
         FileStatus::Missing
     );
 }
@@ -164,7 +163,7 @@ async fn classify_file_force_overwrite() {
     fs.add_file("movie.mkv", 1_000_000);
     let dl = mock_downloader_force(fs);
     assert_eq!(
-        dl.inspect_local_file("movie.mkv", 1_000_000).await.status,
+        dl.inspect_local_file("movie.mkv", 1_000_000).await.status(),
         FileStatus::Missing
     );
 }
@@ -195,7 +194,8 @@ async fn inspect_local_file_clamps_binary_sidecar_verified_bytes_to_part_size() 
                 mac: [2u8; 16],
             },
         ]
-        .into(),
+        .into_iter()
+        .collect(),
         part_fingerprint: None,
     };
     tokio::fs::write(
@@ -209,9 +209,13 @@ async fn inspect_local_file_clamps_binary_sidecar_verified_bytes_to_part_size() 
         .inspect_local_file(&path_str, file_size)
         .await;
 
-    assert_eq!(local.status, FileStatus::Partial);
-    assert_eq!(local.existing_partial_bytes, boundaries[0].length);
-    assert_eq!(local.verified_resume_bytes, boundaries[0].length);
+    assert_eq!(
+        local,
+        InspectedLocalFile::Partial {
+            existing_partial_bytes: boundaries[0].length,
+            resume_sidecar_bytes: Some(boundaries[0].length),
+        }
+    );
 }
 
 #[tokio::test]
@@ -228,9 +232,13 @@ async fn inspect_local_file_uses_allocated_bytes_for_preallocated_sparse_part() 
 
     let local = dl.inspect_local_file("movie.mkv", expected_size).await;
 
-    assert_eq!(local.status, FileStatus::Partial);
-    assert_eq!(local.existing_partial_bytes, 64 * 1024);
-    assert_eq!(local.verified_resume_bytes, 0);
+    assert_eq!(
+        local,
+        InspectedLocalFile::Partial {
+            existing_partial_bytes: 64 * 1024,
+            resume_sidecar_bytes: None,
+        }
+    );
 }
 
 #[tokio::test]
@@ -242,9 +250,13 @@ async fn inspect_local_file_reports_exact_sized_part_as_existing_bytes_without_s
 
     let local = dl.inspect_local_file("movie.mkv", expected_size).await;
 
-    assert_eq!(local.status, FileStatus::Partial);
-    assert_eq!(local.existing_partial_bytes, expected_size);
-    assert_eq!(local.verified_resume_bytes, 0);
+    assert_eq!(
+        local,
+        InspectedLocalFile::Partial {
+            existing_partial_bytes: expected_size,
+            resume_sidecar_bytes: None,
+        }
+    );
 }
 
 #[tokio::test]
@@ -256,9 +268,13 @@ async fn inspect_local_file_reports_oversized_part_as_expected_existing_bytes_wi
 
     let local = dl.inspect_local_file("movie.mkv", expected_size).await;
 
-    assert_eq!(local.status, FileStatus::Partial);
-    assert_eq!(local.existing_partial_bytes, expected_size);
-    assert_eq!(local.verified_resume_bytes, 0);
+    assert_eq!(
+        local,
+        InspectedLocalFile::Partial {
+            existing_partial_bytes: expected_size,
+            resume_sidecar_bytes: None,
+        }
+    );
 }
 
 #[tokio::test]
@@ -284,7 +300,8 @@ async fn inspect_local_file_clamps_sidecar_verified_bytes_to_part_size() {
             mac: [2u8; 16],
         },
     ]
-    .into();
+    .into_iter()
+    .collect();
     save_sidecar_atomic(&sidecar_path(&path_str), &sidecar)
         .await
         .unwrap();
@@ -293,9 +310,13 @@ async fn inspect_local_file_clamps_sidecar_verified_bytes_to_part_size() {
         .inspect_local_file(&path_str, file_size)
         .await;
 
-    assert_eq!(local.status, FileStatus::Partial);
-    assert_eq!(local.existing_partial_bytes, boundaries[0].length);
-    assert_eq!(local.verified_resume_bytes, boundaries[0].length);
+    assert_eq!(
+        local,
+        InspectedLocalFile::Partial {
+            existing_partial_bytes: boundaries[0].length,
+            resume_sidecar_bytes: Some(boundaries[0].length),
+        }
+    );
 }
 
 struct CountingFs {
@@ -393,7 +414,7 @@ async fn inspect_local_file_short_circuits_probes_for_overwrite_complete_missing
     // 1. force_overwrite = true makes zero filesystem probes.
     let overwrite_fs = CountingFs::new(MockFileSystem::new());
     let local = inspect_local_file(&overwrite_fs, &target, 1_000, true).await;
-    assert_eq!(local.status, FileStatus::Missing);
+    assert_eq!(local.status(), FileStatus::Missing);
     assert!(overwrite_fs.exists_calls.lock().unwrap().is_empty());
     assert!(overwrite_fs.size_calls.lock().unwrap().is_empty());
     assert!(overwrite_fs.fingerprint_calls.lock().unwrap().is_empty());
@@ -403,7 +424,7 @@ async fn inspect_local_file_short_circuits_probes_for_overwrite_complete_missing
     complete_inner.add_file("movie.mkv", 1_000);
     let complete_fs = CountingFs::new(complete_inner);
     let local = inspect_local_file(&complete_fs, &target, 1_000, false).await;
-    assert_eq!(local.status, FileStatus::Complete);
+    assert_eq!(local.status(), FileStatus::Complete);
     assert_eq!(complete_fs.size_calls.lock().unwrap().len(), 1);
     assert!(complete_fs.fingerprint_calls.lock().unwrap().is_empty());
     assert!(complete_fs.exists_calls.lock().unwrap().is_empty());
@@ -411,7 +432,7 @@ async fn inspect_local_file_short_circuits_probes_for_overwrite_complete_missing
     // 3. Missing final and part file performs zero sidecar existence probes.
     let missing_fs = CountingFs::new(MockFileSystem::new());
     let local = inspect_local_file(&missing_fs, &target, 1_000, false).await;
-    assert_eq!(local.status, FileStatus::Missing);
+    assert_eq!(local.status(), FileStatus::Missing);
     assert!(missing_fs.exists_calls.lock().unwrap().is_empty());
 
     // 4. Partial file with primary part fingerprint skips redundant part file_size probes.
@@ -422,8 +443,13 @@ async fn inspect_local_file_short_circuits_probes_for_overwrite_complete_missing
     );
     let partial_fs = CountingFs::new(partial_inner);
     let local = inspect_local_file(&partial_fs, &target, 1_000, false).await;
-    assert_eq!(local.status, FileStatus::Partial);
-    assert_eq!(local.existing_partial_bytes, 256);
+    assert_eq!(
+        local,
+        InspectedLocalFile::Partial {
+            existing_partial_bytes: 256,
+            resume_sidecar_bytes: None,
+        }
+    );
     assert_eq!(
         partial_fs.size_calls.lock().unwrap().as_slice(),
         &[PathBuf::from("movie.mkv")]
@@ -467,7 +493,8 @@ async fn inspect_local_file_reads_rooted_part_and_sidecar_not_cwd() {
             index: 0,
             mac: [1u8; 16],
         }]
-        .into(),
+        .into_iter()
+        .collect(),
         part_fingerprint: None,
     };
     save_sidecar_atomic(target.sidecar_path(), &sidecar)
@@ -477,7 +504,11 @@ async fn inspect_local_file_reads_rooted_part_and_sidecar_not_cwd() {
     let local = downloader
         .inspect_local_file("sub/movie.mkv", file_size)
         .await;
-    assert_eq!(local.status, FileStatus::Partial);
-    assert!(local.has_resume_sidecar);
-    assert_eq!(local.verified_resume_bytes, boundaries[0].length);
+    assert_eq!(
+        local,
+        InspectedLocalFile::Partial {
+            existing_partial_bytes: boundaries[0].length,
+            resume_sidecar_bytes: Some(boundaries[0].length),
+        }
+    );
 }

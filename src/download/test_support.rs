@@ -12,7 +12,7 @@ use crate::fake_mega::{FakeMegaFixture, FakeMegaServer, create_fake_mega_fixture
 use crate::fs::{FileFingerprint, FileSystem, TokioFileSystem};
 
 use super::resume_validation::{CURRENT_RESUME_SIDECAR_VERSION, SidecarValidationInput};
-use super::sidecar_store::{ResumeSidecar, VerifiedChunkRecord};
+use super::sidecar_store::{ResumeSidecar, VerifiedChunkRecord, VerifiedChunks};
 use super::*;
 
 pub(super) static TEST_AES_KEY: [u8; 16] = [7u8; 16];
@@ -413,7 +413,8 @@ pub(super) fn sidecar_for_chunk(
         version: CURRENT_RESUME_SIDECAR_VERSION,
         file_size,
         expected_condensed_mac,
-        verified_chunks: vec![VerifiedChunkRecord { index, mac }].into(),
+        verified_chunks: VerifiedChunks::try_from(vec![VerifiedChunkRecord { index, mac }])
+            .unwrap(),
         part_fingerprint: None,
     }
 }

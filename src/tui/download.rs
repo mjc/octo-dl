@@ -1073,8 +1073,13 @@ async fn collect_verification_items(
         });
         let inspected = runtime
             .downloader
-            .inspect_resolved_sources(vec![pure], &progress)
+            .collect_and_inspect_batch(
+                vec![pure],
+                crate::download::CollisionPolicy::DeduplicateAndRename,
+                &progress,
+            )
             .await
+            .expect("deduplicate-and-rename collision policy never fails")
             .into_iter()
             .next()
             .expect("single-source inspection produces one source");
@@ -1219,23 +1224,22 @@ async fn reverify_resume_files(
                     .reverify_resume_file_with_progress(&item.node, &item.path, Some(&progress))
                     .await
                 {
-                    Ok(result) if result.sidecar_loaded => {
+                    Ok(result @ crate::ResumeReverify::Verified { chunks, bytes }) => {
                         progress.flush_pending();
                         let _ = tx.send(DownloadEvent::ResumeReverified {
                             id: id.clone(),
                             operation_id,
-                            chunks: result.chunks,
-                            bytes: result.bytes,
+                            chunks,
+                            bytes,
                         });
                         let _ = tx.send(DownloadEvent::StatusMessage(format!(
-                            "Reverified {}: {} chunk(s), {} reusable",
+                            "Reverified {}: {chunks} chunk(s), {} reusable",
                             item.path,
-                            result.chunks,
-                            format_bytes(result.bytes)
+                            format_bytes(bytes)
                         )));
                         Some((id, result))
                     }
-                    Ok(result) => {
+                    Ok(result @ crate::ResumeReverify::NoSidecar) => {
                         progress.flush_pending();
                         let _ = tx.send(DownloadEvent::ResumeReverified {
                             id: id.clone(),
@@ -1556,7 +1560,7 @@ fn build_pure_tui_sources(
 fn collection_progress(
     event_tx: &DownloadEventSender,
     node_sets: &[FetchedNodeSet],
-    resolved_sources: &[crate::download::PureCollectedSource<'_, TuiCandidateMeta>],
+    resolved_sources: &[crate::download::ResolvedCollectedSource<'_, TuiCandidateMeta>],
 ) -> Arc<dyn DownloadProgress> {
     let default_attempt_id = node_sets
         .first()
@@ -1570,7 +1574,7 @@ fn collection_progress(
         .collect();
     let explicit_ids = resolved_sources
         .iter()
-        .flat_map(|source| source.candidates.iter())
+        .flat_map(|source| source.candidates().iter())
         .map(|candidate| (candidate.item.path.clone(), candidate.meta.file_id.clone()))
         .collect();
     Arc::new(TuiProgress::with_ids(

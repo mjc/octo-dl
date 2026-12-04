@@ -132,18 +132,17 @@ fn handle_config_input(app: &mut App, key: KeyEvent) {
 }
 
 fn update_active_config_field(app: &mut App, field: ConfigField, increment: bool) {
+    let next_positive = |current: std::num::NonZeroUsize| -> Option<std::num::NonZeroUsize> {
+        let value = if increment {
+            current.get().saturating_add(1)
+        } else {
+            current.get().saturating_sub(1).max(1)
+        };
+        std::num::NonZeroUsize::new(value)
+    };
     let action = match field {
         ConfigField::ChunksPerFile => UiAction::UpdateConfig {
-            chunks_per_file: Some(if increment {
-                app.config.config.chunks_per_file.get().saturating_add(1)
-            } else {
-                app.config
-                    .config
-                    .chunks_per_file
-                    .get()
-                    .saturating_sub(1)
-                    .max(1)
-            }),
+            chunks_per_file: next_positive(app.config.config.chunks_per_file),
             mega_chunks_per_request: None,
             concurrent_files: None,
             force_overwrite: None,
@@ -151,20 +150,7 @@ fn update_active_config_field(app: &mut App, field: ConfigField, increment: bool
         },
         ConfigField::MegaChunksPerRequest => UiAction::UpdateConfig {
             chunks_per_file: None,
-            mega_chunks_per_request: Some(if increment {
-                app.config
-                    .config
-                    .mega_chunks_per_request
-                    .get()
-                    .saturating_add(1)
-            } else {
-                app.config
-                    .config
-                    .mega_chunks_per_request
-                    .get()
-                    .saturating_sub(1)
-                    .max(1)
-            }),
+            mega_chunks_per_request: next_positive(app.config.config.mega_chunks_per_request),
             concurrent_files: None,
             force_overwrite: None,
             cleanup_on_error: None,
@@ -172,16 +158,7 @@ fn update_active_config_field(app: &mut App, field: ConfigField, increment: bool
         ConfigField::ConcurrentFiles => UiAction::UpdateConfig {
             chunks_per_file: None,
             mega_chunks_per_request: None,
-            concurrent_files: Some(if increment {
-                app.config.config.concurrent_files.get().saturating_add(1)
-            } else {
-                app.config
-                    .config
-                    .concurrent_files
-                    .get()
-                    .saturating_sub(1)
-                    .max(1)
-            }),
+            concurrent_files: next_positive(app.config.config.concurrent_files),
             force_overwrite: None,
             cleanup_on_error: None,
         },

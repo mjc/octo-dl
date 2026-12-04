@@ -60,12 +60,13 @@ impl<F: FileSystem> Downloader<F> {
                 &validation,
             )
             .await?;
+            Ok(ResumeReverify::Verified {
+                chunks: validation.trusted_count,
+                bytes: validation.trusted_bytes,
+            })
+        } else {
+            Ok(ResumeReverify::NoSidecar)
         }
-        Ok(ResumeReverify {
-            sidecar_loaded: validation.sidecar_loaded,
-            chunks: validation.trusted_count,
-            bytes: validation.trusted_bytes,
-        })
     }
 }
 

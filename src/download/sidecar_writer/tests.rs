@@ -29,13 +29,10 @@ fn sidecar_with_chunks(file_size: u64, chunks: &[(u32, [u8; 16])]) -> ResumeSide
         .split_first()
         .expect("sidecar test fixtures require at least one chunk");
     let mut sidecar = sidecar_for_chunk(file_size, [9u8; 8], first_index, first_mac);
-    sidecar.verified_chunks =
-        rest.iter()
-            .copied()
-            .fold(sidecar.verified_chunks, |mut records, (index, mac)| {
-                records.push(VerifiedChunkRecord { index, mac });
-                records
-            });
+    sidecar.verified_chunks = std::iter::once((first_index, first_mac))
+        .chain(rest.iter().copied())
+        .map(|(index, mac)| VerifiedChunkRecord { index, mac })
+        .collect();
     sidecar
 }
 

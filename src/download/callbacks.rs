@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::core::ProgressDelta;
@@ -6,7 +5,7 @@ use crate::progress::CumulativeProgress;
 use crate::stats::{DownloadStatsTracker, FileStats};
 
 use super::resume_tracker::ResumeTracker;
-use super::sidecar_writer::{LazySidecarWriter, SidecarGeneration, SidecarWriterShutdown};
+use super::sidecar_writer::{LazySidecarWriter, SidecarWriterShutdown};
 
 /// Trait for receiving download progress updates.
 ///
@@ -114,7 +113,6 @@ impl ProgressCallbackState {
 pub(super) struct ChunkVerifiedState {
     pub(super) tracker: Mutex<ResumeTracker>,
     pub(super) sidecar_writer: LazySidecarWriter,
-    next_generation: AtomicU64,
 }
 
 impl ChunkVerifiedState {
@@ -122,7 +120,6 @@ impl ChunkVerifiedState {
         Self {
             tracker: Mutex::new(tracker),
             sidecar_writer,
-            next_generation: AtomicU64::new(0),
         }
     }
 
@@ -132,12 +129,9 @@ impl ChunkVerifiedState {
                 .tracker
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.mark_verified(index, mac).then(|| {
-                let generation = SidecarGeneration::new(
-                    self.next_generation.fetch_add(1, Ordering::Relaxed) + 1,
-                );
-                (generation, guard.snapshot())
-            })
+            guard
+                .mark_verified(index, mac)
+                .then(|| (guard.next_generation(), guard.snapshot()))
         };
         if let Some((generation, snapshot)) = snapshot {
             self.sidecar_writer
@@ -156,9 +150,7 @@ impl ChunkVerifiedState {
                         .tracker
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let generation =
-                        SidecarGeneration::new(self.next_generation.load(Ordering::Relaxed));
-                    (generation, guard.snapshot())
+                    (guard.current_generation(), guard.snapshot())
                 };
                 self.sidecar_writer
                     .persist_final_snapshot(snapshot.0, snapshot.1);

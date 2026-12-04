@@ -28,29 +28,14 @@ enum UiMode {
     Tui,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct RuntimeOptions {
     ui: Option<UiMode>,
     tui_listen: Option<String>,
     tui_attach: Option<String>,
     api_key: Option<ApiKey>,
-    host: String,
-    host_explicit: bool,
+    host: Option<String>,
     config_path: Option<PathBuf>,
-}
-
-impl Default for RuntimeOptions {
-    fn default() -> Self {
-        Self {
-            ui: None,
-            tui_listen: None,
-            tui_attach: None,
-            api_key: None,
-            host: "127.0.0.1".to_string(),
-            host_explicit: false,
-            config_path: None,
-        }
-    }
 }
 
 /// The complete set of startup modes after command-line validation.
@@ -297,8 +282,7 @@ fn parse_runtime_options(args: &[String]) -> Result<RuntimeOptions, String> {
                 let Some(value) = args.get(i) else {
                     return Err("--host requires a value".to_string());
                 };
-                options.host.clone_from(value);
-                options.host_explicit = true;
+                options.host = Some(value.clone());
             }
             "--config" => {
                 i += 1;
@@ -341,7 +325,7 @@ fn parse_runtime_options(args: &[String]) -> Result<RuntimeOptions, String> {
 }
 
 fn startup_plan(options: RuntimeOptions) -> Result<StartupPlan, String> {
-    let host = options.host_explicit.then_some(options.host);
+    let host = options.host;
     let listen = options
         .tui_listen
         .as_deref()
@@ -661,8 +645,7 @@ mod tests {
         ])
         .expect("headless host override should parse");
         assert_eq!(options.ui, Some(UiMode::Headless));
-        assert!(options.host_explicit);
-        assert_eq!(options.host, "0.0.0.0");
+        assert_eq!(options.host.as_deref(), Some("0.0.0.0"));
     }
 
     #[test]

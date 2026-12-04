@@ -1213,23 +1213,20 @@ impl App {
 
     pub(crate) fn apply_config_update(
         &mut self,
-        chunks_per_file: Option<usize>,
-        mega_chunks_per_request: Option<usize>,
-        concurrent_files: Option<usize>,
+        chunks_per_file: Option<std::num::NonZeroUsize>,
+        mega_chunks_per_request: Option<std::num::NonZeroUsize>,
+        concurrent_files: Option<std::num::NonZeroUsize>,
         force_overwrite: Option<bool>,
         cleanup_on_error: Option<bool>,
     ) -> ConfigUpdateOutcome {
         if let Some(value) = chunks_per_file {
-            self.config.config.chunks_per_file = std::num::NonZeroUsize::new(value.max(1))
-                .expect("configuration limits are clamped to positive values");
+            self.config.config.chunks_per_file = value;
         }
         if let Some(value) = mega_chunks_per_request {
-            self.config.config.mega_chunks_per_request = std::num::NonZeroUsize::new(value.max(1))
-                .expect("configuration limits are clamped to positive values");
+            self.config.config.mega_chunks_per_request = value;
         }
         if let Some(value) = concurrent_files {
-            self.config.config.concurrent_files = std::num::NonZeroUsize::new(value.max(1))
-                .expect("configuration limits are clamped to positive values");
+            self.config.config.concurrent_files = value;
         }
         if let Some(value) = force_overwrite {
             self.config.config.force_overwrite = value;

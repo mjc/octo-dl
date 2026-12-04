@@ -9,6 +9,7 @@ pub(super) fn sidecar_tmp_path(path: &Path) -> PathBuf {
     path.with_added_extension("tmp")
 }
 
+use super::resume_validation::CURRENT_RESUME_SIDECAR_VERSION;
 use crate::fs::FileFingerprint;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,29 +18,43 @@ pub(in crate::download) struct VerifiedChunkRecord {
     pub(in crate::download) mac: [u8; 16],
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::download) enum VerifiedChunksError {
+    NotStrictlySorted { previous: u32, current: u32 },
+}
+
+impl std::fmt::Display for VerifiedChunksError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotStrictlySorted { previous, current } => write!(
+                formatter,
+                "verified chunks must have strictly increasing indices ({previous} followed by {current})"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for VerifiedChunksError {}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(try_from = "Vec<VerifiedChunkRecord>")]
 pub(in crate::download) struct VerifiedChunks(Vec<VerifiedChunkRecord>);
 
 impl VerifiedChunks {
-    pub(in crate::download) fn with_capacity(capacity: usize) -> Self {
-        Self(Vec::with_capacity(capacity))
+    #[cfg(test)]
+    pub(in crate::download) const fn from_raw_for_test(records: Vec<VerifiedChunkRecord>) -> Self {
+        Self(records)
     }
 
-    pub(in crate::download) fn insert(&mut self, index: usize, record: VerifiedChunkRecord) {
-        self.0.insert(index, record);
-    }
-
-    pub(in crate::download) fn push(&mut self, record: VerifiedChunkRecord) {
-        self.0.push(record);
-    }
-
-    pub(in crate::download) fn update_mac(&mut self, position: usize, mac: [u8; 16]) -> bool {
-        let Some(record) = self.0.get_mut(position) else {
-            return false;
-        };
-        record.mac = mac;
-        true
+    pub(in crate::download) fn from_map(
+        verified: &std::collections::BTreeMap<u32, [u8; 16]>,
+    ) -> Self {
+        Self(
+            verified
+                .iter()
+                .map(|(&index, &mac)| VerifiedChunkRecord { index, mac })
+                .collect(),
+        )
     }
 }
 
@@ -51,15 +66,29 @@ impl std::ops::Deref for VerifiedChunks {
     }
 }
 
-impl From<Vec<VerifiedChunkRecord>> for VerifiedChunks {
-    fn from(value: Vec<VerifiedChunkRecord>) -> Self {
-        Self(value)
+impl TryFrom<Vec<VerifiedChunkRecord>> for VerifiedChunks {
+    type Error = VerifiedChunksError;
+
+    fn try_from(records: Vec<VerifiedChunkRecord>) -> Result<Self, Self::Error> {
+        for window in records.windows(2) {
+            if window[0].index >= window[1].index {
+                return Err(VerifiedChunksError::NotStrictlySorted {
+                    previous: window[0].index,
+                    current: window[1].index,
+                });
+            }
+        }
+        Ok(Self(records))
     }
 }
 
 impl FromIterator<VerifiedChunkRecord> for VerifiedChunks {
     fn from_iter<T: IntoIterator<Item = VerifiedChunkRecord>>(iter: T) -> Self {
-        Self(iter.into_iter().collect())
+        let mut by_index = std::collections::BTreeMap::new();
+        for record in iter {
+            by_index.insert(record.index, record.mac);
+        }
+        Self::from_map(&by_index)
     }
 }
 
@@ -103,7 +132,8 @@ pub(in crate::download) async fn load_sidecar(path: &Path) -> Option<ResumeSidec
 }
 
 fn deserialize_postcard_sidecar(data: &[u8]) -> Option<ResumeSidecar> {
-    postcard::from_bytes(data).ok()
+    let sidecar: ResumeSidecar = postcard::from_bytes(data).ok()?;
+    (sidecar.version == CURRENT_RESUME_SIDECAR_VERSION).then_some(sidecar)
 }
 
 pub(super) fn serialize_sidecar(sidecar: &ResumeSidecar) -> io::Result<Vec<u8>> {

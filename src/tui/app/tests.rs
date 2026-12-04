@@ -173,9 +173,9 @@ fn config_update_is_explicitly_next_run_and_survives_core_events() {
     app.download_task.set_running_for_test();
 
     app.handle_ui_action(UiAction::UpdateConfig {
-        chunks_per_file: Some(9),
+        chunks_per_file: std::num::NonZeroUsize::new(9),
         mega_chunks_per_request: None,
-        concurrent_files: Some(3),
+        concurrent_files: std::num::NonZeroUsize::new(3),
         force_overwrite: Some(true),
         cleanup_on_error: None,
     });
@@ -220,9 +220,9 @@ fn config_update_persists_accepted_values_to_service_config() {
     app.persist_config_path = Some(config_path.clone());
 
     app.handle_ui_action(UiAction::UpdateConfig {
-        chunks_per_file: Some(11),
-        mega_chunks_per_request: Some(7),
-        concurrent_files: Some(2),
+        chunks_per_file: std::num::NonZeroUsize::new(11),
+        mega_chunks_per_request: std::num::NonZeroUsize::new(7),
+        concurrent_files: std::num::NonZeroUsize::new(2),
         force_overwrite: Some(true),
         cleanup_on_error: Some(true),
     });
@@ -3725,8 +3725,7 @@ fn restarting_partial_file_preserves_visible_progress_before_new_deltas() {
             partial_files: vec![PartialFileSnapshot {
                 path: "file-id".to_string(),
                 bytes: 45,
-                has_sidecar: false,
-                verified_bytes: 0,
+                resume_sidecar_bytes: None,
             }],
         },
         vec![url],

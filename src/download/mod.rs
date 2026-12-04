@@ -57,14 +57,16 @@ pub use self::collect::{
 };
 pub(crate) use self::collect::{
     CollisionPolicy, InspectedCandidate, OutputPathCollision, PureCollectedCandidate,
-    PureCollectedSource, collect_pure_source, resolve_source_collisions,
+    PureCollectedSource, ResolvedCollectedSource, collect_pure_source, resolve_source_collisions,
     validate_distinct_output_owners,
 };
 pub use self::downloader::{
     Downloader, delete_download_artifacts, delete_resume_artifacts, fetch_public_nodes,
 };
 pub use self::inspect::FileStatus;
-pub(crate) use self::inspect::{ObservedLocalFile, classify_observed_local_file};
+pub(crate) use self::inspect::{
+    InspectedLocalFile, ObservedLocalFile, classify_observed_local_file,
+};
 #[cfg(feature = "cli")]
 pub(crate) use self::resume_validation::resume_validation_percent;
 pub use self::resume_validation::{ResumeReuse, ResumeReuseSource, ResumeReverify};

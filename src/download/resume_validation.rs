@@ -15,10 +15,9 @@ pub struct ResumeReuse {
 
 /// Result of manually checking resumable state without starting a download.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ResumeReverify {
-    pub sidecar_loaded: bool,
-    pub chunks: usize,
-    pub bytes: u64,
+pub enum ResumeReverify {
+    NoSidecar,
+    Verified { chunks: usize, bytes: u64 },
 }
 
 /// Source of reused chunk state.

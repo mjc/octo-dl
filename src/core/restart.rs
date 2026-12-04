@@ -18,8 +18,7 @@ pub struct FilesystemFile {
 pub struct PartialFileSnapshot {
     pub path: String,
     pub bytes: u64,
-    pub has_sidecar: bool,
-    pub verified_bytes: u64,
+    pub resume_sidecar_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -100,12 +99,15 @@ where
         if let Ok(metadata) = std::fs::metadata(&part_path)
             && metadata.is_file()
         {
+            let resume_sidecar_bytes = if crate::download::has_resume_sidecar(&rooted_path) {
+                Some(crate::download::resume_sidecar_verified_bytes(&rooted_path).unwrap_or(0))
+            } else {
+                None
+            };
             snapshot.partial_files.push(PartialFileSnapshot {
                 path: relative_or_direct_path,
                 bytes: metadata.len(),
-                has_sidecar: crate::download::has_resume_sidecar(&rooted_path),
-                verified_bytes: crate::download::resume_sidecar_verified_bytes(&rooted_path)
-                    .unwrap_or(0),
+                resume_sidecar_bytes,
             });
         }
     }
@@ -133,7 +135,6 @@ pub fn build_restart_snapshot(
 
 #[expect(
     clippy::too_many_lines,
-    clippy::branches_sharing_code,
     reason = "Restart reconciliation must keep each persisted-state migration explicit"
 )]
 pub fn reconcile_restart(
@@ -232,40 +233,41 @@ pub fn reconcile_restart(
                 final_size: complete_map.get(&file.path).copied(),
                 part_size: partial_map.get(&file.path).map(|partial| partial.bytes),
                 part_allocated_bytes: None,
-                has_sidecar: partial_map
+                resume_sidecar_bytes: partial_map
                     .get(&file.path)
-                    .is_some_and(|partial| partial.has_sidecar),
-                verified_resume_bytes: partial_map
-                    .get(&file.path)
-                    .map_or(0, |partial| partial.verified_bytes),
+                    .and_then(|partial| partial.resume_sidecar_bytes),
             };
             let local = crate::download::classify_observed_local_file(observed, file.size, false);
-            if local.status == crate::download::FileStatus::Complete {
-                file.lifecycle = FileLifecycle::Complete;
-                file.progress.visible_completed_bytes = file.size;
-                file.accounting = FileAccounting::Preexisting;
-                preexisting_complete_file_ids.push(file.id.clone());
-                files.insert(file.id.clone(), file);
-                continue;
-            }
-            if local.status == crate::download::FileStatus::Partial {
-                file.lifecycle = FileLifecycle::Queued;
-                file.progress = FileProgressState {
-                    verified_existing_bytes: 0,
-                    downloaded_network_bytes: 0,
-                    visible_completed_bytes: if local.has_resume_sidecar {
-                        local.verified_resume_bytes.min(file.size)
-                    } else {
-                        local.existing_partial_bytes.min(file.size)
-                    },
-                };
-                file.accounting = FileAccounting::CurrentRun;
-                resume_file_ids.push(file.id.clone());
-            } else {
-                file.lifecycle = FileLifecycle::Queued;
-                file.accounting = FileAccounting::CurrentRun;
-                file.progress = FileProgressState::default();
-                resume_file_ids.push(file.id.clone());
+            match local {
+                crate::download::InspectedLocalFile::Complete => {
+                    file.lifecycle = FileLifecycle::Complete;
+                    file.progress.visible_completed_bytes = file.size;
+                    file.accounting = FileAccounting::Preexisting;
+                    preexisting_complete_file_ids.push(file.id.clone());
+                    files.insert(file.id.clone(), file);
+                    continue;
+                }
+                crate::download::InspectedLocalFile::Partial {
+                    existing_partial_bytes,
+                    resume_sidecar_bytes,
+                } => {
+                    file.lifecycle = FileLifecycle::Queued;
+                    file.progress = FileProgressState {
+                        verified_existing_bytes: 0,
+                        downloaded_network_bytes: 0,
+                        visible_completed_bytes: resume_sidecar_bytes
+                            .unwrap_or(existing_partial_bytes)
+                            .min(file.size),
+                    };
+                    file.accounting = FileAccounting::CurrentRun;
+                    resume_file_ids.push(file.id.clone());
+                }
+                crate::download::InspectedLocalFile::Missing => {
+                    file.lifecycle = FileLifecycle::Queued;
+                    file.accounting = FileAccounting::CurrentRun;
+                    file.progress = FileProgressState::default();
+                    resume_file_ids.push(file.id.clone());
+                }
             }
             files.insert(file.id.clone(), file);
         }
@@ -360,8 +362,7 @@ mod tests {
                 partial_files: vec![PartialFileSnapshot {
                     path: "a.bin".to_string(),
                     bytes: 40,
-                    has_sidecar: true,
-                    verified_bytes: 40,
+                    resume_sidecar_bytes: Some(40),
                 }],
             },
             vec!["https://mega.nz/file/test".to_string()],
@@ -387,8 +388,7 @@ mod tests {
         assert_eq!(snapshot.partial_files.len(), 1);
         assert_eq!(snapshot.partial_files[0].path, file_id);
         assert_eq!(snapshot.partial_files[0].bytes, 7);
-        assert!(snapshot.partial_files[0].has_sidecar);
-        assert_eq!(snapshot.partial_files[0].verified_bytes, 0);
+        assert_eq!(snapshot.partial_files[0].resume_sidecar_bytes, Some(0));
         assert!(sidecar.exists());
     }
 
@@ -449,8 +449,7 @@ mod tests {
                 partial_files: vec![PartialFileSnapshot {
                     path: "b.bin".to_string(),
                     bytes: 80,
-                    has_sidecar: true,
-                    verified_bytes: 64,
+                    resume_sidecar_bytes: Some(64),
                 }],
             },
             vec!["https://mega.nz/file/test".to_string()],
@@ -563,8 +562,7 @@ mod tests {
                 partial_files: vec![PartialFileSnapshot {
                     path: "a.bin".to_string(),
                     bytes: 140,
-                    has_sidecar: true,
-                    verified_bytes: 140,
+                    resume_sidecar_bytes: Some(140),
                 }],
             },
             vec!["https://mega.nz/file/test".to_string()],
@@ -585,8 +583,7 @@ mod tests {
                 partial_files: vec![PartialFileSnapshot {
                     path: "a.bin".to_string(),
                     bytes: 100,
-                    has_sidecar: false,
-                    verified_bytes: 0,
+                    resume_sidecar_bytes: None,
                 }],
             },
             vec!["https://mega.nz/file/test".to_string()],
@@ -615,8 +612,7 @@ mod tests {
                 partial_files: vec![PartialFileSnapshot {
                     path: "a.bin".to_string(),
                     bytes: 95,
-                    has_sidecar: true,
-                    verified_bytes: 40,
+                    resume_sidecar_bytes: Some(40),
                 }],
             },
             vec!["https://mega.nz/file/test".to_string()],
@@ -747,8 +743,7 @@ mod tests {
                 partial_files: vec![PartialFileSnapshot {
                     path: "orphan.bin".to_string(),
                     bytes: 40,
-                    has_sidecar: true,
-                    verified_bytes: 40,
+                    resume_sidecar_bytes: Some(40),
                 }],
             },
             vec!["https://mega.nz/file/test".to_string()],
@@ -860,8 +855,7 @@ mod tests {
                 partial_files: vec![PartialFileSnapshot {
                     path: "a.bin".to_string(),
                     bytes: 80,
-                    has_sidecar: false,
-                    verified_bytes: 0,
+                    resume_sidecar_bytes: None,
                 }],
             },
             vec!["https://mega.nz/file/test".to_string()],
@@ -882,8 +876,7 @@ mod tests {
                 partial_files: vec![PartialFileSnapshot {
                     path: "a.bin".to_string(),
                     bytes: 80,
-                    has_sidecar: false,
-                    verified_bytes: 0,
+                    resume_sidecar_bytes: None,
                 }],
             },
             vec!["https://mega.nz/file/test".to_string()],
@@ -946,8 +939,7 @@ mod tests {
                     partial_files: vec![PartialFileSnapshot {
                         path: "a.bin".to_string(),
                         bytes: partial_bytes,
-                        has_sidecar,
-                        verified_bytes,
+                        resume_sidecar_bytes: has_sidecar.then_some(verified_bytes),
                     }],
                 },
                 vec!["https://mega.nz/file/test".to_string()],

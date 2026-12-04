@@ -40,8 +40,8 @@ struct CliConfig {
 
 #[derive(Default)]
 struct CliDownloadOverrides {
-    chunks_per_file: Option<usize>,
-    concurrent_files: Option<usize>,
+    chunks_per_file: Option<std::num::NonZeroUsize>,
+    concurrent_files: Option<std::num::NonZeroUsize>,
     force_overwrite: Option<bool>,
 }
 
@@ -123,12 +123,10 @@ fn deduplicate_source_urls(urls: &mut Vec<String>) {
 fn effective_resume_config(saved: &DownloadConfig, cli: &CliConfig) -> DownloadConfig {
     let mut effective = saved.clone();
     if let Some(chunks) = cli.download_overrides.chunks_per_file {
-        effective.chunks_per_file =
-            std::num::NonZeroUsize::new(chunks).expect("CLI chunk count is validated as positive");
+        effective.chunks_per_file = chunks;
     }
     if let Some(concurrent) = cli.download_overrides.concurrent_files {
-        effective.concurrent_files = std::num::NonZeroUsize::new(concurrent)
-            .expect("CLI concurrency is validated as positive");
+        effective.concurrent_files = concurrent;
     }
     if let Some(force) = cli.download_overrides.force_overwrite {
         effective.force_overwrite = force;
@@ -826,12 +824,10 @@ where
 
     let mut download_config = DownloadConfig::default();
     if let Some(chunks) = chunks_per_file {
-        download_config.chunks_per_file =
-            std::num::NonZeroUsize::new(chunks).expect("CLI chunk count is validated as positive");
+        download_config.chunks_per_file = chunks;
     }
     if let Some(concurrent) = concurrent_files {
-        download_config.concurrent_files = std::num::NonZeroUsize::new(concurrent)
-            .expect("CLI concurrency is validated as positive");
+        download_config.concurrent_files = concurrent;
     }
     if let Some(force) = force_overwrite {
         download_config.force_overwrite = force;
@@ -851,7 +847,7 @@ where
     })
 }
 
-fn parse_positive_number<I>(args: &mut I, flag: &str) -> Result<usize, String>
+fn parse_positive_number<I>(args: &mut I, flag: &str) -> Result<std::num::NonZeroUsize, String>
 where
     I: Iterator<Item = String>,
 {
@@ -861,8 +857,7 @@ where
     let parsed = value
         .parse::<usize>()
         .map_err(|_| format!("{flag} requires a positive integer, got {value:?}"))?;
-    (parsed > 0)
-        .then_some(parsed)
+    std::num::NonZeroUsize::new(parsed)
         .ok_or_else(|| format!("{flag} requires a positive integer, got {value:?}"))
 }
 

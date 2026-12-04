@@ -21,6 +21,56 @@ async fn load_sidecar_ignores_corrupt_or_legacy_files() {
 }
 
 #[tokio::test]
+async fn load_sidecar_rejects_wrong_version_and_unsorted_or_duplicate_chunks() {
+    let paths = TestDownloadPaths::new("file.bin");
+
+    let mut wrong_version = sidecar_for_chunk(42, [9u8; 8], 0, [1u8; 16]);
+    wrong_version.version = super::CURRENT_RESUME_SIDECAR_VERSION + 1;
+    let bytes = serialize_sidecar(&wrong_version).unwrap();
+    tokio::fs::write(&paths.sidecar, bytes).await.unwrap();
+    assert!(load_sidecar(&paths.sidecar).await.is_none());
+
+    let unsorted = ResumeSidecar {
+        version: super::CURRENT_RESUME_SIDECAR_VERSION,
+        file_size: 42,
+        expected_condensed_mac: [9u8; 8],
+        verified_chunks: VerifiedChunks::from_raw_for_test(vec![
+            VerifiedChunkRecord {
+                index: 2,
+                mac: [2u8; 16],
+            },
+            VerifiedChunkRecord {
+                index: 1,
+                mac: [1u8; 16],
+            },
+        ]),
+        part_fingerprint: None,
+    };
+    tokio::fs::write(&paths.sidecar, serialize_sidecar(&unsorted).unwrap())
+        .await
+        .unwrap();
+    assert!(load_sidecar(&paths.sidecar).await.is_none());
+
+    let duplicate = ResumeSidecar {
+        verified_chunks: VerifiedChunks::from_raw_for_test(vec![
+            VerifiedChunkRecord {
+                index: 1,
+                mac: [1u8; 16],
+            },
+            VerifiedChunkRecord {
+                index: 1,
+                mac: [2u8; 16],
+            },
+        ]),
+        ..unsorted
+    };
+    tokio::fs::write(&paths.sidecar, serialize_sidecar(&duplicate).unwrap())
+        .await
+        .unwrap();
+    assert!(load_sidecar(&paths.sidecar).await.is_none());
+}
+
+#[tokio::test]
 async fn sidecar_save_round_trips_postcard_bytes() {
     let paths = TestDownloadPaths::new("file.bin");
     let sidecar = sidecar_for_chunk(42, [9u8; 8], 0, [1u8; 16]);

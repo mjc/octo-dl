@@ -7,7 +7,7 @@ use crate::fs::{FileSystem, TokioFileSystem};
 
 use super::callbacks::DownloadProgress;
 use super::collect::{
-    CollectedFiles, CollisionPolicy, InspectedSource, PureCollectedSource,
+    CollectedFiles, CollisionPolicy, InspectedSource, PureCollectedSource, ResolvedCollectedSource,
     collect_files_with_downloader, inspect_resolved_sources_with_downloader,
     resolve_source_collisions,
 };
@@ -177,7 +177,7 @@ impl<F: FileSystem> Downloader<F> {
     /// Inspects post-collision package sources against the local filesystem.
     pub(crate) async fn inspect_resolved_sources<'a, M>(
         &self,
-        sources: Vec<PureCollectedSource<'a, M>>,
+        sources: Vec<ResolvedCollectedSource<'a, M>>,
         progress: &Arc<dyn DownloadProgress>,
     ) -> Vec<InspectedSource<'a, M>> {
         inspect_resolved_sources_with_downloader(self, sources, progress).await

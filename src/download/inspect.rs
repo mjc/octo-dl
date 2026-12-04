@@ -21,25 +21,28 @@ pub struct ObservedLocalFile {
     pub final_size: Option<u64>,
     pub part_size: Option<u64>,
     pub part_allocated_bytes: Option<u64>,
-    pub has_sidecar: bool,
-    pub verified_resume_bytes: u64,
+    pub resume_sidecar_bytes: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InspectedLocalFile {
-    pub status: FileStatus,
-    pub existing_partial_bytes: u64,
-    pub has_resume_sidecar: bool,
-    pub verified_resume_bytes: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InspectedLocalFile {
+    #[default]
+    Missing,
+    Complete,
+    Partial {
+        existing_partial_bytes: u64,
+        resume_sidecar_bytes: Option<u64>,
+    },
 }
 
-impl Default for InspectedLocalFile {
-    fn default() -> Self {
-        Self {
-            status: FileStatus::Missing,
-            existing_partial_bytes: 0,
-            has_resume_sidecar: false,
-            verified_resume_bytes: 0,
+impl InspectedLocalFile {
+    #[cfg(test)]
+    #[must_use]
+    pub const fn status(self) -> FileStatus {
+        match self {
+            Self::Missing => FileStatus::Missing,
+            Self::Complete => FileStatus::Complete,
+            Self::Partial { .. } => FileStatus::Partial,
         }
     }
 }
@@ -50,46 +53,35 @@ pub fn classify_observed_local_file(
     force_overwrite: bool,
 ) -> InspectedLocalFile {
     if force_overwrite {
-        return InspectedLocalFile {
-            status: FileStatus::Missing,
-            ..InspectedLocalFile::default()
-        };
+        return InspectedLocalFile::Missing;
     }
 
     if observed.final_size == Some(expected_size) {
-        return InspectedLocalFile {
-            status: FileStatus::Complete,
-            ..InspectedLocalFile::default()
-        };
+        return InspectedLocalFile::Complete;
     }
 
     if let Some(part_size) = observed.part_size {
-        let baseline_partial_bytes = observed.part_allocated_bytes.unwrap_or({
-            if observed.has_sidecar {
-                observed.verified_resume_bytes
+        let verified_resume_bytes = observed.resume_sidecar_bytes.unwrap_or(0);
+        let baseline_partial_bytes = observed.part_allocated_bytes.unwrap_or_else(|| {
+            if observed.resume_sidecar_bytes.is_some() {
+                verified_resume_bytes
             } else {
                 part_size
             }
         });
         let existing_partial_bytes = baseline_partial_bytes
-            .max(observed.verified_resume_bytes)
+            .max(verified_resume_bytes)
             .min(part_size)
             .min(expected_size);
-        return InspectedLocalFile {
-            status: FileStatus::Partial,
+        return InspectedLocalFile::Partial {
             existing_partial_bytes,
-            has_resume_sidecar: observed.has_sidecar,
-            verified_resume_bytes: observed
-                .verified_resume_bytes
-                .min(part_size)
-                .min(expected_size),
+            resume_sidecar_bytes: observed
+                .resume_sidecar_bytes
+                .map(|bytes| bytes.min(part_size).min(expected_size)),
         };
     }
 
-    InspectedLocalFile {
-        status: FileStatus::Missing,
-        ..InspectedLocalFile::default()
-    }
+    InspectedLocalFile::Missing
 }
 
 async fn probe_part_metadata<F: FileSystem>(
@@ -114,33 +106,30 @@ pub(super) async fn inspect_local_file<F: FileSystem>(
 
     let final_size = fs.file_size(target.direct_path()).await;
     if final_size == Some(expected_size) {
-        return InspectedLocalFile {
-            status: FileStatus::Complete,
-            ..InspectedLocalFile::default()
-        };
+        return InspectedLocalFile::Complete;
     }
 
     let Some((part_size, part_allocated_bytes)) = probe_part_metadata(fs, target.part_path()).await
     else {
-        return InspectedLocalFile::default();
+        return InspectedLocalFile::Missing;
     };
 
     let sidecar_path = target.sidecar_path();
-    let has_sidecar = fs.file_exists(sidecar_path).await;
-    let verified_resume_bytes = if has_sidecar {
-        resume_sidecar_verified_bytes_for_sidecar_async(sidecar_path)
-            .await
-            .unwrap_or(0)
+    let resume_sidecar_bytes = if fs.file_exists(sidecar_path).await {
+        Some(
+            resume_sidecar_verified_bytes_for_sidecar_async(sidecar_path)
+                .await
+                .unwrap_or(0),
+        )
     } else {
-        0
+        None
     };
 
     let observed = ObservedLocalFile {
         final_size,
         part_size: Some(part_size),
         part_allocated_bytes,
-        has_sidecar,
-        verified_resume_bytes,
+        resume_sidecar_bytes,
     };
     classify_observed_local_file(observed, expected_size, false)
 }
