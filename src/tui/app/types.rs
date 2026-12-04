@@ -6,6 +6,8 @@ use crate::DownloadConfig;
 use crate::core::{FileId, PackageId};
 use crate::tui::dashboard::SharedDashboardSnapshot;
 
+const STATUS_ALERT_TTL: std::time::Duration = std::time::Duration::from_secs(4);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusBanner {
     Persistent(String),
@@ -22,6 +24,13 @@ impl Default for StatusBanner {
 }
 
 impl StatusBanner {
+    pub fn alert(message: impl Into<String>) -> Self {
+        Self::Alert {
+            message: message.into(),
+            expires_at: std::time::Instant::now() + STATUS_ALERT_TTL,
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         match self {
             Self::Persistent(message) | Self::Alert { message, .. } => message,

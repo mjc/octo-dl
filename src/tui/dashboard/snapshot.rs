@@ -1,61 +1,12 @@
-use std::borrow::Cow;
-
-use serde::Serialize;
-use serde::ser::{SerializeSeq, SerializeStruct, SerializeStructVariant};
-
-#[cfg(test)]
-use super::DownloadDashboardState;
-use super::{DashboardMetrics, DashboardTotals, DashboardUiMode, TargetIndex};
-use crate::DownloadConfig;
-use crate::core::{FileState, PackageId, PackageStatus};
+use super::{
+    DashboardFileRow, DashboardFileStatus, DashboardMetrics, DashboardPackageRow, DashboardRow,
+    DashboardTotals, DashboardUiMode, DownloadDashboardState, TargetIndex,
+};
+use crate::core::PackageStatus;
 use crate::format::percent;
-use crate::tui::app::{App, Popup, VisibleFileRef, VisibleFileStatusRef};
+use crate::tui::app::{App, VisibleFileRef, VisibleFileStatusRef};
 use crate::tui::package_stats::PackageDisplayStats;
 use crate::tui::visible::TuiRow;
-
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "This borrowed view mirrors the independent public snapshot flags"
-)]
-#[derive(Serialize)]
-struct DashboardStateRef<'a> {
-    authenticated: bool,
-    paused: bool,
-    logging_in: bool,
-    login_error: Option<&'a str>,
-    popup: &'a Popup,
-    ui_mode: DashboardUiMode,
-    read_only: bool,
-    status: &'a str,
-    packages: DashboardPackagesRef<'a>,
-    files: DashboardFilesRef<'a>,
-    rows: DashboardRowsRef<'a>,
-    totals: DashboardTotals,
-    metrics: DashboardMetrics,
-    config: &'a DownloadConfig,
-}
-
-struct DashboardPackagesRef<'a>(&'a App);
-
-struct DashboardFilesRef<'a>(&'a App);
-
-struct DashboardRowsRef<'a> {
-    rows: Cow<'a, [crate::tui::visible::TuiRow]>,
-}
-
-struct DashboardFileRowRef<'a> {
-    app: &'a App,
-    file: VisibleFileRef<'a>,
-}
-
-struct CorePackageRowRef<'a> {
-    app: &'a App,
-    package: &'a crate::core::PackageState,
-    files: Vec<&'a FileState>,
-    stats: PackageDisplayStats<'a>,
-}
-
-struct PackageFileIdsRef<'a>(&'a [&'a FileState]);
 
 #[cfg(test)]
 thread_local! {
@@ -77,265 +28,24 @@ pub(in crate::tui) fn record_package_stats_call() {
     CORE_PACKAGE_STATS_CALLS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum DashboardFileStatusRef<'a> {
-    Queued,
-    Downloading,
-    Verifying,
-    Complete,
-    Error { message: &'a str },
-}
-
-impl<'a> DashboardStateRef<'a> {
-    fn new(app: &'a App, ui_mode: DashboardUiMode, read_only: bool) -> Self {
-        Self {
-            authenticated: app.is_authenticated(),
-            paused: app.paused,
-            logging_in: app.is_logging_in(),
-            login_error: app.login.error.as_deref(),
-            popup: &app.popup,
-            ui_mode,
-            read_only,
-            status: app.status(),
-            packages: DashboardPackagesRef(app),
-            files: DashboardFilesRef(app),
-            rows: DashboardRowsRef {
-                rows: app.visible_rows_snapshot(),
-            },
-            totals: app.dashboard_totals(),
-            metrics: DashboardMetrics {
-                cpu_usage: app.cpu_usage,
-                memory_rss: app.memory_rss,
-                api_port: app.active_api_port(),
-            },
-            config: &app.config.config,
-        }
-    }
-}
-
-impl Serialize for DashboardPackagesRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let app = self.0;
-        if app.core_state.packages().is_empty() {
-            let seq = serializer.serialize_seq(Some(0))?;
-            return seq.end();
-        }
-        let package_rows = core_package_rows(app);
-        let mut seq = serializer.serialize_seq(Some(package_rows.len()))?;
-        for row in package_rows {
-            seq.serialize_element(&row)?;
-        }
-        seq.end()
-    }
-}
-
-impl Serialize for DashboardFilesRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let mut seq = serializer.serialize_seq(Some(self.0.visible_file_count()))?;
-        for file in self.0.iter_visible_files() {
-            seq.serialize_element(&DashboardFileRowRef { app: self.0, file })?;
-        }
-        seq.end()
-    }
-}
-
-impl Serialize for DashboardRowsRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let rows = self.rows.as_ref();
-        let mut seq = serializer.serialize_seq(Some(rows.len()))?;
-        for row in rows {
-            seq.serialize_element(&DashboardRowRef(row))?;
-        }
-        seq.end()
-    }
-}
-
-impl<'a> CorePackageRowRef<'a> {
-    const fn resolved_status(&self) -> PackageStatus {
-        if self.stats.downloading || self.stats.verifying {
-            PackageStatus::Downloading
-        } else {
-            self.package.status()
-        }
-    }
-
-    fn is_expanded(&self) -> bool {
-        self.app
-            .is_package_expanded(&self.package.id, self.package.status().is_failed())
-    }
-
-    const fn folder_label(&self) -> Option<&'a str> {
-        self.stats.folder_label()
-    }
-}
-
-impl Serialize for CorePackageRowRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let status = self.resolved_status();
-        let expanded = self.is_expanded();
-        let folder_label = self.folder_label();
-        let mut row = serializer.serialize_struct("DashboardPackageRow", 13)?;
-        row.serialize_field("id", &DisplayRef(self.package.id))?;
-        row.serialize_field("source_url", self.stats.source_url)?;
-        row.serialize_field("display_name", &self.package.display_name)?;
-        row.serialize_field("status", &status)?;
-        row.serialize_field("file_ids", &PackageFileIdsRef(&self.files))?;
-        row.serialize_field("present_files", &self.stats.present_files)?;
-        row.serialize_field("completed_files", &self.stats.completed_files)?;
-        row.serialize_field("downloaded_bytes", &self.stats.downloaded_bytes)?;
-        row.serialize_field("total_bytes", &self.stats.total_bytes)?;
-        row.serialize_field(
-            "percent",
-            &percent(self.stats.downloaded_bytes, self.stats.total_bytes),
-        )?;
-        row.serialize_field("expanded", &expanded)?;
-        row.serialize_field("folder_label", &folder_label)?;
-        row.serialize_field("error", &self.package.error.as_deref())?;
-        row.end()
-    }
-}
-
-impl Serialize for DashboardFileRowRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let file = self.file;
-        let package_id = match file {
-            VisibleFileRef::Core(core_file) => PackageIdRef::Core(core_file.package_id),
-            VisibleFileRef::Overlay(overlay) => overlay
-                .source_url()
-                .map_or(PackageIdRef::None, PackageIdRef::Overlay),
-        };
-        let status = file_status_ref(self.app, file);
-        let package_label = package_label_for_file_ref(self.app, file);
-        let mut row = serializer.serialize_struct("DashboardFileRow", 8)?;
-        row.serialize_field("id", file.id().as_str())?;
-        row.serialize_field("package_id", &package_id)?;
-        row.serialize_field("name", file.name())?;
-        row.serialize_field("size", &file.size())?;
-        row.serialize_field("downloaded", &file.downloaded())?;
-        row.serialize_field("speed", &self.app.file_speed(file.id()))?;
-        row.serialize_field("status", &status)?;
-        row.serialize_field("package_label", &package_label)?;
-        row.end()
-    }
-}
-
-impl Serialize for PackageFileIdsRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-        for file in self.0 {
-            seq.serialize_element(file.id.as_str())?;
-        }
-        seq.end()
-    }
-}
-
-struct DashboardRowRef<'a>(&'a TuiRow);
-
-impl Serialize for DashboardRowRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self.0 {
-            TuiRow::Package(package_id) => {
-                let mut row =
-                    serializer.serialize_struct_variant("DashboardRow", 0, "package", 1)?;
-                row.serialize_field("package_id", &DisplayRef(*package_id))?;
-                row.end()
-            }
-            TuiRow::File {
-                package_id,
-                file_id,
-            } => {
-                let mut row = serializer.serialize_struct_variant("DashboardRow", 1, "file", 2)?;
-                row.serialize_field("package_id", &OptionalPackageIdRef(*package_id))?;
-                row.serialize_field("file_id", file_id.as_str())?;
-                row.end()
-            }
-        }
-    }
-}
-
-struct DisplayRef<T>(T);
-
-impl<T> Serialize for DisplayRef<T>
-where
-    T: std::fmt::Display,
-{
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.collect_str(&self.0)
-    }
-}
-
-struct OptionalPackageIdRef(Option<PackageId>);
-
-impl Serialize for OptionalPackageIdRef {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        if let Some(package_id) = self.0 {
-            serializer.serialize_some(&DisplayRef(package_id))
-        } else {
-            serializer.serialize_none()
-        }
-    }
-}
-
-enum PackageIdRef<'a> {
-    Core(PackageId),
-    Overlay(&'a str),
-    None,
-}
-
-impl Serialize for PackageIdRef<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::Core(package_id) => serializer.serialize_some(&DisplayRef(*package_id)),
-            Self::Overlay(package_id) => serializer.serialize_some(package_id),
-            Self::None => serializer.serialize_none(),
-        }
-    }
-}
-
-fn file_status_ref<'a>(app: &App, file: VisibleFileRef<'a>) -> DashboardFileStatusRef<'a> {
+fn file_status(app: &App, file: VisibleFileRef<'_>) -> DashboardFileStatus {
     if app.verification_is_inflight(file.id()) {
-        return DashboardFileStatusRef::Verifying;
+        return DashboardFileStatus::Verifying;
     }
     match file.status_ref() {
-        VisibleFileStatusRef::Queued => DashboardFileStatusRef::Queued,
-        VisibleFileStatusRef::Downloading => DashboardFileStatusRef::Downloading,
-        VisibleFileStatusRef::Complete => DashboardFileStatusRef::Complete,
-        VisibleFileStatusRef::Error(message) => DashboardFileStatusRef::Error { message },
+        VisibleFileStatusRef::Queued => DashboardFileStatus::Queued,
+        VisibleFileStatusRef::Downloading => DashboardFileStatus::Downloading,
+        VisibleFileStatusRef::Complete => DashboardFileStatus::Complete,
+        VisibleFileStatusRef::Error(message) => DashboardFileStatus::Error {
+            message: message.to_owned(),
+        },
     }
 }
 
-fn core_package_rows(app: &App) -> Vec<CorePackageRowRef<'_>> {
+fn build_package_rows(app: &App) -> Vec<DashboardPackageRow> {
+    if app.core_state.packages().is_empty() {
+        return Vec::new();
+    }
     app.core_state
         .iter_packages_with_files()
         .into_iter()
@@ -344,11 +54,29 @@ fn core_package_rows(app: &App) -> Vec<CorePackageRowRef<'_>> {
                 return None;
             }
             let stats = PackageDisplayStats::from_files(app, files.iter().copied());
-            Some(CorePackageRowRef {
-                app,
-                package,
-                files,
-                stats,
+            let package_status = if stats.downloading || stats.verifying {
+                PackageStatus::Downloading
+            } else {
+                package.status()
+            };
+            let expanded = app.is_package_expanded(&package.id, package.status().is_failed());
+            Some(DashboardPackageRow {
+                id: package.id.to_string(),
+                source_url: stats.source_url.to_owned(),
+                display_name: package.display_name.clone(),
+                status: package_status,
+                file_ids: files
+                    .iter()
+                    .map(|file| file.id.as_str().to_owned())
+                    .collect(),
+                present_files: stats.present_files,
+                completed_files: stats.completed_files,
+                downloaded_bytes: stats.downloaded_bytes,
+                total_bytes: stats.total_bytes,
+                percent: percent(stats.downloaded_bytes, stats.total_bytes),
+                expanded,
+                folder_label: stats.folder_label().map(str::to_owned),
+                error: package.error.clone(),
             })
         })
         .collect()
@@ -386,33 +114,72 @@ fn folder_label_from_path_ref(path: &str) -> &str {
 }
 
 impl App {
-    #[cfg(test)]
     #[must_use]
     pub(in crate::tui) fn dashboard_state(
         &self,
         ui_mode: DashboardUiMode,
-        read_only: bool,
     ) -> DownloadDashboardState {
-        serde_json::from_str(&self.borrowed_dashboard_json(ui_mode, read_only))
-            .expect("borrowed dashboard state should deserialize")
+        let packages = build_package_rows(self);
+        let mut files = Vec::with_capacity(self.visible_file_count());
+        for file in self.iter_visible_files() {
+            let package_id = match file {
+                VisibleFileRef::Core(core_file) => Some(core_file.package_id.to_string()),
+                VisibleFileRef::Overlay(overlay) => overlay.source_url().map(str::to_owned),
+            };
+            files.push(DashboardFileRow {
+                id: file.id().as_str().to_owned(),
+                package_id,
+                name: file.name().to_owned(),
+                size: file.size(),
+                downloaded: file.downloaded(),
+                speed: self.file_speed(file.id()),
+                status: file_status(self, file),
+                package_label: package_label_for_file_ref(self, file).map(str::to_owned),
+            });
+        }
+        let rows = self
+            .visible_rows_snapshot()
+            .iter()
+            .map(|row| match row {
+                TuiRow::Package(package_id) => DashboardRow::Package {
+                    package_id: package_id.to_string(),
+                },
+                TuiRow::File {
+                    package_id,
+                    file_id,
+                } => DashboardRow::File {
+                    package_id: package_id.map(|id| id.to_string()),
+                    file_id: file_id.as_str().to_owned(),
+                },
+            })
+            .collect();
+
+        DownloadDashboardState {
+            authenticated: self.is_authenticated(),
+            paused: self.paused,
+            logging_in: self.is_logging_in(),
+            login_error: self.login.error.clone(),
+            popup: self.popup.clone(),
+            ui_mode,
+            status: self.status().to_owned(),
+            packages,
+            files,
+            rows,
+            totals: self.dashboard_totals(),
+            metrics: DashboardMetrics {
+                cpu_usage: self.cpu_usage,
+                memory_rss: self.memory_rss,
+                api_port: self.active_api_port(),
+            },
+            config: self.config.config.clone(),
+        }
     }
 
-    #[cfg(test)]
-    pub(crate) fn borrowed_dashboard_json(
+    pub(crate) fn dashboard_postcard(
         &self,
         ui_mode: DashboardUiMode,
-        read_only: bool,
-    ) -> String {
-        serde_json::to_string(&DashboardStateRef::new(self, ui_mode, read_only))
-            .expect("dashboard state should serialize")
-    }
-
-    pub(crate) fn borrowed_dashboard_postcard(
-        &self,
-        ui_mode: DashboardUiMode,
-        read_only: bool,
     ) -> Result<Vec<u8>, postcard::Error> {
-        postcard::to_stdvec(&DashboardStateRef::new(self, ui_mode, read_only))
+        postcard::to_stdvec(&self.dashboard_state(ui_mode))
     }
 
     pub(crate) fn target_index(&self) -> TargetIndex {

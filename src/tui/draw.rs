@@ -124,7 +124,7 @@ mod tests {
         list_state.select(selected);
         terminal
             .draw(|frame| {
-                draw_dashboard(frame, state, &DashboardChrome::read_only(), &mut list_state);
+                draw_dashboard(frame, state, &DashboardChrome::browsing(), &mut list_state);
             })
             .expect("draw should succeed");
         terminal.backend().buffer().clone()
@@ -1315,7 +1315,6 @@ mod tests {
             login_error: None,
             popup: Popup::None,
             ui_mode: DashboardUiMode::Attached,
-            read_only: true,
             status: "ready".to_string(),
             packages: Vec::new(),
             files: Vec::new(),
@@ -1448,7 +1447,7 @@ mod tests {
 
     #[test]
     fn empty_dashboard_shows_add_url_hint() {
-        let state = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", None);
+        let state = DownloadDashboardState::empty(DashboardUiMode::Tui, "", None);
 
         let rendered = render_dashboard_text_with_size(&state, 80, 16, None);
 

@@ -98,7 +98,6 @@ pub(in crate::tui::draw) trait DashboardView {
     fn authenticated(&self) -> bool;
     fn paused(&self) -> bool;
     fn logging_in(&self) -> bool;
-    fn read_only(&self) -> bool;
     fn ui_mode(&self) -> DashboardUiMode;
     fn popup(&self) -> &Popup;
     fn sort_label(&self) -> Option<&str>;
@@ -127,10 +126,6 @@ impl DashboardView for App {
 
     fn logging_in(&self) -> bool {
         self.is_logging_in()
-    }
-
-    fn read_only(&self) -> bool {
-        false
     }
 
     fn ui_mode(&self) -> DashboardUiMode {
@@ -306,10 +301,6 @@ impl DashboardView for DownloadDashboardState {
 
     fn logging_in(&self) -> bool {
         self.logging_in
-    }
-
-    fn read_only(&self) -> bool {
-        self.read_only
     }
 
     fn ui_mode(&self) -> DashboardUiMode {

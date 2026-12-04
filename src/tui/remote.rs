@@ -1,17 +1,15 @@
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use futures_util::StreamExt as _;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
-#[cfg(test)]
-use tokio_tungstenite::tungstenite::http::HeaderMap;
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{
@@ -38,7 +36,27 @@ use crate::config::ApiKey;
 const DASHBOARD_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const DASHBOARD_READER_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
 const REMOTE_ACTION_TIMEOUT: Duration = Duration::from_secs(10);
-const ATTACHED_STATUS_TTL: Duration = Duration::from_secs(4);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemoteAction {
+    Pause,
+    Delete,
+    Retry,
+    Reset,
+    Reverify,
+}
+
+impl RemoteAction {
+    const fn endpoint(self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::Delete => "delete",
+            Self::Retry => "retry",
+            Self::Reset => "reset",
+            Self::Reverify => "reverify",
+        }
+    }
+}
 
 enum DashboardReaderMessage {
     Status(String),
@@ -113,9 +131,12 @@ async fn run_attached_dashboard_loop(addr: SocketAddr, config: AttachConfig) -> 
                         dashboard_error = Some(error);
                     }
                 }
-                state = dashboard_reader.state_slot.recv() => {
-                    if let Some(state) = state {
-                        app.replace_state(*state);
+                changed = dashboard_reader.state_rx.changed() => {
+                    if changed.is_ok() {
+                        let latest = dashboard_reader.state_rx.borrow_and_update().clone();
+                        if let Some(state) = latest {
+                            app.replace_state(state);
+                        }
                     } else {
                         dashboard_error = Some(fail_attached_reader_eof(&mut app));
                     }
@@ -187,7 +208,7 @@ fn draw_attached_dashboard(
                     },
                     AttachedMode::Browsing | AttachedMode::Confirming(_) => DashboardChrome {
                         status_override: alert,
-                        ..DashboardChrome::read_only()
+                        ..DashboardChrome::browsing()
                     },
                 };
                 draw_dashboard(frame, state, &chrome, &mut app.list_state);
@@ -197,13 +218,12 @@ fn draw_attached_dashboard(
             } else {
                 let state = DownloadDashboardState::empty(
                     DashboardUiMode::Attached,
-                    false,
                     "Connecting...",
                     Some(addr.port()),
                 );
                 let chrome = DashboardChrome {
                     status_override: Some(app.status.as_str()),
-                    ..DashboardChrome::read_only()
+                    ..DashboardChrome::browsing()
                 };
                 draw_dashboard(frame, &state, &chrome, &mut app.list_state);
             }
@@ -220,63 +240,8 @@ fn draw_attached_confirmation(frame: &mut ratatui::Frame, confirmation: &Attache
     super::draw::draw_confirm_dialog(frame, format!("{label} {target}?"));
 }
 
-/// Coalescing latest-state slot that moves each `Box<DownloadDashboardState>`
-/// into the UI loop without cloning the full dashboard snapshot per frame.
-struct LatestStateSlot {
-    latest: Mutex<Option<Box<DownloadDashboardState>>>,
-    reader_closed: AtomicBool,
-    writer_closed: AtomicBool,
-    notify: tokio::sync::Notify,
-}
-
-impl LatestStateSlot {
-    fn new() -> Self {
-        Self {
-            latest: Mutex::new(None),
-            reader_closed: AtomicBool::new(false),
-            writer_closed: AtomicBool::new(false),
-            notify: tokio::sync::Notify::new(),
-        }
-    }
-
-    fn is_reader_closed(&self) -> bool {
-        self.reader_closed.load(Ordering::Acquire)
-    }
-
-    fn send_replace(&self, state: Box<DownloadDashboardState>) {
-        *self
-            .latest
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(state);
-        self.notify.notify_one();
-    }
-
-    fn close_writer(&self) {
-        self.writer_closed.store(true, Ordering::Release);
-        self.notify.notify_one();
-    }
-
-    async fn recv(&self) -> Option<Box<DownloadDashboardState>> {
-        loop {
-            let notified = self.notify.notified();
-            let latest = self
-                .latest
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            if let Some(state) = latest {
-                return Some(state);
-            }
-            if self.writer_closed.load(Ordering::Acquire) {
-                return None;
-            }
-            notified.await;
-        }
-    }
-}
-
 struct DashboardReader {
-    state_slot: Arc<LatestStateSlot>,
+    state_rx: watch::Receiver<Option<Arc<DownloadDashboardState>>>,
     receiver: tokio::sync::mpsc::UnboundedReceiver<DashboardReaderMessage>,
     status_tx: tokio::sync::mpsc::UnboundedSender<DashboardReaderMessage>,
     cancel: CancellationToken,
@@ -285,13 +250,12 @@ struct DashboardReader {
 
 impl Drop for DashboardReader {
     fn drop(&mut self) {
-        self.state_slot.reader_closed.store(true, Ordering::Release);
+        self.cancel.cancel();
     }
 }
 
 impl DashboardReader {
     async fn shutdown(mut self) -> io::Result<()> {
-        self.state_slot.reader_closed.store(true, Ordering::Release);
         self.cancel.cancel();
         match timeout(DASHBOARD_READER_SHUTDOWN_TIMEOUT, &mut self.task).await {
             Ok(Ok(())) => Ok(()),
@@ -311,8 +275,7 @@ impl DashboardReader {
 }
 
 fn spawn_dashboard_reader(addr: SocketAddr, config: AttachConfig) -> DashboardReader {
-    let state_slot = Arc::new(LatestStateSlot::new());
-    let writer_slot = Arc::clone(&state_slot);
+    let (state_tx, state_rx) = watch::channel(None);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let status_tx = tx.clone();
     let cancel = CancellationToken::new();
@@ -328,8 +291,7 @@ fn spawn_dashboard_reader(addr: SocketAddr, config: AttachConfig) -> DashboardRe
             {
                 break;
             }
-            match dashboard_reader_session(&ws_url, &config, &writer_slot, &tx, &task_cancel).await
-            {
+            match dashboard_reader_session(&ws_url, &config, &state_tx, &tx, &task_cancel).await {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                     let _ = tx.send(DashboardReaderMessage::Fatal {
@@ -354,10 +316,9 @@ fn spawn_dashboard_reader(addr: SocketAddr, config: AttachConfig) -> DashboardRe
                 () = tokio::time::sleep(DASHBOARD_RECONNECT_DELAY) => {}
             }
         }
-        writer_slot.close_writer();
     });
     DashboardReader {
-        state_slot,
+        state_rx,
         receiver: rx,
         status_tx,
         cancel,
@@ -368,7 +329,7 @@ fn spawn_dashboard_reader(addr: SocketAddr, config: AttachConfig) -> DashboardRe
 async fn dashboard_reader_session(
     ws_url: &str,
     config: &AttachConfig,
-    state_slot: &LatestStateSlot,
+    state_tx: &watch::Sender<Option<Arc<DownloadDashboardState>>>,
     tx: &tokio::sync::mpsc::UnboundedSender<DashboardReaderMessage>,
     cancel: &CancellationToken,
 ) -> io::Result<()> {
@@ -392,13 +353,13 @@ async fn dashboard_reader_session(
             continue;
         };
         state.ui_mode = DashboardUiMode::Attached;
-        if state_slot.is_reader_closed() {
+        if state_tx.is_closed() {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "dashboard receiver closed",
             ));
         }
-        state_slot.send_replace(Box::new(state));
+        state_tx.send_replace(Some(Arc::new(state)));
     }
     Err(io::Error::new(
         io::ErrorKind::UnexpectedEof,
@@ -456,8 +417,8 @@ impl RemoteActionTarget {
         F: FnOnce(reqwest::Response) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = String> + Send + 'static,
     {
-        if attached_read_only(app) {
-            set_attached_status(app, "Connected dashboard is read-only".to_string());
+        if app.state.is_none() {
+            set_attached_status(app, "Not connected to dashboard".to_string());
             return;
         }
         while self.in_flight.try_join_next().is_some() {}
@@ -581,7 +542,7 @@ fn handle_attached_input(
 ) {
     match event {
         Event::Paste(text) => {
-            if !attached_read_only(app) {
+            if app.state.is_some() {
                 if let AttachedMode::AddingUrls(input) = &mut app.mode {
                     super::input::paste_single_line(input, text);
                 } else {
@@ -628,18 +589,18 @@ fn handle_attached_key(
         app.should_quit = true;
         return;
     }
-    let read_only = attached_read_only(app);
+    let connected = app.state.is_some();
     if let Some(command) = super::input::decode_download_key(*code, *modifiers) {
-        if !read_only {
+        if connected {
             match command {
                 super::input::DownloadKeyCommand::Retry => {
-                    spawn_selected_remote_action(remote_actions, "retry", app);
+                    spawn_selected_remote_action(remote_actions, RemoteAction::Retry, app);
                 }
                 super::input::DownloadKeyCommand::Reset => {
                     open_attached_confirmation(app, AttachedConfirmationKind::Reset);
                 }
                 super::input::DownloadKeyCommand::Reverify => {
-                    spawn_selected_remote_action(remote_actions, "reverify", app);
+                    spawn_selected_remote_action(remote_actions, RemoteAction::Reverify, app);
                 }
             }
         }
@@ -651,8 +612,8 @@ fn handle_attached_key(
     match code {
         KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
         KeyCode::Enter | KeyCode::Char(' ') => app.toggle_selected_package(),
-        KeyCode::Char('p' | 'a' | 'c' | 'd') | KeyCode::Delete if read_only => {}
-        KeyCode::Char('p') => spawn_remote_action(remote_actions, "pause", None, app),
+        KeyCode::Char('p' | 'a' | 'c' | 'd') | KeyCode::Delete if !connected => {}
+        KeyCode::Char('p') => spawn_remote_action(remote_actions, RemoteAction::Pause, None, app),
         KeyCode::Char('a') => {
             let mut input = tui_input::Input::default();
             input.handle(tui_input::InputRequest::GoToEnd);
@@ -731,13 +692,13 @@ fn handle_attached_confirmation_key(
     match key.code {
         KeyCode::Char('y') | KeyCode::Enter => {
             if let AttachedMode::Confirming(confirmation) = std::mem::take(&mut app.mode) {
-                let endpoint = match confirmation.kind {
-                    AttachedConfirmationKind::Delete => "delete",
-                    AttachedConfirmationKind::Reset => "reset",
+                let action = match confirmation.kind {
+                    AttachedConfirmationKind::Delete => RemoteAction::Delete,
+                    AttachedConfirmationKind::Reset => RemoteAction::Reset,
                 };
                 spawn_remote_action(
                     remote_actions,
-                    endpoint,
+                    action,
                     Some(confirmation.target_id.as_str()),
                     app,
                 );
@@ -746,10 +707,6 @@ fn handle_attached_confirmation_key(
         KeyCode::Char('n') | KeyCode::Esc => app.mode = AttachedMode::Browsing,
         _ => {}
     }
-}
-
-fn attached_read_only(app: &AttachedDashboard) -> bool {
-    app.state.as_ref().is_none_or(|state| state.read_only)
 }
 
 fn handle_attached_mouse(
@@ -793,9 +750,6 @@ fn submit_attached_urls(
     app: &mut AttachedDashboard,
 ) {
     if text.trim().is_empty() {
-        if attached_read_only(app) {
-            set_attached_status(app, "Connected dashboard is read-only".to_string());
-        }
         return;
     }
     remote_actions.spawn_post(
@@ -815,7 +769,7 @@ fn submit_attached_urls(
 
 fn toggle_attached_overwrite(remote_actions: &mut RemoteActionTarget, app: &mut AttachedDashboard) {
     let Some(state) = app.state.as_ref() else {
-        set_attached_status(app, "Connected dashboard is read-only".to_string());
+        set_attached_status(app, "Not connected to dashboard".to_string());
         return;
     };
     let force_overwrite = !state.config.force_overwrite;
@@ -878,12 +832,12 @@ fn selected_id(app: &AttachedDashboard) -> Option<&str> {
 
 fn spawn_selected_remote_action(
     remote_actions: &mut RemoteActionTarget,
-    action: &'static str,
+    action: RemoteAction,
     app: &mut AttachedDashboard,
 ) {
     let Some(body) = selected_id(app).map(|id| serde_json::json!({ "id": id })) else {
-        if attached_read_only(app) {
-            set_attached_status(app, "Connected dashboard is read-only".to_string());
+        if app.state.is_none() {
+            set_attached_status(app, "Not connected to dashboard".to_string());
         } else {
             set_attached_status(app, "Select a row first".to_string());
         }
@@ -894,13 +848,13 @@ fn spawn_selected_remote_action(
 
 fn spawn_remote_action(
     remote_actions: &mut RemoteActionTarget,
-    action: &'static str,
+    action: RemoteAction,
     id: Option<&str>,
     app: &mut AttachedDashboard,
 ) {
-    if action != "pause" && id.is_none() {
-        if attached_read_only(app) {
-            set_attached_status(app, "Connected dashboard is read-only".to_string());
+    if action != RemoteAction::Pause && id.is_none() {
+        if app.state.is_none() {
+            set_attached_status(app, "Not connected to dashboard".to_string());
         } else {
             set_attached_status(app, "Select a row first".to_string());
         }
@@ -912,17 +866,18 @@ fn spawn_remote_action(
 
 fn spawn_remote_action_body(
     remote_actions: &mut RemoteActionTarget,
-    action: &'static str,
+    action: RemoteAction,
     body: Option<serde_json::Value>,
     app: &mut AttachedDashboard,
 ) {
-    let pending_status = format!("Sending {action}");
+    let endpoint = action.endpoint();
+    let pending_status = format!("Sending {endpoint}");
     remote_actions.spawn_post(
-        action,
+        endpoint,
         body,
         Some(pending_status),
-        format!("{action} failed").into(),
-        move |_response| async move { format!("{action} accepted") },
+        format!("{endpoint} failed").into(),
+        move |_response| async move { format!("{endpoint} accepted") },
         app,
     );
 }
@@ -939,21 +894,7 @@ fn clear_expired_attached_status(app: &mut AttachedDashboard, now: std::time::In
 }
 
 fn set_attached_status(app: &mut AttachedDashboard, status: String) {
-    app.status = super::app::StatusBanner::Alert {
-        message: status,
-        expires_at: std::time::Instant::now() + ATTACHED_STATUS_TTL,
-    };
-}
-
-#[cfg(test)]
-fn api_headers(api_key: Option<&ApiKey>) -> io::Result<HeaderMap> {
-    let mut headers = HeaderMap::new();
-    if let Some(api_key) = api_key {
-        let value = HeaderValue::from_str(api_key.expose_secret())
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        headers.insert("x-api-key", value);
-    }
-    Ok(headers)
+    app.status = super::app::StatusBanner::alert(status);
 }
 
 #[cfg(test)]
@@ -988,13 +929,9 @@ mod tests {
     #[tokio::test]
     async fn attached_alt_uppercase_r_sends_reverify() {
         let mut dashboard = AttachedDashboard {
-            state: Some({
-                let mut state = DownloadDashboardState::empty(
-                    DashboardUiMode::Attached,
-                    false,
-                    "ready",
-                    Some(9723),
-                );
+            state: Some(Arc::new({
+                let mut state =
+                    DownloadDashboardState::empty(DashboardUiMode::Attached, "ready", Some(9723));
                 state
                     .rows
                     .push(super::super::dashboard::DashboardRow::File {
@@ -1002,7 +939,7 @@ mod tests {
                         file_id: "file.bin".to_string(),
                     });
                 state
-            }),
+            })),
             ..AttachedDashboard::default()
         };
         dashboard.list_state.select(Some(0));
@@ -1025,12 +962,11 @@ mod tests {
     #[tokio::test]
     async fn remote_action_target_reuses_cached_http_client() {
         let mut dashboard = AttachedDashboard {
-            state: Some(DownloadDashboardState::empty(
+            state: Some(Arc::new(DownloadDashboardState::empty(
                 DashboardUiMode::Attached,
-                false,
                 "ready",
                 Some(9723),
-            )),
+            ))),
             ..AttachedDashboard::default()
         };
         let (status_tx, mut status_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1094,7 +1030,7 @@ mod tests {
 
     fn collapsed_package_dashboard() -> AttachedDashboard {
         let mut state =
-            DownloadDashboardState::empty(DashboardUiMode::Attached, false, "ready", Some(9723));
+            DownloadDashboardState::empty(DashboardUiMode::Attached, "ready", Some(9723));
         state
             .packages
             .push(super::super::dashboard::DashboardPackageRow {
@@ -1138,7 +1074,7 @@ mod tests {
                 package_id: "pkg".to_string(),
             });
         let mut dashboard = AttachedDashboard {
-            state: Some(state),
+            state: Some(Arc::new(state)),
             ..AttachedDashboard::default()
         };
         dashboard.list_state.select(Some(0));
@@ -1175,10 +1111,9 @@ mod tests {
     }
 
     #[test]
-    fn attached_read_only_state_blocks_mutating_keys() {
-        let mut dashboard = collapsed_package_dashboard();
+    fn attached_disconnected_state_blocks_mutating_keys() {
+        let mut dashboard = AttachedDashboard::default();
         let initial_status = dashboard.status.clone();
-        dashboard.state.as_mut().expect("dashboard state").read_only = true;
         press(&mut dashboard, KeyCode::Char('d'));
         press(&mut dashboard, KeyCode::Char('p'));
         press(&mut dashboard, KeyCode::Char('a'));
@@ -1190,13 +1125,12 @@ mod tests {
     }
 
     #[test]
-    fn attached_read_only_allows_navigation_scrolling_and_package_toggle() {
+    fn attached_navigation_scrolling_and_package_toggle() {
         let mut dashboard = collapsed_package_dashboard();
-        dashboard.state.as_mut().expect("dashboard state").read_only = true;
         dashboard.terminal_area = ratatui::layout::Rect::new(0, 0, 80, 24);
         let list = super::super::dashboard::dashboard_layout(dashboard.terminal_area).list_inner;
 
-        // Expand package with Enter while read-only.
+        // Expand package with Enter.
         press(&mut dashboard, KeyCode::Enter);
         assert!(dashboard.state.as_ref().unwrap().packages[0].expanded);
         assert_eq!(dashboard.state.as_ref().unwrap().rows.len(), 3);
@@ -1209,7 +1143,7 @@ mod tests {
         press(&mut dashboard, KeyCode::Char('g'));
         assert_eq!(dashboard.list_state.selected(), Some(0));
 
-        // Mouse wheel and click selection work while read-only.
+        // Mouse wheel and click selection work.
         let (status_tx, _status_rx) = tokio::sync::mpsc::unbounded_channel();
         let address = "127.0.0.1:9723".parse().expect("test address should parse");
         let mut remote_actions = RemoteActionTarget::new(address, None, status_tx);
@@ -1222,7 +1156,7 @@ mod tests {
         handle_attached_input(&mut dashboard, &scroll_down, &mut remote_actions);
         assert_eq!(dashboard.list_state.selected(), Some(1));
 
-        // Disclosure click on row 0 collapses package while read-only.
+        // Disclosure click on row 0 collapses package.
         let disclosure_click = Event::Mouse(crossterm::event::MouseEvent {
             kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
             column: list.x + 1,
@@ -1358,12 +1292,12 @@ mod tests {
         let mut dashboard = collapsed_package_dashboard();
         press(&mut dashboard, KeyCode::Enter);
 
-        let mut refreshed = dashboard.state.clone().expect("expanded state");
+        let mut refreshed = (**dashboard.state.as_ref().expect("expanded state")).clone();
         refreshed.rows = vec![super::super::dashboard::DashboardRow::Package {
             package_id: "pkg".to_string(),
         }];
         refreshed.packages[0].expanded = false;
-        dashboard.replace_state(refreshed);
+        dashboard.replace_state(Arc::new(refreshed));
 
         let state = dashboard.state.as_ref().expect("dashboard state");
         assert!(state.packages[0].expanded);
@@ -1410,7 +1344,7 @@ mod tests {
         );
 
         // A live snapshot update reverses row order so row 1 is now "second.bin".
-        let mut reordered = dashboard.state.clone().unwrap();
+        let mut reordered = (**dashboard.state.as_ref().unwrap()).clone();
         reordered.rows = vec![
             super::super::dashboard::DashboardRow::Package {
                 package_id: "pkg".to_string(),
@@ -1424,7 +1358,7 @@ mod tests {
                 file_id: "first.bin".to_string(),
             },
         ];
-        dashboard.replace_state(reordered);
+        dashboard.replace_state(Arc::new(reordered));
 
         let confirm_key = Event::Key(KeyEvent {
             code: KeyCode::Char('y'),
@@ -1441,16 +1375,19 @@ mod tests {
     }
 
     #[test]
-    fn api_headers_include_the_attach_api_key() {
+    fn dashboard_request_includes_the_attach_api_key() {
         let key = ApiKey::new("secret").expect("valid API key");
-        let headers = api_headers(Some(&key)).expect("valid API key should make a header");
-        assert_eq!(headers.get("x-api-key").unwrap(), "secret");
+        let request = dashboard_request(
+            "ws://127.0.0.1:9723/api/dashboard",
+            &AttachConfig::from_api_key(Some(key)),
+        )
+        .expect("valid API key should build a websocket request");
+        assert_eq!(request.headers().get("x-api-key").unwrap(), "secret");
     }
 
     #[test]
     fn dashboard_state_from_text_message_parses_json_snapshot() {
-        let state =
-            DownloadDashboardState::empty(DashboardUiMode::Attached, true, "ready", Some(9723));
+        let state = DownloadDashboardState::empty(DashboardUiMode::Attached, "ready", Some(9723));
         let message = Message::Text(serde_json::to_string(&state).unwrap().into());
 
         let parsed = dashboard_state_from_message(message)
@@ -1458,17 +1395,12 @@ mod tests {
             .expect("text message should produce state");
 
         assert_eq!(parsed.status, "ready");
-        assert!(parsed.read_only);
     }
 
     #[test]
     fn dashboard_state_from_binary_message_parses_postcard_snapshot() {
-        let state = DownloadDashboardState::empty(
-            DashboardUiMode::Attached,
-            false,
-            "binary ready",
-            Some(9723),
-        );
+        let state =
+            DownloadDashboardState::empty(DashboardUiMode::Attached, "binary ready", Some(9723));
         let message = Message::Binary(
             crate::tui::dashboard::dashboard_state_to_postcard(&state)
                 .unwrap()
@@ -1480,6 +1412,5 @@ mod tests {
             .expect("binary message should produce state");
 
         assert_eq!(parsed.status, "binary ready");
-        assert!(!parsed.read_only);
     }
 }

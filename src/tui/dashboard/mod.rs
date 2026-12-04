@@ -236,10 +236,6 @@ impl DashboardMetrics {
     }
 }
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "These flags are independent fields in the public dashboard snapshot"
-)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DownloadDashboardState {
     pub authenticated: bool,
@@ -249,7 +245,6 @@ pub struct DownloadDashboardState {
     pub login_error: Option<String>,
     pub popup: Popup,
     pub ui_mode: DashboardUiMode,
-    pub read_only: bool,
     pub status: String,
     pub packages: Vec<DashboardPackageRow>,
     pub files: Vec<DashboardFileRow>,
@@ -263,7 +258,6 @@ impl DownloadDashboardState {
     #[must_use]
     pub fn empty(
         ui_mode: DashboardUiMode,
-        read_only: bool,
         status: impl Into<String>,
         api_port: Option<u16>,
     ) -> Self {
@@ -274,7 +268,6 @@ impl DownloadDashboardState {
             login_error: None,
             popup: Popup::None,
             ui_mode,
-            read_only,
             status: status.into(),
             packages: Vec::new(),
             files: Vec::new(),
@@ -411,7 +404,7 @@ pub struct DashboardChrome<'a> {
 
 impl DashboardChrome<'_> {
     #[must_use]
-    pub const fn read_only() -> Self {
+    pub const fn browsing() -> Self {
         Self {
             url_input: "",
             url_input_cursor: 0,
@@ -468,7 +461,7 @@ impl AttachedMode {
 
 #[derive(Default)]
 pub struct AttachedDashboard {
-    pub state: Option<DownloadDashboardState>,
+    pub state: Option<Arc<DownloadDashboardState>>,
     pub list_state: ListState,
     pub should_quit: bool,
     pub status: StatusBanner,
@@ -492,14 +485,19 @@ pub struct AttachedConfirmation {
 }
 
 impl AttachedDashboard {
-    pub fn replace_state(&mut self, mut state: DownloadDashboardState) {
+    pub fn replace_state(&mut self, mut state: Arc<DownloadDashboardState>) {
         let selected_row = self
             .state
             .as_ref()
             .and_then(|state| self.list_state.selected().and_then(|i| state.rows.get(i)))
             .cloned();
         let previous_index = self.list_state.selected();
-        apply_attached_package_expansion(&mut state, &self.package_expansion_overrides);
+        if !self.package_expansion_overrides.is_empty() {
+            apply_attached_package_expansion(
+                Arc::make_mut(&mut state),
+                &self.package_expansion_overrides,
+            );
+        }
         self.state = Some(state);
         if let Some(state) = &self.state {
             if let Some(index) =
@@ -532,7 +530,10 @@ impl AttachedDashboard {
         self.package_expansion_overrides
             .insert(package_id, override_state);
         if let Some(state) = self.state.as_mut() {
-            apply_attached_package_expansion(state, &self.package_expansion_overrides);
+            apply_attached_package_expansion(
+                Arc::make_mut(state),
+                &self.package_expansion_overrides,
+            );
         }
     }
 
@@ -567,6 +568,12 @@ fn apply_attached_package_expansion(
         return;
     }
 
+    let package_indices = state
+        .packages
+        .iter()
+        .enumerate()
+        .map(|(index, package)| (package.id.clone(), index))
+        .collect::<FxHashMap<_, _>>();
     let existing_rows = std::mem::take(&mut state.rows);
     let mut rows = Vec::with_capacity(existing_rows.len().saturating_add(state.files.len()));
     let mut existing = existing_rows.into_iter().peekable();
@@ -574,10 +581,10 @@ fn apply_attached_package_expansion(
         match row {
             DashboardRow::Package { package_id } => {
                 let override_state = overrides.get(&package_id).copied();
-                let mut package = state
-                    .packages
-                    .iter_mut()
-                    .find(|package| package.id == package_id);
+                let mut package = package_indices
+                    .get(&package_id)
+                    .copied()
+                    .and_then(|index| state.packages.get_mut(index));
                 let has_package_files = package
                     .as_ref()
                     .is_some_and(|package| !package.file_ids.is_empty());

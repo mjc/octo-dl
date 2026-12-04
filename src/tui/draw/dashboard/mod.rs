@@ -28,7 +28,7 @@ use status::{StatusSegmentKind, fit_status_segments, status_line_policy};
 use status::{
     aggregate_progress_label_view, controls_label_view,
     dashboard_status_line_view_with_counts_and_override, focused_url_input_view,
-    package_status_style, truncate_end_cow, truncate_prefix_by_width,
+    package_status_style, truncate_prefix_by_width,
 };
 pub(in crate::tui::draw) use status::{text_width, truncate_end};
 use view::{
@@ -115,7 +115,6 @@ fn draw_dashboard_view<V: DashboardView + ?Sized>(
     };
     let metrics = view.metrics();
     let paused = view.paused();
-    let read_only = view.read_only();
     let mut title_right = String::with_capacity(64);
     let _ = write!(
         title_right,
@@ -129,9 +128,6 @@ fn draw_dashboard_view<V: DashboardView + ?Sized>(
     }
     if paused {
         title_right.push_str(" | PAUSED");
-    }
-    if read_only {
-        title_right.push_str(" | READ-ONLY");
     }
 
     let border_color = if paused { Color::Yellow } else { Color::Cyan };
@@ -165,7 +161,7 @@ fn draw_dashboard_view<V: DashboardView + ?Sized>(
     }
 
     let activity_counts = view.activity_counts();
-    let show_url_input = !read_only && *view.popup() == Popup::None && chrome.url_input_active;
+    let show_url_input = *view.popup() == Popup::None && chrome.url_input_active;
     if show_url_input {
         render_dashboard_url_input(frame, chrome, layout.progress);
     } else {
@@ -186,14 +182,7 @@ fn draw_dashboard_view<V: DashboardView + ?Sized>(
     .style(Style::default().fg(Color::White));
     frame.render_widget(status_line, layout.status);
 
-    let controls = if read_only {
-        truncate_end_cow(
-            "up/down:select  enter:open  q:quit  read-only",
-            usize::from(layout.controls.width),
-        )
-    } else {
-        controls_label_view(view, chrome, layout.controls.width)
-    };
+    let controls = controls_label_view(view, chrome, layout.controls.width);
     let controls_bar = Paragraph::new(controls)
         .style(Style::default().fg(Color::DarkGray))
         .alignment(Alignment::Center);
@@ -259,13 +248,9 @@ fn draw_dashboard_list_view<V: DashboardView + ?Sized>(
     if inner.width == 0 || inner.height == 0 || rows_len == 0 {
         if rows_len == 0 && inner.width > 0 && inner.height > 0 {
             frame.render_widget(
-                Paragraph::new(if view.read_only() {
-                    "No files queued."
-                } else {
-                    "No files queued. Press a to add download URLs."
-                })
-                .style(Style::default().fg(Color::DarkGray))
-                .alignment(Alignment::Center),
+                Paragraph::new("No files queued. Press a to add download URLs.")
+                    .style(Style::default().fg(Color::DarkGray))
+                    .alignment(Alignment::Center),
                 inner,
             );
         }

@@ -77,7 +77,6 @@ struct VisibleRowsCacheKey {
 struct DashboardCacheKey {
     revision: u64,
     ui_mode: DashboardUiMode,
-    read_only: bool,
 }
 
 #[derive(Default)]
@@ -435,8 +434,9 @@ impl App {
     }
 
     #[cfg(test)]
-    pub fn dashboard_json(&self, ui_mode: DashboardUiMode, read_only: bool) -> String {
-        self.borrowed_dashboard_json(ui_mode, read_only)
+    pub fn dashboard_json(&self, ui_mode: DashboardUiMode) -> String {
+        serde_json::to_string(&self.dashboard_state(ui_mode))
+            .expect("dashboard state should serialize")
     }
 
     pub(crate) const fn mark_dashboard_dirty(&mut self) {
@@ -446,16 +446,14 @@ impl App {
     pub(crate) fn cached_dashboard_snapshot(
         &mut self,
         ui_mode: DashboardUiMode,
-        read_only: bool,
     ) -> Result<SharedDashboardSnapshot, postcard::Error> {
         let key = DashboardCacheKey {
             revision: self.dashboard_revision,
             ui_mode,
-            read_only,
         };
         if self.dashboard_snapshot_cache_key != Some(key) {
             self.dashboard_snapshot_cache = SharedDashboardSnapshot {
-                binary: Bytes::from(self.borrowed_dashboard_postcard(ui_mode, read_only)?),
+                binary: Bytes::from(self.dashboard_postcard(ui_mode)?),
                 targets: std::sync::Arc::new(self.target_index()),
             };
             self.dashboard_snapshot_cache_key = Some(key);

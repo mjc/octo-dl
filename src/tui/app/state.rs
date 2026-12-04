@@ -932,10 +932,7 @@ impl App {
     }
 
     pub(crate) fn set_alert_status(&mut self, message: String) {
-        self.status = super::StatusBanner::Alert {
-            message,
-            expires_at: std::time::Instant::now() + std::time::Duration::from_secs(4),
-        };
+        self.status = super::StatusBanner::alert(message);
     }
 
     pub(crate) fn cached_row_error_message(&self, index: usize) -> Option<&str> {

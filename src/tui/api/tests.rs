@@ -94,7 +94,7 @@ fn state_with_dashboard(
     api_key: Option<ApiKey>,
 ) -> (ApiState, mpsc::Receiver<UiAction>) {
     let (action_tx, action_rx) = mpsc::channel(64);
-    let mut state = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", Some(9723));
+    let mut state = DownloadDashboardState::empty(DashboardUiMode::Tui, "", Some(9723));
     state.files = files;
     state.packages = packages;
     let snapshot = SharedDashboardSnapshot {
@@ -196,7 +196,7 @@ fn state_with_snapshot_options(
 fn shared_snapshot_from_json(snapshot: &str) -> SharedDashboardSnapshot {
     let snapshot =
         serde_json::from_str::<TestSnapshotState>(snapshot).expect("test snapshot should parse");
-    let mut state = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", Some(9723));
+    let mut state = DownloadDashboardState::empty(DashboardUiMode::Tui, "", Some(9723));
     state.files = snapshot
         .files
         .into_iter()
@@ -1150,7 +1150,7 @@ async fn parse_api_extracts_code_url_with_numeric_html_entities() {
 #[test]
 fn resolve_action_target_uses_target_index_without_decoding_postcard() {
     let (action_tx, _action_rx) = mpsc::channel(64);
-    let mut dashboard = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", Some(9723));
+    let mut dashboard = DownloadDashboardState::empty(DashboardUiMode::Tui, "", Some(9723));
     dashboard.files.push(DashboardFileRow {
         id: "file-id".to_string(),
         package_id: None,

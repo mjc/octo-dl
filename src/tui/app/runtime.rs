@@ -707,21 +707,20 @@ impl App {
         &mut self,
         state_tx: &watch::Sender<SharedDashboardSnapshot>,
     ) -> Result<bool, postcard::Error> {
-        self.publish_dashboard_snapshot_if_observed(state_tx, DashboardUiMode::Tui, false)
+        self.publish_dashboard_snapshot_if_observed(state_tx, DashboardUiMode::Tui)
     }
 
     pub(crate) fn publish_dashboard_snapshot_if_observed(
         &mut self,
         state_tx: &watch::Sender<SharedDashboardSnapshot>,
         ui_mode: DashboardUiMode,
-        read_only: bool,
     ) -> Result<bool, postcard::Error> {
         let observed = match ui_mode {
             DashboardUiMode::Tui => state_tx.receiver_count() > 1,
             DashboardUiMode::Headless | DashboardUiMode::Attached => state_tx.receiver_count() > 0,
         };
         if observed {
-            state_tx.send_replace(self.cached_dashboard_snapshot(ui_mode, read_only)?);
+            state_tx.send_replace(self.cached_dashboard_snapshot(ui_mode)?);
             return Ok(true);
         }
         Ok(false)
@@ -794,7 +793,7 @@ impl App {
             self.mark_dashboard_dirty();
         }
         if let Err(error) =
-            self.publish_dashboard_snapshot_if_observed(state_tx, DashboardUiMode::Headless, false)
+            self.publish_dashboard_snapshot_if_observed(state_tx, DashboardUiMode::Headless)
         {
             log::error!("Failed to serialize dashboard snapshot: {error}");
         }

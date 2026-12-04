@@ -1,6 +1,4 @@
 use indexmap::IndexMap;
-#[cfg(test)]
-use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::cmp::Ordering;
 
@@ -198,79 +196,6 @@ pub fn build_file_sort_key(name: &str) -> CachedFileSortKey {
     }
 }
 
-#[cfg(test)]
-enum FileSortProjection<'a> {
-    Borrowed(&'a CachedFileSortKey),
-    Owned(Box<CachedFileSortKey>),
-}
-
-#[cfg(test)]
-impl FileSortProjection<'_> {
-    fn key(&self) -> &CachedFileSortKey {
-        match self {
-            Self::Borrowed(key) => key,
-            Self::Owned(key) => key,
-        }
-    }
-}
-
-#[cfg(test)]
-fn sorted_file_indices_with_keys(
-    files: &[FileEntry],
-    file_ui: &FileUiMap,
-    overlay_files: &IndexMap<FileId, TransientRow>,
-    core_state: Option<&DownloadState>,
-) -> Vec<usize> {
-    let sort_projections = files
-        .iter()
-        .map(|file| {
-            let (package_order, package_label) = core_state
-                .and_then(|core| {
-                    core.files().get(&file.id).and_then(|core_file| {
-                        core.packages()
-                            .get_index_of(&core_file.package_id)
-                            .map(|order| (order, ""))
-                    })
-                })
-                .unwrap_or_else(|| {
-                    (
-                        usize::MAX,
-                        overlay_files
-                            .get(&file.id)
-                            .and_then(TransientRow::source_url)
-                            .unwrap_or_else(|| core_state.map_or("", |_| file.id.as_str())),
-                    )
-                });
-            let key = file_ui
-                .get(&file.id)
-                .and_then(|state| state.sort_key.as_ref())
-                .map_or_else(
-                    || FileSortProjection::Owned(Box::new(build_file_sort_key(&file.name))),
-                    FileSortProjection::Borrowed,
-                );
-            (
-                package_order,
-                package_label,
-                file_status_rank(&file.status),
-                key,
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut indices: Vec<_> = (0..files.len()).collect();
-    indices.sort_unstable_by(|&left, &right| {
-        let (left_order, left_pkg, left_rank, left_key) = &sort_projections[left];
-        let (right_order, right_pkg, right_rank, right_key) = &sort_projections[right];
-        (left_order, left_pkg)
-            .cmp(&(right_order, right_pkg))
-            .then_with(|| left_rank.cmp(right_rank))
-            .then_with(|| {
-                cmp_natural_sort_keys(&left_key.key().natural_name, &right_key.key().natural_name)
-            })
-            .then_with(|| files[left].id.cmp(&files[right].id))
-    });
-    indices
-}
-
 fn file_percent(file: VisibleFileRef<'_>) -> u64 {
     let size = file.size();
     if size == 0 {
@@ -375,28 +300,6 @@ fn sort_file_entries<'a>(
         .collect::<Vec<_>>();
     entries.sort_by(|left, right| compare_sortable_entries(left, right, sort));
     entries.into_iter().map(|entry| entry.file).collect()
-}
-
-#[cfg(test)]
-pub(in crate::tui) fn sorted_file_indices(
-    files: &[FileEntry],
-    core_state: &DownloadState,
-    overlay_files: &IndexMap<FileId, TransientRow>,
-) -> Vec<usize> {
-    let file_ui = files
-        .iter()
-        .map(|file| {
-            (
-                file.id.clone(),
-                crate::tui::app::FileUiState {
-                    speed: 0,
-                    rate: crate::core::RateEstimator::default(),
-                    sort_key: Some(build_file_sort_key(&file.name)),
-                },
-            )
-        })
-        .collect::<FxHashMap<_, _>>();
-    sorted_file_indices_with_keys(files, &file_ui, overlay_files, Some(core_state))
 }
 
 fn files_percent(files: &[&FileState]) -> u64 {
@@ -588,54 +491,6 @@ mod tests {
         assert_eq!(natural_cmp("a2", "aa"), Ordering::Less);
         assert_eq!(natural_cmp("002", "0a"), Ordering::Greater);
         assert_eq!(natural_cmp("z9", "z10"), Ordering::Less);
-    }
-
-    #[test]
-    fn sorted_file_indices_keep_natural_name_order_with_cached_keys() {
-        let files = vec![
-            FileEntry {
-                id: "file-10.mkv".into(),
-                name: "file-10.mkv".to_string(),
-                size: 10,
-                downloaded: 0,
-                status: FileStatus::Queued,
-            },
-            FileEntry {
-                id: "file-2.mkv".into(),
-                name: "file-2.mkv".to_string(),
-                size: 10,
-                downloaded: 0,
-                status: FileStatus::Queued,
-            },
-            FileEntry {
-                id: "file-02.mkv".into(),
-                name: "file-02.mkv".to_string(),
-                size: 10,
-                downloaded: 0,
-                status: FileStatus::Queued,
-            },
-        ];
-        let file_ui = files
-            .iter()
-            .map(|file| {
-                (
-                    file.id.clone(),
-                    crate::tui::app::FileUiState {
-                        speed: 0,
-                        rate: crate::core::RateEstimator::default(),
-                        sort_key: Some(build_file_sort_key(&file.name)),
-                    },
-                )
-            })
-            .collect::<FxHashMap<_, _>>();
-
-        let indices = sorted_file_indices_with_keys(&files, &file_ui, &IndexMap::new(), None);
-        let ordered = indices
-            .into_iter()
-            .map(|index| files[index].name.as_str())
-            .collect::<Vec<_>>();
-
-        assert_eq!(ordered, vec!["file-2.mkv", "file-02.mkv", "file-10.mkv"]);
     }
 
     fn file(id: &str, name: &str, size: u64, downloaded: u64, status: FileStatus) -> FileEntry {

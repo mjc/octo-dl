@@ -652,7 +652,7 @@ fn publish_dashboard_snapshot_updates_single_shared_receiver() {
     app.set_status("updated from runtime");
 
     assert!(
-        app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Headless, false,)
+        app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Headless)
             .unwrap()
     );
 
@@ -677,7 +677,7 @@ fn tui_dashboard_snapshot_skips_single_internal_receiver() {
     app.set_status("should not publish");
 
     assert!(
-        !app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Tui, false,)
+        !app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Tui)
             .unwrap()
     );
     assert_eq!(
@@ -688,7 +688,7 @@ fn tui_dashboard_snapshot_skips_single_internal_receiver() {
     let _remote_rx = shared_state.state_rx.clone();
 
     assert!(
-        app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Tui, false,)
+        app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Tui)
             .unwrap()
     );
     assert_eq!(shared_snapshot(&shared_state).status, "should not publish");
@@ -710,21 +710,21 @@ fn dashboard_snapshot_reuses_cache_until_revision_changes() {
     app.set_status("first");
     app.mark_dashboard_dirty();
     assert!(
-        app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Headless, false,)
+        app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Headless)
             .unwrap()
     );
     assert_eq!(shared_snapshot(&shared_state).status, "first");
 
     app.set_status("second");
     assert!(
-        app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Headless, false,)
+        app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Headless)
             .unwrap()
     );
     assert_eq!(shared_snapshot(&shared_state).status, "first");
 
     app.mark_dashboard_dirty();
     assert!(
-        app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Headless, false,)
+        app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Headless)
             .unwrap()
     );
     assert_eq!(shared_snapshot(&shared_state).status, "second");
@@ -746,7 +746,7 @@ fn dashboard_snapshot_reuses_binary_cache_until_revision_changes() {
     app.set_status("first");
     app.mark_dashboard_dirty();
     assert!(
-        app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Headless, false,)
+        app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Headless)
             .unwrap()
     );
     let first = shared_state.state_rx.borrow().binary.clone();
@@ -754,7 +754,7 @@ fn dashboard_snapshot_reuses_binary_cache_until_revision_changes() {
 
     app.set_status("second");
     assert!(
-        app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Headless, false,)
+        app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Headless)
             .unwrap()
     );
     assert_eq!(shared_state.state_rx.borrow().binary.as_ptr(), first_ptr);
@@ -762,7 +762,7 @@ fn dashboard_snapshot_reuses_binary_cache_until_revision_changes() {
 
     app.mark_dashboard_dirty();
     assert!(
-        app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Headless, false,)
+        app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Headless)
             .unwrap()
     );
     assert_eq!(shared_snapshot(&shared_state).status, "second");

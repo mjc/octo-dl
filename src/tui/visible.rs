@@ -4,8 +4,6 @@ mod sync;
 use super::app::App;
 use crate::core::{FileId, PackageId};
 
-#[cfg(test)]
-pub(super) use rows::sorted_file_indices;
 pub use rows::{CachedFileSortKey, is_package_expanded};
 #[cfg(test)]
 pub use rows::{

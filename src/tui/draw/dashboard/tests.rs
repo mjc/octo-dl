@@ -57,7 +57,7 @@ fn focused_url_input_view_never_exceeds_display_width_for_wide_characters() {
 
 #[test]
 fn dashboard_status_line_fits_all_spans_inside_available_width() {
-    let mut state = DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", Some(9723));
+    let mut state = DownloadDashboardState::empty(DashboardUiMode::Attached, "", Some(9723));
     state.authenticated = true;
     state.status = "Processing a very long status message".to_string();
     state.files = vec![DashboardFileRow {
@@ -131,7 +131,7 @@ fn collapsed_failed_package_renders_plus_and_serializes_collapsed() {
     app.toggle_package_expanded(pkg_id);
     app.sync_visible_files();
 
-    let state = app.dashboard_state(DashboardUiMode::Tui, false);
+    let state = app.dashboard_state(DashboardUiMode::Tui);
     assert!(!state.packages[0].expanded);
 
     let backend = ratatui::backend::TestBackend::new(80, 12);
@@ -153,7 +153,7 @@ fn collapsed_failed_package_renders_plus_and_serializes_collapsed() {
 
 #[test]
 fn compact_dashboard_status_fits_width_and_keeps_failure_visible() {
-    let mut state = DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", Some(9723));
+    let mut state = DownloadDashboardState::empty(DashboardUiMode::Attached, "", Some(9723));
     for index in 0..10 {
         state.files.push(DashboardFileRow {
             id: format!("downloading-{index}"),
@@ -263,7 +263,7 @@ fn narrow_dashboard_rows_preserve_the_right_border() {
             package_id: None,
             file_id: "file".to_string(),
         }],
-        ..DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", Some(9723))
+        ..DownloadDashboardState::empty(DashboardUiMode::Attached, "", Some(9723))
     };
     let backend = TestBackend::new(5, 3);
     let mut terminal = Terminal::new(backend).expect("terminal should initialize");
@@ -312,7 +312,7 @@ fn verifying_package_rows_render_verify_instead_of_active() {
         rows: vec![DashboardRow::Package {
             package_id: "pkg".to_string(),
         }],
-        ..DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", Some(9723))
+        ..DownloadDashboardState::empty(DashboardUiMode::Attached, "", Some(9723))
     };
     let backend = TestBackend::new(80, 3);
     let mut terminal = Terminal::new(backend).expect("terminal should initialize");

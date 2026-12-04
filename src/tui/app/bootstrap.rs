@@ -327,7 +327,7 @@ impl App {
         let (action_tx, action_rx) = mpsc::channel::<UiAction>(64);
         let initial_state = if enabled {
             SharedDashboardSnapshot {
-                binary: bytes::Bytes::from(self.borrowed_dashboard_postcard(ui_mode, false)?),
+                binary: bytes::Bytes::from(self.dashboard_postcard(ui_mode)?),
                 targets: std::sync::Arc::new(self.target_index()),
             }
         } else {

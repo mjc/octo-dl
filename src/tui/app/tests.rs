@@ -380,7 +380,7 @@ fn dashboard_json_contains_visible_file_state_without_internal_fields() {
     app.memory_rss = 4096;
 
     let snapshot: serde_json::Value =
-        serde_json::from_str(&app.dashboard_json(DashboardUiMode::Tui, false))
+        serde_json::from_str(&app.dashboard_json(DashboardUiMode::Tui))
             .expect("snapshot should be valid JSON");
     let file = &snapshot["files"][0];
 
@@ -3783,77 +3783,6 @@ fn resume_validation_progress_transitions_to_download_progress_on_network_bytes(
     assert!(
         app.verification_run(&file_id)
             .is_none_or(|run| run.verification.target().is_none())
-    );
-}
-
-#[test]
-fn sorted_file_indices_group_by_package_before_status() {
-    let mut app = test_app();
-    app.apply_core_event(CoreEvent::PackageResolved {
-        package: ResolvedPackage {
-            id: package_id("pkg-a", "https://mega.nz/folder/a"),
-            source_url: "https://mega.nz/folder/a".to_string(),
-            key: crate::core::PackageKey::new("https://mega.nz/folder/a".to_string()),
-            display_name: "Package A".to_string(),
-            files: vec![
-                ResolvedFile {
-                    file_id: "a-queued.bin".to_string().into(),
-                    path: "a-queued.bin".to_string(),
-                    size: 10,
-                },
-                ResolvedFile {
-                    file_id: "a-complete.bin".to_string().into(),
-                    path: "a-complete.bin".to_string(),
-                    size: 10,
-                },
-            ],
-        },
-    });
-    app.apply_core_event(CoreEvent::PackageResolved {
-        package: ResolvedPackage {
-            id: package_id("pkg-b", "https://mega.nz/folder/b"),
-            source_url: "https://mega.nz/folder/b".to_string(),
-            key: crate::core::PackageKey::new("https://mega.nz/folder/b".to_string()),
-            display_name: "Package B".to_string(),
-            files: vec![ResolvedFile {
-                file_id: "b-downloading.bin".to_string().into(),
-                path: "b-downloading.bin".to_string(),
-                size: 10,
-            }],
-        },
-    });
-    app.apply_core_event(CoreEvent::FileQueued {
-        file_id: "a-queued.bin".to_string().into(),
-        accounting: crate::core::FileAccounting::CurrentRun,
-    });
-    app.apply_core_event(CoreEvent::FileCompleted {
-        file_id: "a-complete.bin".to_string().into(),
-    });
-    app.apply_core_event(CoreEvent::FileStarted {
-        file_id: "b-downloading.bin".to_string().into(),
-        size: 10,
-    });
-
-    let visible_files: Vec<_> = app
-        .iter_visible_files()
-        .map(super::VisibleFileRef::to_entry)
-        .collect();
-    let ordered: Vec<_> = super::super::visible::sorted_file_indices(
-        &visible_files,
-        &app.core_state,
-        &app.overlay_files,
-    )
-    .into_iter()
-    .map(|index| visible_files[index].id.clone())
-    .collect();
-
-    assert_eq!(
-        ordered,
-        vec![
-            "a-queued.bin".to_string(),
-            "a-complete.bin".to_string(),
-            "b-downloading.bin".to_string(),
-        ]
     );
 }
 

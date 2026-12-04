@@ -355,13 +355,13 @@ pub(super) fn controls_label_view<V: DashboardView + ?Sized>(
         "esc:close"
     } else if view.ui_mode() == DashboardUiMode::Attached {
         if width >= 80 {
-            "a:add  c:overwrite  up/down:select  enter:open  p:pause  d:del  r:retry  alt-r:verify  R:reset  ?:help  q:quit"
+            "a:add  c:overwrite  up/down:select  enter:open  p:pause  d:del  r:retry  alt-r:verify  R:reset  q:quit"
         } else if width >= 52 {
-            "a:add  c:overwrite  enter:open  p:pause  d:del  r:retry  ?:help  q:quit"
+            "a:add  c:overwrite  enter:open  p:pause  d:del  r:retry  q:quit"
         } else if width >= 32 {
-            "a:add  c:overwrite  p:pause  d:del  ?:help  q:quit"
+            "a:add  c:overwrite  p:pause  d:del  q:quit"
         } else {
-            "p:pause  ?:help  q:quit"
+            "p:pause  q:quit"
         }
     } else if width >= 100 {
         "a:add  up/down:select  enter:open  s:sort  d:del  r:retry  alt-r:verify  R:reset  c:cfg  ?:help  q:quit"

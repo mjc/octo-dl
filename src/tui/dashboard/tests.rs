@@ -4,7 +4,7 @@ use crate::tui::app::App;
 #[test]
 fn attached_selection_follows_row_identity_when_snapshot_inserts_rows() {
     let mut dashboard = AttachedDashboard::default();
-    let mut first = DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", Some(9723));
+    let mut first = DownloadDashboardState::empty(DashboardUiMode::Attached, "", Some(9723));
     first.rows = vec![
         DashboardRow::Package {
             package_id: "package-a".to_string(),
@@ -13,11 +13,10 @@ fn attached_selection_follows_row_identity_when_snapshot_inserts_rows() {
             package_id: "package-b".to_string(),
         },
     ];
-    dashboard.replace_state(first);
+    dashboard.replace_state(Arc::new(first));
     dashboard.list_state.select(Some(1));
 
-    let mut updated =
-        DownloadDashboardState::empty(DashboardUiMode::Attached, true, "", Some(9723));
+    let mut updated = DownloadDashboardState::empty(DashboardUiMode::Attached, "", Some(9723));
     updated.rows = vec![
         DashboardRow::Package {
             package_id: "package-a".to_string(),
@@ -30,7 +29,7 @@ fn attached_selection_follows_row_identity_when_snapshot_inserts_rows() {
             package_id: "package-b".to_string(),
         },
     ];
-    dashboard.replace_state(updated);
+    dashboard.replace_state(Arc::new(updated));
 
     assert_eq!(dashboard.list_state.selected(), Some(2));
     assert_eq!(
@@ -44,28 +43,15 @@ use crate::core::{CoreEvent, ResolvedFile, ResolvedPackage};
 use crate::test_support::package_id;
 use tokio::sync::mpsc;
 
-fn assert_borrowed_json_matches_owned_state(app: &App, ui_mode: DashboardUiMode, read_only: bool) {
-    let borrowed: serde_json::Value =
-        serde_json::from_str(&app.dashboard_json(ui_mode, read_only)).unwrap();
-    let owned = serde_json::to_value(app.dashboard_state(ui_mode, read_only)).unwrap();
-    assert_eq!(borrowed, owned);
-}
-
-fn assert_borrowed_postcard_matches_owned_state(
-    app: &App,
-    ui_mode: DashboardUiMode,
-    read_only: bool,
-) {
-    let borrowed: DownloadDashboardState = dashboard_state_from_postcard(
-        &app.borrowed_dashboard_postcard(ui_mode, read_only).unwrap(),
-    )
-    .unwrap();
-    let owned = app.dashboard_state(ui_mode, read_only);
-    assert_eq!(borrowed, owned);
+fn assert_dashboard_postcard_round_trip(app: &App, ui_mode: DashboardUiMode) {
+    let decoded: DownloadDashboardState =
+        dashboard_state_from_postcard(&app.dashboard_postcard(ui_mode).unwrap()).unwrap();
+    let owned = app.dashboard_state(ui_mode);
+    assert_eq!(decoded, owned);
 }
 
 #[test]
-fn borrowed_dashboard_postcard_computes_package_stats_once_per_package() {
+fn dashboard_postcard_computes_package_stats_once_per_package() {
     let (tx, _rx) = mpsc::channel(64);
     let mut app = App::new(9723, tx, true);
     resolve_test_package(
@@ -78,17 +64,15 @@ fn borrowed_dashboard_postcard_computes_package_stats_once_per_package() {
     );
     reset_core_package_stats_call_count();
 
-    let _: DownloadDashboardState = dashboard_state_from_postcard(
-        &app.borrowed_dashboard_postcard(DashboardUiMode::Tui, false)
-            .unwrap(),
-    )
-    .unwrap();
+    let _: DownloadDashboardState =
+        dashboard_state_from_postcard(&app.dashboard_postcard(DashboardUiMode::Tui).unwrap())
+            .unwrap();
 
     assert_eq!(core_package_stats_call_count(), 1);
 }
 
 #[test]
-fn borrowed_dashboard_postcard_preserves_package_file_id_order() {
+fn dashboard_postcard_preserves_package_file_id_order() {
     let (tx, _rx) = mpsc::channel(64);
     let mut app = App::new(9723, tx, true);
     let package_id = package_id("pkg", "https://mega.nz/folder/pkg");
@@ -106,11 +90,9 @@ fn borrowed_dashboard_postcard_preserves_package_file_id_order() {
         delta: -2,
     });
 
-    let state = dashboard_state_from_postcard(
-        &app.borrowed_dashboard_postcard(DashboardUiMode::Tui, false)
-            .unwrap(),
-    )
-    .unwrap();
+    let state =
+        dashboard_state_from_postcard(&app.dashboard_postcard(DashboardUiMode::Tui).unwrap())
+            .unwrap();
 
     assert_eq!(state.packages.len(), 1);
     assert_eq!(state.packages[0].id, package_id.to_string());
@@ -125,7 +107,7 @@ fn borrowed_dashboard_postcard_preserves_package_file_id_order() {
 }
 
 #[test]
-fn borrowed_dashboard_postcard_preserves_text_and_empty_package_ids() {
+fn dashboard_postcard_preserves_text_and_empty_package_ids() {
     let (tx, _rx) = mpsc::channel(64);
     let mut app = App::new(9723, tx, true);
     app.upsert_overlay_file(
@@ -149,11 +131,9 @@ fn borrowed_dashboard_postcard_preserves_text_and_empty_package_ids() {
         None,
     );
 
-    let state = dashboard_state_from_postcard(
-        &app.borrowed_dashboard_postcard(DashboardUiMode::Tui, false)
-            .unwrap(),
-    )
-    .unwrap();
+    let state =
+        dashboard_state_from_postcard(&app.dashboard_postcard(DashboardUiMode::Tui).unwrap())
+            .unwrap();
 
     assert!(
         state
@@ -221,23 +201,21 @@ fn borrowed_dashboard_json_matches_owned_core_package_projection() {
         network_bytes_delta: 40,
     });
 
-    assert_borrowed_json_matches_owned_state(&app, DashboardUiMode::Headless, true);
-    assert_borrowed_postcard_matches_owned_state(&app, DashboardUiMode::Headless, true);
+    assert_dashboard_postcard_round_trip(&app, DashboardUiMode::Headless);
 }
 
 #[test]
-fn borrowed_dashboard_json_matches_owned_legacy_overlay_error_projection() {
+fn dashboard_postcard_round_trips_legacy_overlay_error_projection() {
     let (tx, _rx) = mpsc::channel(64);
     let mut app = App::new(9723, tx, true);
     app.show_overlay_error(&"overlay.bin".into(), "folder/overlay.bin", "boom");
     app.set_status("failed");
 
-    assert_borrowed_json_matches_owned_state(&app, DashboardUiMode::Tui, false);
-    assert_borrowed_postcard_matches_owned_state(&app, DashboardUiMode::Tui, false);
+    assert_dashboard_postcard_round_trip(&app, DashboardUiMode::Tui);
 }
 
 #[test]
-fn borrowed_dashboard_json_matches_owned_verification_projection() {
+fn dashboard_postcard_round_trips_verification_projection() {
     let (tx, _rx) = mpsc::channel(64);
     let mut app = App::new(9723, tx, true);
     resolve_test_package(
@@ -254,12 +232,11 @@ fn borrowed_dashboard_json_matches_owned_verification_projection() {
         ),
     );
 
-    assert_borrowed_json_matches_owned_state(&app, DashboardUiMode::Attached, true);
-    assert_borrowed_postcard_matches_owned_state(&app, DashboardUiMode::Attached, true);
+    assert_dashboard_postcard_round_trip(&app, DashboardUiMode::Attached);
 }
 
 #[test]
-fn borrowed_dashboard_json_matches_owned_expanded_row_projection() {
+fn dashboard_postcard_round_trips_expanded_row_projection() {
     let (tx, _rx) = mpsc::channel(64);
     let mut app = App::new(9723, tx, true);
     let package_id = package_id("pkg", "https://mega.nz/folder/pkg");
@@ -271,12 +248,11 @@ fn borrowed_dashboard_json_matches_owned_expanded_row_projection() {
     app.expand_package(package_id);
     app.sync_visible_files();
 
-    assert_borrowed_json_matches_owned_state(&app, DashboardUiMode::Tui, false);
-    assert_borrowed_postcard_matches_owned_state(&app, DashboardUiMode::Tui, false);
+    assert_dashboard_postcard_round_trip(&app, DashboardUiMode::Tui);
 }
 
 #[test]
-fn borrowed_dashboard_json_matches_owned_without_visible_row_cache() {
+fn dashboard_postcard_round_trips_without_visible_row_cache() {
     let (tx, _rx) = mpsc::channel(64);
     let mut app = App::new(9723, tx, true);
     app.insert_test_file(super::super::app::FileEntry {
@@ -287,8 +263,7 @@ fn borrowed_dashboard_json_matches_owned_without_visible_row_cache() {
         status: FileStatus::Downloading,
     });
 
-    assert_borrowed_json_matches_owned_state(&app, DashboardUiMode::Tui, false);
-    assert_borrowed_postcard_matches_owned_state(&app, DashboardUiMode::Tui, false);
+    assert_dashboard_postcard_round_trip(&app, DashboardUiMode::Tui);
 }
 
 #[test]
@@ -318,7 +293,7 @@ fn dashboard_projection_uses_core_package_totals() {
         network_bytes_delta: 40,
     });
 
-    let state = app.dashboard_state(DashboardUiMode::Tui, false);
+    let state = app.dashboard_state(DashboardUiMode::Tui);
 
     assert_eq!(state.packages.len(), 1);
     assert_eq!(state.packages[0].present_files, 1);
@@ -355,7 +330,7 @@ fn dashboard_projection_allows_full_progress_before_complete_status() {
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     });
 
-    let state = app.dashboard_state(DashboardUiMode::Tui, false);
+    let state = app.dashboard_state(DashboardUiMode::Tui);
 
     assert_eq!(state.packages[0].downloaded_bytes, 100);
     assert_eq!(state.packages[0].percent, 100);
@@ -376,7 +351,7 @@ fn dashboard_projection_uses_inflight_verification_for_verify_status() {
     });
     app.set_reverify_pending(crate::core::FileId::from("file.bin"), true);
 
-    let state = app.dashboard_state(DashboardUiMode::Tui, false);
+    let state = app.dashboard_state(DashboardUiMode::Tui);
 
     assert_eq!(state.files[0].status, DashboardFileStatus::Queued);
 
@@ -387,7 +362,7 @@ fn dashboard_projection_uses_inflight_verification_for_verify_status() {
             crate::tui::event::VerificationOperationId::new(1),
         ),
     );
-    let state = app.dashboard_state(DashboardUiMode::Tui, false);
+    let state = app.dashboard_state(DashboardUiMode::Tui);
 
     assert_eq!(state.files[0].status, DashboardFileStatus::Verifying);
 }
@@ -411,7 +386,7 @@ fn dashboard_package_ignores_stale_inflight_without_target() {
     });
     app.set_reverify_pending(crate::core::FileId::from("file.bin"), true);
 
-    let state = app.dashboard_state(DashboardUiMode::Tui, false);
+    let state = app.dashboard_state(DashboardUiMode::Tui);
 
     assert_eq!(state.packages[0].status, PackageStatus::Queued);
     assert_eq!(state.files[0].status, DashboardFileStatus::Queued);
@@ -431,7 +406,7 @@ fn dashboard_projection_hides_empty_failed_packages() {
             error: Some("boom".to_string()),
         });
 
-    let state = app.dashboard_state(DashboardUiMode::Tui, false);
+    let state = app.dashboard_state(DashboardUiMode::Tui);
 
     assert!(state.packages.is_empty());
     assert!(state.rows.is_empty());
@@ -449,7 +424,7 @@ fn dashboard_snapshot_serializes_error_file_status() {
         status: FileStatus::Error("network failed".to_string()),
     });
 
-    let state = app.dashboard_state(DashboardUiMode::Tui, false);
+    let state = app.dashboard_state(DashboardUiMode::Tui);
     let json = serde_json::to_string(&state).expect("error snapshots should serialize");
     assert!(json.contains(r#""error":{"message":"network failed"}"#));
     assert!(json.contains(r#""message":"network failed""#));
@@ -464,11 +439,10 @@ fn dashboard_snapshot_serializes_error_file_status() {
 
 #[test]
 fn dashboard_snapshot_round_trips_for_remote_attach() {
-    let state = DownloadDashboardState::empty(DashboardUiMode::Headless, true, "ready", Some(9723));
+    let state = DownloadDashboardState::empty(DashboardUiMode::Headless, "ready", Some(9723));
 
     let json = serde_json::to_string(&state).expect("dashboard should serialize");
     let decoded: DownloadDashboardState =
         serde_json::from_str(&json).expect("dashboard should deserialize");
     assert_eq!(decoded.status, "ready");
-    assert!(decoded.read_only);
 }
