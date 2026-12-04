@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
+use std::hash::Hash;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -710,6 +711,13 @@ pub struct FileState {
 
 pub type PackageStateIndex = IndexMap<PackageId, PackageState, FxBuildHasher>;
 pub type FileStateIndex = IndexMap<FileId, FileState, FxBuildHasher>;
+pub type UrlStateIndex = IndexMap<UrlId, TrackedUrlState, FxBuildHasher>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TrackedUrlState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TotalsState {
@@ -727,9 +735,7 @@ pub struct TotalsState {
 pub struct DownloadState {
     pub packages: PackageStateIndex,
     pub files: FileStateIndex,
-    pub url_order: Vec<UrlId>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub url_errors: HashMap<UrlId, String, FxBuildHasher>,
+    pub urls: UrlStateIndex,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<FileId>,
     pub totals: TotalsState,
@@ -743,6 +749,41 @@ impl DownloadState {
             session_meta,
             ..Self::default()
         }
+    }
+
+    pub fn track_url(&mut self, url: UrlId) {
+        self.urls.entry(url).or_default();
+    }
+
+    pub fn set_url_error(&mut self, url: UrlId, error: String) {
+        self.urls.entry(url).or_default().error = Some(error);
+    }
+
+    pub fn clear_url_error<Q>(&mut self, url: &Q)
+    where
+        UrlId: std::borrow::Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        if let Some(state) = self.urls.get_mut(url) {
+            state.error = None;
+        }
+    }
+
+    pub fn remove_url<Q>(&mut self, url: &Q) -> Option<TrackedUrlState>
+    where
+        UrlId: std::borrow::Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.urls.shift_remove(url)
+    }
+
+    #[must_use]
+    pub fn url_error<Q>(&self, url: &Q) -> Option<&str>
+    where
+        UrlId: std::borrow::Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.urls.get(url).and_then(|state| state.error.as_deref())
     }
 
     pub fn move_package_by(&mut self, package_id: &PackageId, delta: isize) -> bool {
@@ -889,17 +930,19 @@ impl DownloadState {
                 .or_insert(file.package_id);
         }
         let mut grouped =
-            HashMap::<PackageId, Vec<UrlId>, FxBuildHasher>::with_hasher(FxBuildHasher);
+            HashMap::<PackageId, Vec<(UrlId, TrackedUrlState)>, FxBuildHasher>::with_hasher(
+                FxBuildHasher,
+            );
         let mut unresolved = Vec::new();
-        for url in std::mem::take(&mut self.url_order) {
+        for (url, state) in std::mem::take(&mut self.urls) {
             let Some(&package_id) = source_url_package_ids.get(url.as_str()) else {
-                unresolved.push(url);
+                unresolved.push((url, state));
                 continue;
             };
-            grouped.entry(package_id).or_default().push(url);
+            grouped.entry(package_id).or_default().push((url, state));
         }
 
-        let mut reordered = Vec::with_capacity(grouped.len() + unresolved.len());
+        let mut reordered = UrlStateIndex::with_hasher(FxBuildHasher);
         for package_id in self.packages.keys() {
             if let Some(urls) = grouped.remove(package_id) {
                 reordered.extend(urls);
@@ -909,6 +952,6 @@ impl DownloadState {
             reordered.extend(urls);
         }
         reordered.extend(unresolved);
-        self.url_order = reordered;
+        self.urls = reordered;
     }
 }

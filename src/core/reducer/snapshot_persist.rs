@@ -2,6 +2,9 @@
 
 #[cfg(test)]
 use std::cell::Cell;
+use std::collections::HashMap;
+
+use rustc_hash::FxBuildHasher;
 
 use super::CoreEvent;
 use super::derived::normalize_completed_file_progress;
@@ -69,7 +72,16 @@ pub(crate) fn snapshot_from_state_call_count() -> usize {
 pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
     #[cfg(test)]
     SNAPSHOT_FROM_STATE_CALLS.with(|count| count.set(count.get().saturating_add(1)));
-    let mut url_errors = state.url_errors.clone();
+    let mut url_errors = state
+        .urls
+        .iter()
+        .filter_map(|(url, state)| {
+            state
+                .error
+                .as_ref()
+                .map(|error| (url.clone(), error.clone()))
+        })
+        .collect::<HashMap<_, _, FxBuildHasher>>();
     let mut remaining_files = state.files.values().peekable();
     let mut packages = Vec::with_capacity(state.packages.len());
     for package in state.packages.values() {
@@ -121,8 +133,8 @@ pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
         "snapshot_from_state expects files grouped in package order"
     );
     let urls = state
-        .url_order
-        .iter()
+        .urls
+        .keys()
         .map(|url| SessionUrlSnapshot {
             url: url.clone(),
             error: url_errors.get(url).cloned(),
@@ -161,15 +173,9 @@ pub fn state_from_snapshot(snapshot: &SessionSnapshot) -> DownloadState {
     });
 
     for entry in &snapshot.urls {
-        if !state
-            .url_order
-            .iter()
-            .any(|existing| existing == &entry.url)
-        {
-            state.url_order.push(entry.url.clone());
-        }
+        state.track_url(entry.url.clone());
         if let Some(error) = &entry.error {
-            state.url_errors.insert(entry.url.clone(), error.clone());
+            state.set_url_error(entry.url.clone(), error.clone());
         }
     }
 
@@ -272,7 +278,7 @@ mod tests {
     fn snapshot_keeps_durable_completion_during_reverification() {
         let pkg_id = package_id("pkg", "pkg");
         let mut state = DownloadState::new(crate::core::SessionMeta::new());
-        state.url_order = vec!["pkg".to_string()];
+        state.track_url("pkg".to_string());
         state.packages.insert(
             pkg_id,
             PackageState {
@@ -351,7 +357,7 @@ mod tests {
     fn snapshot_from_state_projects_package_errors_onto_url_rows() {
         let pkg_id = package_id("pkg", "https://mega.nz/folder/pkg");
         let mut state = DownloadState::new(crate::core::SessionMeta::new());
-        state.url_order = vec!["https://mega.nz/folder/pkg".to_string()];
+        state.track_url("https://mega.nz/folder/pkg".to_string());
         state.packages.insert(
             pkg_id,
             PackageState {

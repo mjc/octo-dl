@@ -404,7 +404,7 @@ impl App {
             });
             return;
         }
-        if self.core_state.url_order.is_empty()
+        if self.core_state.urls.is_empty()
             && self.overlay_files.is_empty()
             && self.core_state.files.is_empty()
         {
@@ -414,11 +414,11 @@ impl App {
         let mut session = SessionSnapshot::new(config.clone(), credentials);
         session.urls = self
             .core_state
-            .url_order
+            .urls
             .iter()
-            .map(|url| SessionUrlSnapshot {
+            .map(|(url, state)| SessionUrlSnapshot {
                 url: url.clone(),
-                error: self.core_state.url_errors.get(url).cloned(),
+                error: state.error.clone(),
             })
             .collect();
         self.save_session(session);

@@ -662,7 +662,7 @@ impl App {
         if !self.session_active {
             return;
         }
-        if self.core_state.url_order.is_empty()
+        if self.core_state.urls.is_empty()
             && self.core_state.packages.is_empty()
             && self.core_state.files.is_empty()
         {
@@ -848,7 +848,7 @@ impl App {
             }
         };
         for url in &resumed_urls {
-            self.core_state.url_errors.remove(url);
+            self.core_state.clear_url_error(url);
             let has_files_for_url = restart
                 .state
                 .files

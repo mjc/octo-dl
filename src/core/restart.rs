@@ -39,8 +39,8 @@ impl RestartSnapshot {
     #[must_use]
     pub fn resumable_urls(&self) -> Vec<UrlId> {
         self.state
-            .url_order
-            .iter()
+            .urls
+            .keys()
             .filter(|url| {
                 let mut saw_file_for_url = false;
                 let mut has_remaining = false;
@@ -200,15 +200,9 @@ pub fn reconcile_restart(
             ..
         } = snapshot;
         for tracked_url in urls {
-            if !state
-                .url_order
-                .iter()
-                .any(|existing| existing == &tracked_url.url)
-            {
-                state.url_order.push(tracked_url.url.clone());
-            }
+            state.track_url(tracked_url.url.clone());
             if let Some(error) = tracked_url.error {
-                state.url_errors.insert(tracked_url.url, error);
+                state.set_url_error(tracked_url.url, error);
             }
         }
         for package in &snapshot_packages {
@@ -288,9 +282,8 @@ pub fn reconcile_restart(
 
     let mut seen_urls: HashSet<String> = HashSet::new();
     for url in urls {
-        if seen_urls.insert(url.clone()) && !state.url_order.iter().any(|existing| existing == &url)
-        {
-            state.url_order.push(url);
+        if seen_urls.insert(url.clone()) {
+            state.track_url(url);
         }
     }
 

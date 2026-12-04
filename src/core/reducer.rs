@@ -159,8 +159,7 @@ fn remove_unreferenced_source_url(state: &mut DownloadState, source_url: &UrlId)
         .values()
         .any(|file| file.source_url == *source_url)
     {
-        state.url_order.retain(|url| url != source_url);
-        state.url_errors.remove(source_url);
+        state.remove_url(source_url);
     }
 }
 
@@ -208,9 +207,9 @@ fn recompute_session_status(state: &mut DownloadState) {
             .values()
             .map(|file| (file.source_url.as_str(), file.lifecycle.is_terminal())),
         state
-            .url_order
+            .urls
             .iter()
-            .map(|url| (url.as_str(), state.url_errors.contains_key(url))),
+            .map(|(url, state)| (url.as_str(), state.error.is_some())),
     );
     state.session_meta.status = if facts.is_complete() {
         SessionRunStatus::Completed
@@ -277,33 +276,22 @@ fn reduce_impl(
     let mut full_refresh = false;
     match event {
         CoreEvent::UrlSubmitted { url } => {
-            if !state.url_order.iter().any(|existing| existing == &url) {
-                state.url_order.push(url.clone());
-            }
-            state.url_errors.remove(&url);
+            state.track_url(url.clone());
+            state.clear_url_error(&url);
             effects.push(CoreEffect::EnqueueUrlResolution { url });
             recompute_session_status(state);
         }
         CoreEvent::UrlResolved { url } => {
-            state.url_errors.remove(&url);
+            state.clear_url_error(&url);
             remove_unreferenced_source_url(state, &url);
             recompute_session_status(state);
         }
         CoreEvent::UrlFailed { url, message } => {
-            if !state.url_order.iter().any(|existing| existing == &url) {
-                state.url_order.push(url.clone());
-            }
-            state.url_errors.insert(url, message);
+            state.set_url_error(url, message);
             recompute_session_status(state);
         }
         CoreEvent::PackageResolved { package } => {
-            if !state
-                .url_order
-                .iter()
-                .any(|existing| existing == &package.source_url)
-            {
-                state.url_order.push(package.source_url.clone());
-            }
+            state.track_url(package.source_url.clone());
             if package.files.is_empty() {
                 handle_empty_package_resolution(state, &package, &mut effects, persist_session);
                 return effects;
@@ -982,7 +970,7 @@ mod tests {
             vec!["a.bin".to_string()]
         );
         assert_eq!(
-            state.url_order,
+            state.urls.keys().cloned().collect::<Vec<_>>(),
             vec!["https://mega.nz/folder/test".to_string()]
         );
     }
@@ -1012,7 +1000,7 @@ mod tests {
         );
 
         assert_eq!(
-            state.url_order,
+            state.urls.keys().cloned().collect::<Vec<_>>(),
             vec!["https://mega.nz/folder/persist".to_string()]
         );
     }
@@ -1084,7 +1072,7 @@ mod tests {
 
         assert!(state.packages.is_empty());
         assert!(state.files.is_empty());
-        assert!(state.url_order.is_empty());
+        assert!(state.urls.is_empty());
         assert!(effects.iter().any(|effect| matches!(
             effect,
             CoreEffect::PersistSession(snapshot)
@@ -1156,7 +1144,7 @@ mod tests {
                 .all(|effect| !matches!(effect, CoreEffect::PersistSession(_)))
         );
         assert_eq!(
-            state.url_order,
+            state.urls.keys().cloned().collect::<Vec<_>>(),
             vec!["https://mega.nz/folder/persist".to_string()]
         );
         assert_eq!(state.files.len(), 1);
@@ -1424,7 +1412,7 @@ mod tests {
     #[test]
     fn deleting_last_file_removes_source_url_from_resume_state() {
         let mut state = sample_state();
-        state.url_order.push("pkg".to_string());
+        state.track_url("pkg".to_string());
 
         let effects = reduce(
             &mut state,
@@ -1433,7 +1421,7 @@ mod tests {
             },
         );
 
-        assert!(state.url_order.is_empty());
+        assert!(state.urls.is_empty());
         let saved = effects.iter().find_map(|effect| match effect {
             CoreEffect::PersistSession(snapshot) => Some(snapshot),
             _ => None,
@@ -1447,11 +1435,13 @@ mod tests {
         let pkg_b = package_id("pkg-b", "url-b");
         let pkg_c = package_id("pkg-c", "url-c");
         let mut state = DownloadState::new(crate::core::SessionMeta::new());
-        state.url_order = vec![
+        for url in [
             "url-a".to_string(),
             "url-b".to_string(),
             "url-c".to_string(),
-        ];
+        ] {
+            state.track_url(url);
+        }
         for (pkg_id, url, file_id) in [
             (pkg_a, "url-a", "a.bin"),
             (pkg_b, "url-b", "b.bin"),
@@ -1493,7 +1483,7 @@ mod tests {
         );
 
         assert_eq!(
-            state.url_order,
+            state.urls.keys().cloned().collect::<Vec<_>>(),
             vec!["url-a".to_string(), "url-c".to_string()]
         );
         let saved = effects.iter().find_map(|effect| match effect {
@@ -1598,7 +1588,9 @@ mod tests {
         let pkg_a = package_id("pkg-a", "url-a");
         let pkg_b = package_id("pkg-b", "url-b");
         let mut state = DownloadState::new(crate::core::SessionMeta::new());
-        state.url_order = vec!["url-a".to_string(), "url-b".to_string()];
+        for url in ["url-a".to_string(), "url-b".to_string()] {
+            state.track_url(url);
+        }
         insert_package(&mut state, pkg_a, "url-a", &[("a.bin", 10)]);
         insert_package(&mut state, pkg_b, "url-b", &[("b.bin", 20)]);
 
@@ -1629,7 +1621,7 @@ mod tests {
         );
         let restart = crate::core::build_restart_snapshot(&snapshot).unwrap();
         assert_eq!(
-            restart.state.url_order,
+            restart.state.urls.keys().cloned().collect::<Vec<_>>(),
             vec!["url-b".to_string(), "url-a".to_string()]
         );
         assert_eq!(
@@ -1655,7 +1647,7 @@ mod tests {
     fn file_move_round_trip_preserves_package_file_order() {
         let pkg_id = package_id("pkg", "url");
         let mut state = DownloadState::new(crate::core::SessionMeta::new());
-        state.url_order = vec!["url".to_string()];
+        state.track_url("url".to_string());
         insert_package(
             &mut state,
             pkg_id,
@@ -1705,11 +1697,13 @@ mod tests {
         let pkg_b = package_id("pkg-b", "url-b");
         let pkg_c = package_id("pkg-c", "url-c");
         let mut state = DownloadState::new(crate::core::SessionMeta::new());
-        state.url_order = vec![
+        for url in [
             "url-a".to_string(),
             "url-b".to_string(),
             "url-c".to_string(),
-        ];
+        ] {
+            state.track_url(url);
+        }
         insert_package(
             &mut state,
             pkg_a,
@@ -1746,7 +1740,7 @@ mod tests {
             vec!["c.bin", "b.bin"]
         );
         assert_eq!(
-            state.url_order,
+            state.urls.keys().cloned().collect::<Vec<_>>(),
             vec!["url-c".to_string(), "url-b".to_string()]
         );
         let saved = effects.iter().find_map(|effect| match effect {
@@ -1770,11 +1764,13 @@ mod tests {
         let pkg_b = package_id("pkg-b", "url-b");
         let pkg_c = package_id("pkg-c", "url-c");
         let mut state = DownloadState::new(crate::core::SessionMeta::new());
-        state.url_order = vec![
+        for url in [
             "url-a".to_string(),
             "url-b".to_string(),
             "url-c".to_string(),
-        ];
+        ] {
+            state.track_url(url);
+        }
         insert_package(
             &mut state,
             pkg_a,
@@ -1813,7 +1809,7 @@ mod tests {
             vec!["a-1.bin", "a-2.bin", "c-1.bin"]
         );
         assert_eq!(
-            state.url_order,
+            state.urls.keys().cloned().collect::<Vec<_>>(),
             vec!["url-a".to_string(), "url-c".to_string()]
         );
         assert_eq!(state.totals.run_total_bytes, 51);

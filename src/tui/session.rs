@@ -60,11 +60,11 @@ impl SessionAdapter {
 
         session.urls = restart
             .state
-            .url_order
+            .urls
             .iter()
-            .map(|url| SessionUrlSnapshot {
+            .map(|(url, state)| SessionUrlSnapshot {
                 url: url.clone(),
-                error: restart.state.url_errors.get(url).cloned(),
+                error: state.error.clone(),
             })
             .collect();
 

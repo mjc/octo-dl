@@ -275,14 +275,14 @@ impl App {
 
     fn is_session_url(&self, url: &str) -> bool {
         self.core_state
-            .url_order
-            .iter()
+            .urls
+            .keys()
             .any(|tracked_url| tracked_url == url)
     }
 
     fn is_tracked_error_scope(&self, scope: &str) -> bool {
         (scope == "setup" || scope == "download")
-            || self.core_state.url_order.iter().any(|url| url == scope)
+            || self.core_state.urls.keys().any(|url| url == scope)
             || self.overlay_files.contains_key(scope)
     }
 
@@ -375,9 +375,7 @@ impl App {
             .or_else(|| existing_package.map(|package| package.id))
             .unwrap_or_else(|| PackageId::for_package_key(&package_key));
         if file.origin.submitted_url != file.origin.source_url {
-            self.core_state
-                .url_order
-                .retain(|url| url != &file.origin.submitted_url);
+            self.core_state.remove_url(&file.origin.submitted_url);
             let submitted_id = FileId::from(file.origin.submitted_url.as_str());
             self.forget_visible_file(&submitted_id);
         }
@@ -403,8 +401,8 @@ impl App {
         }
         if !self
             .core_state
-            .url_order
-            .iter()
+            .urls
+            .keys()
             .any(|url| url == &file.origin.source_url || url == &file.origin.submitted_url)
         {
             return;
@@ -805,7 +803,7 @@ impl App {
             if let Some(Err(error)) = mutation {
                 self.set_alert_status(format!("Cannot update session after removing URL: {error}"));
             }
-            self.core_state.url_order.retain(|url| url != id.as_str());
+            self.core_state.remove_url(id.as_str());
         } else if !is_core_backed && is_url_overlay {
             self.deleted_url_tombstones.insert(id.to_string());
         }
@@ -936,8 +934,8 @@ impl App {
             if source_urls.is_empty()
                 && self
                     .core_state
-                    .url_order
-                    .iter()
+                    .urls
+                    .keys()
                     .any(|url| url == package_key.as_str())
             {
                 source_urls.insert(package_key.to_string());

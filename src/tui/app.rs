@@ -527,18 +527,15 @@ impl App {
     }
 
     pub(crate) fn has_tracked_url(&self, url: &str) -> bool {
-        self.core_state
-            .url_order
-            .iter()
-            .any(|existing| existing == url)
+        self.core_state.urls.keys().any(|existing| existing == url)
             && self.url_has_remaining_work(url)
     }
 
     #[cfg(test)]
     pub(crate) fn tracked_urls(&self) -> Vec<String> {
         self.core_state
-            .url_order
-            .iter()
+            .urls
+            .keys()
             .filter(|url| self.url_has_remaining_work(url))
             .cloned()
             .collect()

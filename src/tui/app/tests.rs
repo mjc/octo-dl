@@ -1879,7 +1879,7 @@ fn file_queued_without_explicit_package_id_reuses_existing_package_for_url() {
 fn file_queued_does_not_demote_completed_file() {
     let mut app = test_app();
     let source_url = "https://mega.nz/folder/root";
-    app.core_state.url_order.push(source_url.to_string());
+    app.core_state.track_url(source_url.to_string());
     resolve_package(&mut app, source_url, &[("episode-1.mkv", 128)]);
     app.apply_core_event(CoreEvent::FileCompleted {
         file_id: "episode-1.mkv".to_string().into(),
@@ -2002,7 +2002,7 @@ fn file_queued_retires_submitted_url_alias_after_resolution() {
     let dir = tempdir().unwrap();
     let _guard = StateDirectoryGuard::set(dir.path());
     let mut app = test_app();
-    app.core_state.url_order.push("bundle.dlc".to_string());
+    app.core_state.track_url("bundle.dlc".to_string());
     app.install_session(&session_snapshot(vec![(
         "bundle.dlc",
         UrlFixtureStatus::Pending,
@@ -2034,7 +2034,7 @@ fn file_queued_retires_submitted_url_alias_after_resolution() {
         ["https://mega.nz/folder/resolved".to_string()].as_slice()
     );
     assert_eq!(
-        app.core_state.url_order,
+        app.core_state.urls.keys().cloned().collect::<Vec<_>>(),
         vec!["https://mega.nz/folder/resolved".to_string()]
     );
     assert!(!app.overlay_files.contains_key("bundle.dlc"));
@@ -2103,7 +2103,7 @@ fn deleting_pending_url_removes_it_from_core_state_and_session() {
     app.flush_session_persistence();
 
     assert!(app.tracked_urls().is_empty());
-    assert!(app.core_state.url_order.is_empty());
+    assert!(app.core_state.urls.is_empty());
     assert!(
         app.session_snapshot()
             .as_ref()
@@ -2130,7 +2130,7 @@ fn deleting_url_level_error_stays_deleted_after_shutdown_sync() {
 
     assert!(app.visible_rows().is_empty());
     assert!(app.tracked_urls().is_empty());
-    assert!(app.core_state.url_order.is_empty());
+    assert!(app.core_state.urls.is_empty());
     assert!(
         app.session_snapshot()
             .as_ref()
@@ -2163,7 +2163,7 @@ fn empty_package_resolution_stays_gone_after_shutdown_restart() {
     app.flush_session_persistence();
 
     assert!(app.tracked_urls().is_empty());
-    assert!(app.core_state.url_order.is_empty());
+    assert!(app.core_state.urls.is_empty());
     assert!(crate::core::SessionSnapshot::latest().is_none());
 
     let (event_tx, _event_rx) = DownloadEventSender::channel();
@@ -2191,7 +2191,10 @@ fn deleting_one_pending_url_preserves_other_pending_urls_across_shutdown() {
     app.flush_session_persistence();
 
     assert_eq!(app.tracked_urls(), [kept.clone()].as_slice());
-    assert_eq!(app.core_state.url_order, vec![kept.clone()]);
+    assert_eq!(
+        app.core_state.urls.keys().cloned().collect::<Vec<_>>(),
+        vec![kept.clone()]
+    );
     let session = app.session_snapshot().expect("session should remain");
     assert_eq!(session.urls.len(), 1);
     assert_eq!(session.urls[0].url, kept);
@@ -4402,8 +4405,7 @@ fn drain_download_events_collapses_visible_syncs_for_batched_files() {
     app.url_tx = url_tx;
     app.download_task.set_running_for_test();
     app.core_state
-        .url_order
-        .push("https://mega.nz/folder/resolved".to_string());
+        .track_url("https://mega.nz/folder/resolved".to_string());
     let (_download_tx, mut download_rx) = mpsc::channel(64);
     for (name, size) in [
         ("episode-1.mkv", 128),
