@@ -1,12 +1,16 @@
 #![allow(clippy::option_option)]
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
 
-use super::sidecar_writer::sidecar_tmp_path;
+pub(super) fn sidecar_tmp_path(path: &Path) -> PathBuf {
+    path.with_extension("postcard.tmp")
+}
+
 use crate::fs::FileFingerprint;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,30 +123,113 @@ pub(super) fn reject_symlink(path: &Path, metadata: &std::fs::Metadata) -> io::R
 }
 
 pub(super) async fn save_sidecar_atomic(path: &Path, sidecar: &ResumeSidecar) -> io::Result<()> {
+    let path = path.to_path_buf();
+    let sidecar = sidecar.clone();
+    tokio::task::spawn_blocking(move || {
+        save_sidecar_atomic_sync(
+            &path,
+            &sidecar,
+            #[cfg(test)]
+            None,
+            |_| Ok(()),
+        )
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SidecarFailurePoint {
+    Write,
+    FileSync,
+    Rename,
+    DirectorySync,
+    WorkerDisconnect,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SidecarWriteStep {
+    Write,
+    FileSync,
+    Rename,
+    DirectorySync,
+}
+
+#[cfg(test)]
+pub(super) type SidecarFailureInjection = Arc<Mutex<Option<SidecarFailurePoint>>>;
+
+#[cfg(test)]
+pub(super) fn inject_failure(
+    injection: Option<&SidecarFailureInjection>,
+    point: SidecarFailurePoint,
+) -> io::Result<()> {
+    if let Some(injection) = injection {
+        let mut configured = injection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *configured == Some(point) {
+            *configured = None;
+            drop(configured);
+            return Err(io::Error::other(format!("injected {point:?} failure")));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn save_sidecar_atomic_sync(
+    path: &Path,
+    sidecar: &ResumeSidecar,
+    #[cfg(test)] injection: Option<&SidecarFailureInjection>,
+    mut before: impl FnMut(SidecarWriteStep) -> io::Result<()>,
+) -> io::Result<()> {
     let tmp = sidecar_tmp_path(path);
-    match tokio::fs::symlink_metadata(&tmp).await {
+    match std::fs::symlink_metadata(&tmp) {
         Ok(metadata) => reject_symlink(&tmp, &metadata)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
     let data = serialize_sidecar(sidecar)?;
-    let mut file = tokio::fs::File::create(&tmp).await?;
-    file.write_all(&data).await?;
-    file.flush().await?;
-    file.sync_data().await?;
+    let mut file = std::fs::File::create(&tmp)?;
+    #[cfg(test)]
+    {
+        if let Some(injection) = injection {
+            inject_failure(Some(injection), SidecarFailurePoint::Write)?;
+        }
+    }
+    before(SidecarWriteStep::Write)?;
+    std::io::Write::write_all(&mut file, &data)?;
+    std::io::Write::flush(&mut file)?;
+    #[cfg(test)]
+    {
+        if let Some(injection) = injection {
+            inject_failure(Some(injection), SidecarFailurePoint::FileSync)?;
+        }
+    }
+    before(SidecarWriteStep::FileSync)?;
+    file.sync_data()?;
     drop(file);
-    tokio::fs::rename(&tmp, path).await?;
+    #[cfg(test)]
+    {
+        if let Some(injection) = injection {
+            inject_failure(Some(injection), SidecarFailurePoint::Rename)?;
+        }
+    }
+    before(SidecarWriteStep::Rename)?;
+    std::fs::rename(&tmp, path)?;
 
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf();
-    tokio::task::spawn_blocking(move || crate::fs::sync_directory(&parent))
-        .await
-        .map_err(io::Error::other)??;
-
-    Ok(())
+        .unwrap_or_else(|| Path::new("."));
+    #[cfg(test)]
+    {
+        if let Some(injection) = injection {
+            inject_failure(Some(injection), SidecarFailurePoint::DirectorySync)?;
+        }
+    }
+    before(SidecarWriteStep::DirectorySync)?;
+    crate::fs::sync_directory(parent)
 }
 
 #[cfg(test)]

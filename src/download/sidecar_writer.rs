@@ -9,83 +9,15 @@ use std::sync::mpsc::{self, Sender};
 
 use crate::fs::FileFingerprint;
 
-use super::sidecar_store::{ResumeSidecar, reject_symlink, serialize_sidecar};
-
-pub(in crate::download) fn sidecar_tmp_path(path: &Path) -> PathBuf {
-    path.with_extension("postcard.tmp")
-}
+pub(in crate::download) use super::sidecar_store::sidecar_tmp_path;
+use super::sidecar_store::{ResumeSidecar, save_sidecar_atomic_sync};
+#[cfg(test)]
+use super::sidecar_store::{SidecarFailureInjection, SidecarFailurePoint, SidecarWriteStep};
 
 fn fingerprint_part_sync(path: &Path) -> Option<FileFingerprint> {
     let file = std::fs::OpenOptions::new().read(true).open(path).ok()?;
     let metadata = file.metadata().ok()?;
     Some(FileFingerprint::from_metadata(&metadata))
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum SidecarFailurePoint {
-    Write,
-    FileSync,
-    Rename,
-    DirectorySync,
-    WorkerDisconnect,
-}
-
-#[cfg(test)]
-type SidecarFailureInjection = Arc<Mutex<Option<SidecarFailurePoint>>>;
-
-#[cfg(test)]
-fn inject_failure(
-    injection: Option<&SidecarFailureInjection>,
-    point: SidecarFailurePoint,
-) -> io::Result<()> {
-    if let Some(injection) = injection {
-        let mut configured = injection
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *configured == Some(point) {
-            *configured = None;
-            drop(configured);
-            return Err(io::Error::other(format!("injected {point:?} failure")));
-        }
-    }
-    Ok(())
-}
-
-fn save_sidecar_atomic_sync(
-    path: &Path,
-    sidecar: &ResumeSidecar,
-    #[cfg(test)] injection: Option<&SidecarFailureInjection>,
-) -> io::Result<()> {
-    let tmp = sidecar_tmp_path(path);
-    match std::fs::symlink_metadata(&tmp) {
-        Ok(metadata) => reject_symlink(&tmp, &metadata)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    let data = serialize_sidecar(sidecar)?;
-    let mut file = std::fs::File::create(&tmp)?;
-    #[cfg(test)]
-    inject_failure(injection, SidecarFailurePoint::Write)?;
-    std::io::Write::write_all(&mut file, &data)?;
-    std::io::Write::flush(&mut file)?;
-    #[cfg(test)]
-    inject_failure(injection, SidecarFailurePoint::FileSync)?;
-    file.sync_data()?;
-    drop(file);
-    #[cfg(test)]
-    inject_failure(injection, SidecarFailurePoint::Rename)?;
-    std::fs::rename(&tmp, path)?;
-
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    #[cfg(test)]
-    inject_failure(injection, SidecarFailurePoint::DirectorySync)?;
-    crate::fs::sync_directory(parent)?;
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -168,6 +100,23 @@ impl SidecarWriterWorker {
             &snapshot,
             #[cfg(test)]
             self.failure_injection.as_ref(),
+            |step| {
+                #[cfg(test)]
+                {
+                    let point = match step {
+                        SidecarWriteStep::Write => SidecarFailurePoint::Write,
+                        SidecarWriteStep::FileSync => SidecarFailurePoint::FileSync,
+                        SidecarWriteStep::Rename => SidecarFailurePoint::Rename,
+                        SidecarWriteStep::DirectorySync => SidecarFailurePoint::DirectorySync,
+                    };
+                    super::sidecar_store::inject_failure(self.failure_injection.as_ref(), point)
+                }
+                #[cfg(not(test))]
+                {
+                    let _ = step;
+                    Ok(())
+                }
+            },
         ) {
             log::warn!(
                 "Failed to persist resume sidecar {} after verified chunk sync: {err}",
@@ -201,7 +150,7 @@ impl SidecarWriterWorker {
             match command {
                 SidecarWriterCommand::Persist(request) => {
                     #[cfg(test)]
-                    if let Err(error) = inject_failure(
+                    if let Err(error) = super::sidecar_store::inject_failure(
                         self.failure_injection.as_ref(),
                         SidecarFailurePoint::WorkerDisconnect,
                     ) {
