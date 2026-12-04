@@ -340,29 +340,17 @@ fn parse_runtime_options(args: &[String]) -> Result<RuntimeOptions, String> {
     Ok(options)
 }
 
-fn parse_loopback_addr(value: &str) -> Result<SocketAddr, String> {
-    let addr = value
-        .parse::<SocketAddr>()
-        .map_err(|error| format!("invalid socket address {value:?}: {error}"))?;
-    if !addr.ip().is_loopback() {
-        return Err(format!(
-            "{value:?} is not loopback-only; use 127.0.0.1 or ::1"
-        ));
-    }
-    Ok(addr)
-}
-
 fn startup_plan(options: RuntimeOptions) -> Result<StartupPlan, String> {
     let host = options.host_explicit.then_some(options.host);
     let listen = options
         .tui_listen
         .as_deref()
-        .map(parse_loopback_addr)
+        .map(octo_dl::tui::parse_loopback_addr)
         .transpose()?;
 
     if let Some(value) = options.tui_attach {
         return Ok(StartupPlan::Attach {
-            addr: parse_loopback_addr(&value)?,
+            addr: octo_dl::tui::parse_loopback_addr(&value)?,
             config_path: options.config_path,
             api_key: options.api_key,
         });

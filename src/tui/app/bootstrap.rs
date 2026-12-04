@@ -8,7 +8,6 @@
 
 use std::env;
 use std::io;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -76,15 +75,6 @@ fn lexical_user_path(path: PathBuf) -> PathBuf {
 fn distinct_fallback_service_config_path(primary: &Path) -> Option<PathBuf> {
     let fallback = state_dir_service_config_path();
     (fallback != primary).then_some(fallback)
-}
-
-fn api_host_requires_api_key(host: &str) -> bool {
-    if host.eq_ignore_ascii_case("localhost") {
-        return false;
-    }
-    host.trim_matches(['[', ']'])
-        .parse::<IpAddr>()
-        .map_or(true, |ip| !ip.is_loopback())
 }
 
 impl App {
@@ -375,7 +365,7 @@ impl App {
         shared_state: Option<SharedAppState>,
         remote_tui_stream: bool,
     ) -> io::Result<super::super::api::ApiServerHandle> {
-        if api_host_requires_api_key(&host) && self.api_key.is_none() {
+        if super::super::api::api_host_requires_api_key(&host) && self.api_key.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "an API key is required when binding the API outside loopback",

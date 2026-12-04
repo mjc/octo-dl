@@ -483,12 +483,7 @@ pub(super) async fn start_api_server(
     remote_tui_stream: bool,
     api_key: Option<ApiKey>,
 ) -> io::Result<ApiServerHandle> {
-    let host_for_parse = host.trim_matches(['[', ']']);
-    let requires_key = host_for_parse
-        .parse::<IpAddr>()
-        .map_or(true, |ip| !ip.is_loopback())
-        && !host.eq_ignore_ascii_case("localhost");
-    if requires_key && api_key.is_none() {
+    if api_host_requires_api_key(host) && api_key.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "an API key is required when binding the API outside loopback",
@@ -517,6 +512,14 @@ pub(super) async fn start_api_server(
         shutdown_tx: Some(shutdown_tx),
         task: Some(task),
     })
+}
+
+pub(super) fn api_host_requires_api_key(host: &str) -> bool {
+    !host.eq_ignore_ascii_case("localhost")
+        && host
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .map_or(true, |ip| !ip.is_loopback())
 }
 
 /// Runs the HTTP API server until it is externally terminated.
