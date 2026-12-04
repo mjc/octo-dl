@@ -819,7 +819,13 @@ impl App {
         }
 
         session.config.path.clone_from(&self.config.config.path);
-        let restart = build_restart_snapshot(&session);
+        let restart = match build_restart_snapshot(&session) {
+            Ok(restart) => restart,
+            Err(error) => {
+                self.set_alert_status(format!("Cannot resume session: {error}"));
+                return;
+            }
+        };
 
         self.resume_from_restart(session, &restart);
     }
@@ -831,7 +837,13 @@ impl App {
     ) {
         self.restore_restart_snapshot(restart);
 
-        let resumed_urls = SessionAdapter::apply_restart(&mut session, restart);
+        let resumed_urls = match SessionAdapter::apply_restart(&mut session, restart) {
+            Ok(urls) => urls,
+            Err(error) => {
+                self.set_alert_status(format!("Cannot update resumed session: {error}"));
+                return;
+            }
+        };
         for url in &resumed_urls {
             self.core_state.url_errors.remove(url);
             let has_files_for_url = restart
@@ -860,9 +872,12 @@ impl App {
             .iter_visible_files()
             .map(|file| file.id().to_string())
             .collect();
-        let _ = self.mutate_session_and_save(|session| {
-            SessionAdapter::sync_for_shutdown(session, &visible);
+        let mutation = self.mutate_session_and_save(|session| {
+            SessionAdapter::sync_for_shutdown(session, &visible)
         });
+        if let Some(Err(error)) = mutation {
+            self.set_alert_status(format!("Cannot update session for shutdown: {error}"));
+        }
         self.flush_session_persistence();
     }
 

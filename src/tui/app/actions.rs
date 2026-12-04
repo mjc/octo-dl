@@ -801,9 +801,12 @@ impl App {
 
         if !is_core_backed && self.is_session_url(id.as_str()) {
             self.deleted_url_tombstones.insert(id.to_string());
-            let _ = self.mutate_session_and_save(|session| {
-                SessionAdapter::remove_url(session, id.as_str());
+            let mutation = self.mutate_session_and_save(|session| {
+                SessionAdapter::remove_url(session, id.as_str())
             });
+            if let Some(Err(error)) = mutation {
+                self.set_alert_status(format!("Cannot update session after removing URL: {error}"));
+            }
             self.core_state.url_order.retain(|url| url != id.as_str());
         } else if !is_core_backed && is_url_overlay {
             self.deleted_url_tombstones.insert(id.to_string());
@@ -822,8 +825,13 @@ impl App {
                 super::super::download::schedule_resume_artifact_delete(path);
             }
         }
-        let _ = self
+        let mutation = self
             .mutate_session_and_save(|session| SessionAdapter::remove_file(session, id.as_str()));
+        if let Some(Err(error)) = mutation {
+            self.set_alert_status(format!(
+                "Cannot update session after removing file: {error}"
+            ));
+        }
         if !is_core_backed {
             self.recompute_totals();
         }

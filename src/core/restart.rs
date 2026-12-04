@@ -126,17 +126,21 @@ where
     snapshot
 }
 
-#[must_use]
-pub fn build_restart_snapshot(session: &SessionSnapshot) -> RestartSnapshot {
+/// Rebuilds restart state after validating the persisted session snapshot.
+///
+/// # Errors
+/// Returns the validation error when the session snapshot is inconsistent.
+pub fn build_restart_snapshot(session: &SessionSnapshot) -> Result<RestartSnapshot, String> {
+    crate::core::validate_snapshot(session)?;
     let download_root = session.config.path.as_deref().map(Path::new);
-    reconcile_restart(
-        Some(canonical_restart_session(session.clone())),
+    Ok(reconcile_restart(
+        Some(session.clone()),
         scan_filesystem_with_root(
             session.iter_files().map(|file| file.path.clone()),
             download_root,
         ),
         session.urls.iter().map(|entry| entry.url.clone()).collect(),
-    )
+    ))
 }
 
 #[allow(clippy::too_many_lines, clippy::branches_sharing_code)]
@@ -189,7 +193,7 @@ pub fn reconcile_restart(
         .map(|file| (file.path.clone(), file))
         .collect();
 
-    if let Some(snapshot) = session.map(canonical_restart_session) {
+    if let Some(snapshot) = session {
         let SessionSnapshot {
             urls,
             packages: snapshot_packages,
@@ -299,11 +303,6 @@ pub fn reconcile_restart(
         resume_file_ids,
         preexisting_complete_file_ids,
     }
-}
-
-fn canonical_restart_session(snapshot: SessionSnapshot) -> SessionSnapshot {
-    crate::core::validate_snapshot(&snapshot).expect("restart snapshots should stay valid");
-    snapshot
 }
 
 #[cfg(test)]

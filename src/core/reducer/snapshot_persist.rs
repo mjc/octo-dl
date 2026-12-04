@@ -326,7 +326,7 @@ mod tests {
         let path = directory.path().join("session.postcard");
         snapshot.save_to_path(&path).unwrap();
         let loaded = SessionSnapshot::load(&path).unwrap();
-        let restart = crate::core::build_restart_snapshot(&loaded);
+        let restart = crate::core::build_restart_snapshot(&loaded).unwrap();
 
         assert!(restart.resume_file_ids.is_empty());
         assert_eq!(

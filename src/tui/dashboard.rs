@@ -958,9 +958,9 @@ fn core_package_rows(app: &App) -> Vec<CorePackageRowRef<'_>> {
             .peek()
             .is_some_and(|file| file.package_id == package_row.package.id)
         {
-            let file = remaining_files
-                .next()
-                .expect("peeked file should remain available");
+            let Some(file) = remaining_files.next() else {
+                break;
+            };
             package_row.file_ids.push(&file.id);
             package_row.stats.record_file(app, file);
         }

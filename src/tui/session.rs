@@ -16,17 +16,17 @@ impl SessionAdapter {
         *session = next;
     }
 
-    pub(super) fn remove_url(session: &mut SessionSnapshot, url: &str) {
+    pub(super) fn remove_url(session: &mut SessionSnapshot, url: &str) -> Result<(), String> {
         session.urls.retain(|entry| entry.url != url);
         for package in &mut session.packages {
             package
                 .files
                 .retain(|file| file.source_url != url && file.id != url);
         }
-        rebuild_packages(session);
+        rebuild_packages(session)
     }
 
-    pub(super) fn remove_file(session: &mut SessionSnapshot, file_id: &str) {
+    pub(super) fn remove_file(session: &mut SessionSnapshot, file_id: &str) -> Result<(), String> {
         let mut removed_source_urls = HashSet::new();
         for package in &mut session.packages {
             package.files.retain(|file| {
@@ -37,8 +37,8 @@ impl SessionAdapter {
                 !remove
             });
         }
-        rebuild_packages(session);
-        remove_orphaned_urls(session, &removed_source_urls);
+        rebuild_packages(session)?;
+        remove_orphaned_urls(session, &removed_source_urls)
     }
 
     pub(super) fn meta(session: &SessionSnapshot) -> SessionMeta {
@@ -54,7 +54,7 @@ impl SessionAdapter {
     pub(super) fn apply_restart(
         session: &mut SessionSnapshot,
         restart: &crate::core::RestartSnapshot,
-    ) -> Vec<String> {
+    ) -> Result<Vec<String>, String> {
         let resumed_urls = restart.resumable_urls();
         let resumed_url_set: HashSet<_> = resumed_urls.iter().cloned().collect();
 
@@ -100,18 +100,21 @@ impl SessionAdapter {
                 error: package.error.clone(),
             })
             .collect();
-        rebuild_packages(session);
-        resumed_urls
+        rebuild_packages(session)?;
+        Ok(resumed_urls)
     }
 
-    pub(super) fn sync_for_shutdown(session: &mut SessionSnapshot, visible: &HashSet<String>) {
+    pub(super) fn sync_for_shutdown(
+        session: &mut SessionSnapshot,
+        visible: &HashSet<String>,
+    ) -> Result<(), String> {
         for package in &mut session.packages {
             package
                 .files
                 .retain(|file| visible.contains(file.id.as_str()));
         }
 
-        rebuild_packages(session);
+        rebuild_packages(session)?;
 
         let has_pending_urls = session.urls.iter().any(|tracked_url| {
             tracked_url.error.is_some()
@@ -143,6 +146,7 @@ impl SessionAdapter {
             log::info!("Marking session as paused for later resume");
             session.status = SessionRunStatus::Paused;
         }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -200,7 +204,7 @@ impl SessionAdapter {
                     .expect("package identity should exist before queuing a file");
                 package.files.push(file);
             }
-            rebuild_packages(session);
+            let _ = rebuild_packages(session);
             return true;
         }
 
@@ -217,7 +221,7 @@ impl SessionAdapter {
             path.to_string(),
             size,
         ));
-        rebuild_packages(session);
+        let _ = rebuild_packages(session);
         true
     }
 
@@ -313,17 +317,20 @@ fn upsert_package_metadata(
     });
 }
 
-fn rebuild_packages(session: &mut SessionSnapshot) {
+fn rebuild_packages(session: &mut SessionSnapshot) -> Result<(), String> {
     session.prune_empty_packages();
     if session.urls.is_empty() && session.packages.is_empty() {
-        return;
+        return Ok(());
     }
-    validate_snapshot(session).expect("live session snapshots should stay canonical");
+    validate_snapshot(session)
 }
 
-fn remove_orphaned_urls(session: &mut SessionSnapshot, candidate_urls: &HashSet<String>) {
+fn remove_orphaned_urls(
+    session: &mut SessionSnapshot,
+    candidate_urls: &HashSet<String>,
+) -> Result<(), String> {
     if candidate_urls.is_empty() {
-        return;
+        return Ok(());
     }
 
     let referenced_urls = session
@@ -333,7 +340,7 @@ fn remove_orphaned_urls(session: &mut SessionSnapshot, candidate_urls: &HashSet<
     session.urls.retain(|entry| {
         !candidate_urls.contains(&entry.url) || referenced_urls.contains(&entry.url)
     });
-    rebuild_packages(session);
+    rebuild_packages(session)
 }
 
 #[cfg(test)]
@@ -357,7 +364,7 @@ mod tests {
             packages: Vec::new(),
         };
 
-        SessionAdapter::sync_for_shutdown(&mut session, &HashSet::new());
+        SessionAdapter::sync_for_shutdown(&mut session, &HashSet::new()).unwrap();
 
         assert_eq!(session.status, SessionRunStatus::Paused);
     }
@@ -403,7 +410,8 @@ mod tests {
             }],
         };
 
-        SessionAdapter::sync_for_shutdown(&mut session, &HashSet::from(["file.bin".to_string()]));
+        SessionAdapter::sync_for_shutdown(&mut session, &HashSet::from(["file.bin".to_string()]))
+            .unwrap();
 
         assert_eq!(session.status, SessionRunStatus::Completed);
         assert_eq!(session.file_count(), 1);
@@ -422,7 +430,7 @@ mod tests {
             packages: Vec::new(),
         };
 
-        SessionAdapter::sync_for_shutdown(&mut session, &HashSet::new());
+        SessionAdapter::sync_for_shutdown(&mut session, &HashSet::new()).unwrap();
 
         assert_eq!(session.status, SessionRunStatus::InProgress);
     }

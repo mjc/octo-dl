@@ -439,15 +439,18 @@ fn print_summary(stats: &SessionStats) {
 fn ensure_session_url<'a>(
     session: &'a mut SessionSnapshot,
     url: &str,
-) -> &'a mut SessionUrlSnapshot {
+) -> crate::Result<&'a mut SessionUrlSnapshot> {
     if let Some(index) = session.urls.iter().position(|entry| entry.url == url) {
-        return &mut session.urls[index];
+        return Ok(&mut session.urls[index]);
     }
     session.urls.push(SessionUrlSnapshot {
         url: url.to_string(),
         error: None,
     });
-    session.urls.last_mut().expect("url was just pushed")
+    session
+        .urls
+        .last_mut()
+        .ok_or_else(|| crate::Error::Download("Unable to register URL in session".to_string()))
 }
 
 fn mark_session_file_complete(session: &mut SessionSnapshot, file_id: &str, path: &str) {
@@ -923,13 +926,13 @@ pub async fn run() -> crate::Result<()> {
     for (idx, url, result) in fetched_sources {
         match result {
             Ok(nodes) => {
-                ensure_session_url(&mut session_state, &url).error = None;
+                ensure_session_url(&mut session_state, &url)?.error = None;
                 all_nodes.push((idx, url, nodes));
             }
             Err(error) => {
                 println!("  {url} ... ERROR: {error}");
                 had_fetch_failures = true;
-                ensure_session_url(&mut session_state, &url).error = Some(error);
+                ensure_session_url(&mut session_state, &url)?.error = Some(error);
             }
         }
     }
@@ -1038,7 +1041,7 @@ async fn resume_session(
     let mut resume_config = effective_resume_config(&session.config, config);
     prepare_cli_download_root(&mut resume_config)?;
     session.config.clone_from(&resume_config);
-    let restart = build_restart_snapshot(&session);
+    let restart = build_restart_snapshot(&session).map_err(crate::Error::Download)?;
     // Decrypt credentials
     let (email, password, saved_mfa) = session
         .credentials
@@ -1123,7 +1126,9 @@ async fn resume_session(
         let registered = package_files
             .iter()
             .find(|entry| entry.id == package_id)
-            .expect("the package was just appended");
+            .ok_or_else(|| {
+                crate::Error::Download(format!("Collected package {package_id} was not retained"))
+            })?;
         register_cli_package_in_session(&mut session, &url, registered)
             .map_err(crate::Error::Download)?;
     }
@@ -1607,7 +1612,7 @@ mod tests {
             ),
         ]);
 
-        let restart = build_restart_snapshot(&session);
+        let restart = build_restart_snapshot(&session).expect("fixture snapshot is valid");
         let urls = resumable_urls(&session, restart.resumable_urls());
         assert_eq!(
             urls,
@@ -1636,7 +1641,7 @@ mod tests {
         );
         std::fs::write("complete.bin", vec![0_u8; 123]).unwrap();
 
-        let restart = build_restart_snapshot(&session);
+        let restart = build_restart_snapshot(&session).expect("fixture snapshot is valid");
         let urls = resumable_urls(&session, restart.resumable_urls());
         assert!(urls.is_empty());
     }
@@ -1662,7 +1667,7 @@ mod tests {
         );
         std::fs::write("complete.bin", vec![0_u8; 123]).unwrap();
 
-        let restart = build_restart_snapshot(&session);
+        let restart = build_restart_snapshot(&session).expect("fixture snapshot is valid");
         let urls = resumable_urls(&session, restart.resumable_urls());
 
         assert_eq!(

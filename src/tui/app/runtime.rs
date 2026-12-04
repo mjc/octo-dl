@@ -86,31 +86,29 @@ impl DownloadTaskLifecycle {
     }
 
     pub(super) async fn await_stop(&mut self) -> Result<(), String> {
-        if self.task.is_some() {
-            let result = {
-                let task = self.task.as_mut().expect("task presence checked");
-                (&mut task.join).await
+        let Some(task) = self.task.as_mut() else {
+            return if self.state == DownloadTaskState::NotStarted {
+                self.state = DownloadTaskState::Stopped;
+                Ok(())
+            } else {
+                match &self.state {
+                    DownloadTaskState::Stopped => Ok(()),
+                    DownloadTaskState::Failed(error) => Err(error.clone()),
+                    _ => Err("download task has no join handle".to_string()),
+                }
             };
-            self.task = None;
-            match result {
-                Ok(()) => {
-                    self.state = DownloadTaskState::Stopped;
-                    Ok(())
-                }
-                Err(error) => {
-                    let error = format!("download task failed: {error}");
-                    self.state = DownloadTaskState::Failed(error.clone());
-                    Err(error)
-                }
+        };
+        let result = (&mut task.join).await;
+        self.task = None;
+        match result {
+            Ok(()) => {
+                self.state = DownloadTaskState::Stopped;
+                Ok(())
             }
-        } else if self.state == DownloadTaskState::NotStarted {
-            self.state = DownloadTaskState::Stopped;
-            Ok(())
-        } else {
-            match &self.state {
-                DownloadTaskState::Stopped => Ok(()),
-                DownloadTaskState::Failed(error) => Err(error.clone()),
-                _ => Err("download task has no join handle".to_string()),
+            Err(error) => {
+                let error = format!("download task failed: {error}");
+                self.state = DownloadTaskState::Failed(error.clone());
+                Err(error)
             }
         }
     }

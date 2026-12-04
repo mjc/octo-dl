@@ -1627,7 +1627,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["url-b", "url-a"]
         );
-        let restart = crate::core::build_restart_snapshot(&snapshot);
+        let restart = crate::core::build_restart_snapshot(&snapshot).unwrap();
         assert_eq!(
             restart.state.url_order,
             vec!["url-b".to_string(), "url-a".to_string()]
@@ -1688,7 +1688,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["c.bin", "a.bin", "b.bin"]
         );
-        let restart = crate::core::build_restart_snapshot(&snapshot);
+        let restart = crate::core::build_restart_snapshot(&snapshot).unwrap();
         assert_eq!(
             restart.state.package_file_ids(&pkg_id),
             vec![
