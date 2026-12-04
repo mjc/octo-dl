@@ -1448,7 +1448,7 @@ mod tests {
             vec![("file.bin", "folder/file.bin", 100)],
         );
         let file_id: FileId = "file.bin".into();
-        app.verifying_files.insert(file_id.clone());
+        app.set_verifying(file_id.clone(), true);
         app.mark_verification_inflight(file_id.clone());
         app.set_verification_target(&file_id, crate::tui::app::VerificationTarget::Resume);
 
@@ -1577,7 +1577,7 @@ mod tests {
             downloaded: 0,
             status: FileStatus::Queued,
         });
-        app.verifying_files.insert("file.bin".to_string().into());
+        app.set_verifying(crate::core::FileId::from("file.bin"), true);
 
         let state = app.dashboard_state(DashboardUiMode::Tui, false);
 
@@ -1615,7 +1615,7 @@ mod tests {
                 collision: None,
             },
         });
-        app.verifying_files.insert("file.bin".to_string().into());
+        app.set_verifying(crate::core::FileId::from("file.bin"), true);
         app.mark_verification_inflight("file.bin".to_string().into());
 
         let state = app.dashboard_state(DashboardUiMode::Tui, false);

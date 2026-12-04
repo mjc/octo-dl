@@ -83,7 +83,7 @@ fn resolve_package(
 
 fn mark_verification_inflight(app: &mut App, id: &str) -> crate::core::FileId {
     let file_id = crate::core::FileId::from(id);
-    app.verifying_files.insert(file_id.clone());
+    app.set_verifying(file_id.clone(), true);
     app.mark_verification_inflight(file_id.clone());
     let operation_id = crate::tui::event::VerificationOperationId::new(
         app.attempt_id(&file_id)
@@ -659,7 +659,7 @@ fn verification_progress_updates_visible_file_without_network_rate() {
     app.apply_core_event(CoreEvent::FileCompleted {
         file_id: "file.bin".to_string().into(),
     });
-    app.verifying_files.insert("file.bin".to_string().into());
+    app.set_verifying(crate::core::FileId::from("file.bin"), true);
     app.mark_verification_inflight("file.bin".to_string().into());
     app.set_verification_target(
         &"file.bin".to_string().into(),
@@ -676,7 +676,7 @@ fn verification_progress_updates_visible_file_without_network_rate() {
         .visible_file(&"file.bin".into())
         .expect("file should remain visible");
     assert_eq!(file.downloaded, 45);
-    assert!(app.verifying_files.contains("file.bin"));
+    assert!(app.is_verifying("file.bin"));
     assert_eq!(
         app.core_state.files["file.bin"]
             .progress
@@ -746,7 +746,7 @@ fn completed_file_verified_preserves_existing_complete_lifecycle() {
     app.apply_core_event(CoreEvent::FileCompleted {
         file_id: file_id.clone(),
     });
-    app.verifying_files.insert(file_id.clone());
+    app.set_verifying(file_id.clone(), true);
     app.mark_verification_inflight(file_id.clone());
     app.set_verification_target(&file_id, VerificationTarget::Completed);
     app.apply_core_event(CoreEvent::FileVerificationStarted {
@@ -760,7 +760,7 @@ fn completed_file_verified_preserves_existing_complete_lifecycle() {
 
     app.handle_completed_file_verified_event(file_id.clone(), 100);
 
-    assert!(!app.verifying_files.contains(&file_id));
+    assert!(!app.is_verifying(&file_id));
     assert!(matches!(
         app.core_state.files.get(&file_id).unwrap().lifecycle,
         FileLifecycle::Complete
@@ -790,7 +790,7 @@ fn verification_progress_is_ignored_for_skipped_file() {
             collision: None,
         },
     });
-    app.verifying_files.insert(file_id.clone());
+    app.set_verifying(file_id.clone(), true);
     app.apply_core_event(CoreEvent::FileVerificationStarted {
         file_id: file_id.clone(),
     });
@@ -824,7 +824,7 @@ fn verification_skipped_clears_resume_verification_state() {
             collision: None,
         },
     });
-    app.verifying_files.insert(file_id.clone());
+    app.set_verifying(file_id.clone(), true);
     app.mark_verification_inflight(file_id.clone());
     app.set_verification_target(&file_id, VerificationTarget::Resume);
     app.apply_core_event(CoreEvent::FileVerificationStarted {
@@ -833,7 +833,7 @@ fn verification_skipped_clears_resume_verification_state() {
 
     app.handle_verification_skipped_event(file_id.clone(), false);
 
-    assert!(!app.verifying_files.contains(&file_id));
+    assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
     assert_eq!(
         app.core_state.files[&file_id]
@@ -865,7 +865,7 @@ fn verification_skipped_restores_completed_file_lifecycle() {
     app.apply_core_event(CoreEvent::FileCompleted {
         file_id: file_id.clone(),
     });
-    app.verifying_files.insert(file_id.clone());
+    app.set_verifying(file_id.clone(), true);
     app.mark_verification_inflight(file_id.clone());
     app.set_verification_target(&file_id, VerificationTarget::Completed);
     app.apply_core_event(CoreEvent::FileVerificationStarted {
@@ -874,7 +874,7 @@ fn verification_skipped_restores_completed_file_lifecycle() {
 
     app.handle_verification_skipped_event(file_id.clone(), true);
 
-    assert!(!app.verifying_files.contains(&file_id));
+    assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
     assert!(matches!(
         app.core_state.files[&file_id].lifecycle,
@@ -895,7 +895,7 @@ fn verification_skipped_ignores_late_progress() {
     app.handle_verification_skipped_event(file_id.clone(), false);
     app.handle_verification_progress_event(file_id.clone(), 90);
 
-    assert!(!app.verifying_files.contains(&file_id));
+    assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
     assert_eq!(
         app.core_state.files[&file_id]
@@ -912,8 +912,7 @@ fn file_error_clears_verification_state() {
     resolve_package(&mut app, "https://mega.nz/file/root", &[("file.bin", 100)]);
     let file_id = mark_verification_inflight(&mut app, "file.bin");
     let token = CancellationToken::new();
-    app.cancellation_tokens
-        .insert(file_id.clone(), token.clone());
+    app.set_cancellation_token(file_id.clone(), token.clone());
     app.track_shutdown_pending_file(&file_id);
 
     app.handle_file_error_event(
@@ -922,10 +921,10 @@ fn file_error_clears_verification_state() {
         crate::tui::event::DownloadAttemptId::new(0),
     );
 
-    assert!(!app.verifying_files.contains(&file_id));
+    assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
-    assert!(!app.cancellation_tokens.contains_key(&file_id));
-    assert!(!app.shutdown_pending_files.contains(&file_id));
+    assert!(!app.has_cancellation_token(&file_id));
+    assert!(!app.is_shutdown_pending(&file_id));
     assert!(!token.is_cancelled());
     assert!(matches!(
         app.core_state.files[&file_id].lifecycle,
@@ -944,7 +943,7 @@ fn file_cancelled_clears_verification_state() {
         crate::tui::event::DownloadAttemptId::new(0),
     );
 
-    assert!(!app.verifying_files.contains(&file_id));
+    assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
     assert!(matches!(
         app.core_state.files[&file_id].lifecycle,
@@ -958,8 +957,7 @@ fn file_complete_clears_verification_state() {
     resolve_package(&mut app, "https://mega.nz/file/root", &[("file.bin", 100)]);
     let file_id = mark_verification_inflight(&mut app, "file.bin");
     let token = CancellationToken::new();
-    app.cancellation_tokens
-        .insert(file_id.clone(), token.clone());
+    app.set_cancellation_token(file_id.clone(), token.clone());
     app.track_shutdown_pending_file(&file_id);
 
     app.handle_file_complete_event(
@@ -967,10 +965,10 @@ fn file_complete_clears_verification_state() {
         crate::tui::event::DownloadAttemptId::new(0),
     );
 
-    assert!(!app.verifying_files.contains(&file_id));
+    assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
-    assert!(!app.cancellation_tokens.contains_key(&file_id));
-    assert!(!app.shutdown_pending_files.contains(&file_id));
+    assert!(!app.has_cancellation_token(&file_id));
+    assert!(!app.is_shutdown_pending(&file_id));
     assert!(!token.is_cancelled());
     assert!(matches!(
         app.core_state.files[&file_id].lifecycle,
@@ -983,7 +981,7 @@ fn file_start_clears_verification_state_and_pending_reverify() {
     let mut app = test_app();
     resolve_package(&mut app, "https://mega.nz/file/root", &[("file.bin", 100)]);
     let file_id = mark_verification_inflight(&mut app, "file.bin");
-    app.reverify_pending_files.insert(file_id.clone());
+    app.set_reverify_pending(file_id.clone(), true);
 
     app.handle_file_start_event(
         file_id.clone(),
@@ -991,9 +989,9 @@ fn file_start_clears_verification_state_and_pending_reverify() {
         crate::tui::event::DownloadAttemptId::new(0),
     );
 
-    assert!(!app.verifying_files.contains(&file_id));
+    assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
-    assert!(!app.reverify_pending_files.contains(&file_id));
+    assert!(!app.is_reverify_pending(&file_id));
     assert!(matches!(
         app.core_state.files[&file_id].lifecycle,
         FileLifecycle::Downloading
@@ -1008,7 +1006,7 @@ fn resume_reverified_without_pending_resume_finishes_verification_state() {
 
     app.handle_resume_reverified_event(file_id.clone(), 1, 64);
 
-    assert!(!app.verifying_files.contains(&file_id));
+    assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
     assert_eq!(
         app.core_state.files[&file_id]
@@ -1023,13 +1021,13 @@ fn retry_file_clears_verification_state() {
     let mut app = test_app();
     resolve_package(&mut app, "https://mega.nz/file/root", &[("file.bin", 100)]);
     let file_id = mark_verification_inflight(&mut app, "file.bin");
-    app.reverify_pending_files.insert(file_id.clone());
+    app.set_reverify_pending(file_id.clone(), true);
 
     app.perform_retry_file_action(&file_id);
 
-    assert!(!app.verifying_files.contains(&file_id));
+    assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
-    assert!(!app.reverify_pending_files.contains(&file_id));
+    assert!(!app.is_reverify_pending(&file_id));
 }
 
 #[test]
@@ -1055,14 +1053,14 @@ fn reset_file_clears_verification_state() {
     let mut app = test_app();
     resolve_package(&mut app, "https://mega.nz/file/root", &[("file.bin", 100)]);
     let file_id = mark_verification_inflight(&mut app, "file.bin");
-    app.reverify_pending_files.insert(file_id.clone());
+    app.set_reverify_pending(file_id.clone(), true);
 
     app.perform_reset_file_action(&file_id);
 
-    assert!(!app.verifying_files.contains(&file_id));
+    assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
-    assert!(!app.reverify_pending_files.contains(&file_id));
-    assert!(app.reset_pending_files.contains(&file_id));
+    assert!(!app.is_reverify_pending(&file_id));
+    assert!(app.is_reset_pending(&file_id));
 }
 
 #[test]
@@ -1070,13 +1068,13 @@ fn delete_file_clears_verification_state() {
     let mut app = test_app();
     resolve_package(&mut app, "https://mega.nz/file/root", &[("file.bin", 100)]);
     let file_id = mark_verification_inflight(&mut app, "file.bin");
-    app.reverify_pending_files.insert(file_id.clone());
+    app.set_reverify_pending(file_id.clone(), true);
 
     app.perform_delete_file_action(&file_id);
 
-    assert!(!app.verifying_files.contains(&file_id));
+    assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
-    assert!(!app.reverify_pending_files.contains(&file_id));
+    assert!(!app.is_reverify_pending(&file_id));
 }
 
 #[test]
@@ -1089,15 +1087,15 @@ fn delete_package_clears_verification_state_for_all_files() {
     );
     let one = mark_verification_inflight(&mut app, "one.bin");
     let two = mark_verification_inflight(&mut app, "two.bin");
-    app.reverify_pending_files.insert(one.clone());
-    app.reverify_pending_files.insert(two.clone());
+    app.set_reverify_pending(one.clone(), true);
+    app.set_reverify_pending(two.clone(), true);
 
     app.perform_delete_package_action(package_id);
 
     for file_id in [one, two] {
-        assert!(!app.verifying_files.contains(&file_id));
+        assert!(!app.is_verifying(&file_id));
         assert!(!app.verification_is_inflight(&file_id));
-        assert!(!app.reverify_pending_files.contains(&file_id));
+        assert!(!app.is_reverify_pending(&file_id));
     }
 }
 
@@ -1117,7 +1115,7 @@ fn delete_package_clears_shutdown_pending_state_for_all_files() {
     app.perform_delete_package_action(package_id);
 
     for file_id in [one, two] {
-        assert!(!app.shutdown_pending_files.contains(&file_id));
+        assert!(!app.is_shutdown_pending(&file_id));
     }
 }
 
@@ -1134,7 +1132,7 @@ fn reverify_package_with_only_never_started_files_is_noop() {
 
     app.perform_reverify_package_action(package_id);
 
-    assert!(app.verifying_files.is_empty());
+    assert!(!app.has_verifying_files());
     assert!(!app.has_inflight_verifications());
     assert!(url_rx.try_recv().is_err());
     assert_eq!(app.status, "No package file(s) have resume data to verify");
@@ -1152,15 +1150,15 @@ fn reverify_package_clears_stale_verify_state_for_never_started_files() {
     );
     let one = crate::core::FileId::from("one.bin");
     let two = crate::core::FileId::from("two.bin");
-    app.verifying_files.insert(one.clone());
-    app.verifying_files.insert(two.clone());
+    app.set_verifying(one.clone(), true);
+    app.set_verifying(two.clone(), true);
     app.mark_verification_inflight(one.clone());
     app.mark_verification_inflight(two.clone());
 
     app.perform_reverify_package_action(package_id);
 
     for file_id in [one, two] {
-        assert!(!app.verifying_files.contains(&file_id));
+        assert!(!app.is_verifying(&file_id));
         assert!(!app.verification_is_inflight(&file_id));
         assert_eq!(
             app.visible_file(&file_id).unwrap().status,
@@ -1177,7 +1175,7 @@ fn verification_progress_requires_explicit_target() {
     let mut app = test_app();
     let file_id: crate::core::FileId = "file.bin".to_string().into();
     resolve_package(&mut app, "https://mega.nz/file/root", &[("file.bin", 100)]);
-    app.verifying_files.insert(file_id.clone());
+    app.set_verifying(file_id.clone(), true);
     app.mark_verification_inflight(file_id.clone());
     app.apply_core_event(CoreEvent::FileVerificationStarted {
         file_id: file_id.clone(),
@@ -1217,7 +1215,7 @@ fn reverify_package_includes_failed_file_with_partial_progress() {
 
     app.perform_reverify_package_action(package_id);
 
-    assert!(app.verifying_files.contains("failed.bin"));
+    assert!(app.is_verifying("failed.bin"));
     assert!(app.verification_is_inflight("failed.bin"));
     let request = url_rx.try_recv().unwrap();
     assert!(matches!(
@@ -1261,7 +1259,7 @@ fn reverify_active_file_bumps_attempt_generation() {
         app.attempt_id(&file_id),
         Some(&crate::tui::event::DownloadAttemptId::new(1))
     );
-    assert!(app.verifying_files.contains(&file_id));
+    assert!(app.is_verifying(&file_id));
     let request = url_rx.try_recv().unwrap();
     assert!(matches!(
         request,
@@ -1295,8 +1293,7 @@ fn reverify_file_and_package_actions_apply_the_same_active_file_transition() {
             network_bytes_delta: 40,
         });
         app.sync_visible_files();
-        app.cancellation_tokens
-            .insert(file_id.clone(), CancellationToken::new());
+        app.set_cancellation_token(file_id.clone(), CancellationToken::new());
     }
     let package_id = package_app.core_state.files[&file_id].package_id;
     let (file_tx, mut file_rx) = mpsc::channel(64);
@@ -1320,16 +1317,16 @@ fn reverify_file_and_package_actions_apply_the_same_active_file_transition() {
             .and_then(|run| run.operation_id.as_ref())
     );
     assert_eq!(
-        file_app.verifying_files.contains(&file_id),
-        package_app.verifying_files.contains(&file_id)
+        file_app.is_verifying(&file_id),
+        package_app.is_verifying(&file_id)
     );
     assert_eq!(
         file_app.verification_is_inflight(&file_id),
         package_app.verification_is_inflight(&file_id)
     );
     assert_eq!(
-        file_app.reverify_pending_files.contains(&file_id),
-        package_app.reverify_pending_files.contains(&file_id)
+        file_app.is_reverify_pending(&file_id),
+        package_app.is_reverify_pending(&file_id)
     );
     assert!(matches!(
         file_rx.try_recv().expect("file request should be queued"),
@@ -1446,7 +1443,7 @@ fn full_request_queue_rejects_reverify_before_mutating_file_state() {
 
     app.perform_reverify_file_action(&file_id);
 
-    assert!(!app.verifying_files.contains(&file_id));
+    assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
     assert!(!app.file_runtime.contains_key(&file_id));
     assert_eq!(app.status, "Verification is waiting: request queue is full");
@@ -1468,8 +1465,7 @@ fn package_reverify_rejects_when_cancellation_and_verification_cannot_both_be_qu
         network_bytes_delta: 32,
     });
     let token = CancellationToken::new();
-    app.cancellation_tokens
-        .insert(file_id.clone(), token.clone());
+    app.set_cancellation_token(file_id.clone(), token.clone());
     app.download_task.set_running_for_test();
 
     let (url_tx, mut url_rx) = mpsc::channel(1);
@@ -1481,7 +1477,7 @@ fn package_reverify_rejects_when_cancellation_and_verification_cannot_both_be_qu
         !token.is_cancelled(),
         "rejected request must leave transfer running"
     );
-    assert!(!app.verifying_files.contains(&file_id));
+    assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
     assert_eq!(app.attempt_id(&file_id), None);
     assert!(matches!(
@@ -1598,7 +1594,7 @@ fn stale_old_attempt_progress_is_ignored_during_alt_r_reverify() {
         .visible_file(&file_id)
         .expect("file should remain visible");
     assert_eq!(file.downloaded, 0);
-    assert!(app.verifying_files.contains(&file_id));
+    assert!(app.is_verifying(&file_id));
     assert!(app.verification_is_inflight(&file_id));
     assert_eq!(
         app.attempt_id(&file_id),
@@ -3189,7 +3185,7 @@ fn stale_completed_verification_after_reset_cannot_complete_new_attempt() {
         app.core_state.files[&file_id].lifecycle,
         FileLifecycle::Queued
     );
-    assert!(app.reset_pending_files.contains(&file_id));
+    assert!(app.is_reset_pending(&file_id));
 }
 
 #[test]
@@ -3222,7 +3218,7 @@ fn typed_stale_verification_operation_is_rejected_after_reset() {
         app.core_state.files[&file_id].lifecycle,
         FileLifecycle::Queued
     );
-    assert!(app.reset_pending_files.contains(&file_id));
+    assert!(app.is_reset_pending(&file_id));
 }
 
 #[test]
@@ -3675,7 +3671,7 @@ fn same_attempt_late_resume_validation_start_is_ignored_after_terminal_state() {
         .expect("completed file should remain tracked");
     assert_eq!(after_late_validation.lifecycle, completed.lifecycle);
     assert_eq!(after_late_validation.progress, completed.progress);
-    assert!(!app.verifying_files.contains(&completed_id));
+    assert!(!app.is_verifying(&completed_id));
     assert!(!app.verification_is_inflight(&completed_id));
 
     let failed_id = crate::core::FileId::from("failed-validation-file");
@@ -3704,7 +3700,7 @@ fn same_attempt_late_resume_validation_start_is_ignored_after_terminal_state() {
         .expect("failed file should remain tracked");
     assert_eq!(after_late_validation.lifecycle, failed.lifecycle);
     assert_eq!(after_late_validation.progress, failed.progress);
-    assert!(!app.verifying_files.contains(&failed_id));
+    assert!(!app.is_verifying(&failed_id));
     assert!(!app.verification_is_inflight(&failed_id));
 }
 
@@ -3900,7 +3896,7 @@ fn resume_validation_progress_transitions_to_download_progress_on_network_bytes(
         .visible_file(&file_id)
         .expect("file should be visible during repair");
     assert_eq!(file.downloaded, 40);
-    assert!(app.verifying_files.contains(&file_id));
+    assert!(app.is_verifying(&file_id));
     assert!(
         app.verification_run(&file_id)
             .is_some_and(|run| run.target.is_some())
@@ -3920,7 +3916,7 @@ fn resume_validation_progress_transitions_to_download_progress_on_network_bytes(
         .expect("file should remain visible");
     assert_eq!(file.downloaded, 55);
     assert_eq!(file.status, FileStatus::Downloading);
-    assert!(!app.verifying_files.contains(&file_id));
+    assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
     assert!(
         app.verification_run(&file_id)
@@ -4268,14 +4264,13 @@ fn pause_downloads_queues_core_backed_active_files() {
         size: 128,
     });
     let token = CancellationToken::new();
-    app.cancellation_tokens
-        .insert("episode.bin".to_string().into(), token.clone());
+    app.set_cancellation_token(crate::core::FileId::from("episode.bin"), token.clone());
 
     app.pause_downloads();
 
     assert!(app.paused);
     assert!(token.is_cancelled());
-    assert!(!app.cancellation_tokens.contains_key("episode.bin"));
+    assert!(!app.has_cancellation_token("episode.bin"));
     assert_eq!(
         app.core_state.files["episode.bin"].lifecycle,
         FileLifecycle::Queued

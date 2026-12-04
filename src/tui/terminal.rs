@@ -43,7 +43,7 @@ fn finish_interactive_shutdown_if_ready(app: &mut App, shutting_down: &mut bool)
         app.drain_token_messages();
         app.skip_all_shutdown_verifications();
         let _waiting = app.begin_shutdown();
-        app.shutdown_pending_files.clear();
+        app.clear_shutdown_pending();
         app.sync_session_for_shutdown();
         return true;
     }
@@ -426,7 +426,7 @@ mod tests {
         );
 
         let token = tokio_util::sync::CancellationToken::new();
-        app.cancellation_tokens.insert(file_id, token.clone());
+        app.set_cancellation_token(file_id, token.clone());
         app.should_quit = true;
         let mut shutting_down = false;
 
@@ -437,7 +437,7 @@ mod tests {
         assert!(shutting_down);
         assert!(app.paused);
         assert!(token.is_cancelled());
-        assert!(app.shutdown_pending_files.is_empty());
+        assert_eq!(app.shutdown_pending_count(), 0);
 
         let latest = crate::core::SessionSnapshot::latest().expect("session should be saved");
         let file = latest
@@ -505,8 +505,8 @@ mod tests {
         ));
         assert!(shutting_down);
         assert!(app.paused);
-        assert!(app.shutdown_pending_files.is_empty());
-        assert!(app.cancellation_tokens.is_empty());
+        assert_eq!(app.shutdown_pending_count(), 0);
+        assert!(!app.has_cancellation_tokens());
 
         let latest_during_shutdown =
             crate::core::SessionSnapshot::latest().expect("session should be saved");
@@ -569,8 +569,8 @@ mod tests {
             &mut shutting_down
         ));
         assert!(shutting_down);
-        assert!(app.shutdown_pending_files.is_empty());
-        assert!(!app.verifying_files.contains(&file_id));
+        assert_eq!(app.shutdown_pending_count(), 0);
+        assert!(!app.is_verifying(&file_id));
         assert!(!app.verification_is_inflight(&file_id));
         assert!(
             !app.verification_run(&file_id)
@@ -617,11 +617,11 @@ mod tests {
             size: 128,
         });
         let token = tokio_util::sync::CancellationToken::new();
-        app.cancellation_tokens.insert(file_id, token.clone());
+        app.set_cancellation_token(file_id, token.clone());
 
         app.pause_downloads();
         assert!(token.is_cancelled());
-        assert!(app.cancellation_tokens.is_empty());
+        assert!(!app.has_cancellation_tokens());
 
         app.should_quit = true;
         let mut shutting_down = false;
@@ -630,7 +630,7 @@ mod tests {
             &mut app,
             &mut shutting_down
         ));
-        assert!(app.shutdown_pending_files.is_empty());
+        assert_eq!(app.shutdown_pending_count(), 0);
     }
 
     #[test]
@@ -656,7 +656,7 @@ mod tests {
                 collision: None,
             },
         });
-        app.verifying_files.insert(file_id.clone());
+        app.set_verifying(file_id.clone(), true);
         app.mark_verification_inflight(file_id.clone());
         app.set_verification_target(&file_id, VerificationTarget::Resume);
         app.apply_core_event(CoreEvent::FileVerificationStarted {
@@ -673,8 +673,8 @@ mod tests {
             &mut shutting_down
         ));
         assert!(shutting_down);
-        assert!(app.shutdown_pending_files.is_empty());
-        assert!(!app.verifying_files.contains(&file_id));
+        assert_eq!(app.shutdown_pending_count(), 0);
+        assert!(!app.is_verifying(&file_id));
         assert!(!app.verification_is_inflight(&file_id));
 
         let latest = crate::core::SessionSnapshot::latest().expect("session should be saved");
@@ -724,8 +724,8 @@ mod tests {
             &mut shutting_down
         ));
         assert!(shutting_down);
-        assert!(app.shutdown_pending_files.is_empty());
-        assert!(!app.verifying_files.contains(&file_id));
+        assert_eq!(app.shutdown_pending_count(), 0);
+        assert!(!app.is_verifying(&file_id));
         assert!(!app.verification_is_inflight(&file_id));
         assert!(
             !app.verification_run(&file_id)

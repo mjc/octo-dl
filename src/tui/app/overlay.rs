@@ -76,7 +76,7 @@ impl App {
     }
 
     pub(crate) fn show_overlay_error(&mut self, id: &FileId, name: &str, error: &str) {
-        self.cancellation_tokens.remove(id);
+        self.take_cancellation_token(id);
         if self.core_state.files.contains_key(id) {
             // Core-backed rows are projected back into the TUI view.
         } else if let Some(file) = self.overlay_file_mut(id) {

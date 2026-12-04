@@ -566,7 +566,7 @@ mod tests {
             network_bytes_delta: 40,
         });
         let verifying_id: crate::core::FileId = "two.bin".to_string().into();
-        app.verifying_files.insert(verifying_id.clone());
+        app.set_verifying(verifying_id.clone(), true);
         app.mark_verification_inflight(verifying_id.clone());
         app.set_verification_target(&verifying_id, crate::tui::app::VerificationTarget::Resume);
 
@@ -1026,7 +1026,7 @@ mod tests {
             downloaded: 40,
             status: FileStatus::Queued,
         });
-        app.verifying_files.insert(file_id.clone());
+        app.set_verifying(file_id.clone(), true);
         app.mark_verification_inflight(file_id.clone());
         app.set_verification_target(&file_id, crate::tui::app::VerificationTarget::Resume);
 
@@ -1064,7 +1064,7 @@ mod tests {
             downloaded: 0,
             status: FileStatus::Queued,
         });
-        app.verifying_files.insert(file_id.clone());
+        app.set_verifying(file_id.clone(), true);
         app.mark_verification_inflight(file_id);
 
         let buffer = render_buffer(&mut app, 100, 24);
@@ -1126,7 +1126,7 @@ mod tests {
         app.apply_core_event(CoreEvent::FileCompleted {
             file_id: file_id.clone(),
         });
-        app.verifying_files.insert(file_id.clone());
+        app.set_verifying(file_id.clone(), true);
         app.mark_verification_inflight(file_id.clone());
         app.set_verification_target(&file_id, crate::tui::app::VerificationTarget::Completed);
 

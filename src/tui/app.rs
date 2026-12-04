@@ -70,9 +70,15 @@ pub type FileIdSet = FxHashSet<FileId>;
 pub type ExpandedPackages = FxHashSet<PackageId>;
 pub type FileIdMap<V> = FxHashMap<FileId, V>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct FileRuntimeState {
     pub attempt_id: Option<super::event::DownloadAttemptId>,
+    pub cancellation_token: Option<CancellationToken>,
+    pub shutdown_pending: bool,
+    pub reset_pending: bool,
+    pub startup_resume_pending: bool,
+    pub reverify_pending: bool,
+    pub verifying: bool,
     pub verification_inflight: bool,
     pub operation_id: Option<super::event::VerificationOperationId>,
     pub target: Option<VerificationTarget>,
@@ -177,18 +183,7 @@ pub struct App {
     pub client_rx: Option<tokio::sync::oneshot::Receiver<super::event::AuthenticatedClient>>,
     pub(super) download_task: runtime::DownloadTaskLifecycle,
     // Cancellation tokens for active downloads (maps file path to token)
-    pub cancellation_tokens: FileIdMap<CancellationToken>,
-    pub(crate) shutdown_pending_files: FileIdSet,
-    // Per-file download attempt IDs for retry/reset flows
-    // Files reset from the UI — used to suppress stale terminal events from the old attempt
-    pub reset_pending_files: FileIdSet,
-    // Files restored from restart whose first start should preserve restored visible progress.
-    pub startup_resume_pending_files: FileIdSet,
-    // Files paused for Alt-R reverify — their restart should preserve verified progress.
-    pub reverify_pending_files: FileIdSet,
-    // Files currently running an explicit verification pass.
-    pub verifying_files: FileIdSet,
-    // Files allowed to accept verification progress callbacks.
+    // Per-file lifecycle, cancellation and verification state.
     pub(crate) file_runtime: FileIdMap<FileRuntimeState>,
     // Session
     session_active: bool,
@@ -295,6 +290,185 @@ impl App {
         attempt_id: super::event::DownloadAttemptId,
     ) {
         self.file_runtime.entry(id).or_default().attempt_id = Some(attempt_id);
+    }
+
+    pub(crate) fn set_cancellation_token(
+        &mut self,
+        id: impl Borrow<FileId>,
+        token: CancellationToken,
+    ) {
+        self.file_runtime
+            .entry(id.borrow().clone())
+            .or_default()
+            .cancellation_token = Some(token);
+    }
+
+    pub(crate) fn take_cancellation_token<Q>(&mut self, id: &Q) -> Option<CancellationToken>
+    where
+        FileId: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.file_runtime
+            .get_mut(id)
+            .and_then(|state| state.cancellation_token.take())
+    }
+
+    pub(crate) fn cancellation_tokens_snapshot(&self) -> Vec<(FileId, CancellationToken)> {
+        self.file_runtime
+            .iter()
+            .filter_map(|(id, state)| {
+                state
+                    .cancellation_token
+                    .as_ref()
+                    .map(|token| (id.clone(), token.clone()))
+            })
+            .collect()
+    }
+
+    pub(crate) fn clear_cancellation_tokens(&mut self) {
+        for state in self.file_runtime.values_mut() {
+            state.cancellation_token = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_cancellation_tokens(&self) -> bool {
+        self.file_runtime
+            .values()
+            .any(|state| state.cancellation_token.is_some())
+    }
+
+    pub(crate) fn set_verifying(&mut self, id: impl Borrow<FileId>, verifying: bool) {
+        self.file_runtime
+            .entry(id.borrow().clone())
+            .or_default()
+            .verifying = verifying;
+    }
+
+    pub(crate) fn is_verifying<Q>(&self, id: &Q) -> bool
+    where
+        FileId: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.file_runtime
+            .get(id)
+            .is_some_and(|state| state.verifying)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_verifying_files(&self) -> bool {
+        self.file_runtime.values().any(|state| state.verifying)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_cancellation_token<Q>(&self, id: &Q) -> bool
+    where
+        FileId: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.file_runtime
+            .get(id)
+            .is_some_and(|state| state.cancellation_token.is_some())
+    }
+
+    pub(crate) fn set_reset_pending(&mut self, id: impl Borrow<FileId>, pending: bool) {
+        self.file_runtime
+            .entry(id.borrow().clone())
+            .or_default()
+            .reset_pending = pending;
+    }
+
+    pub(crate) fn is_reset_pending<Q>(&self, id: &Q) -> bool
+    where
+        FileId: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.file_runtime
+            .get(id)
+            .is_some_and(|state| state.reset_pending)
+    }
+
+    pub(crate) fn set_startup_resume_pending(&mut self, id: FileId, pending: bool) {
+        self.file_runtime
+            .entry(id)
+            .or_default()
+            .startup_resume_pending = pending;
+    }
+
+    pub(crate) fn replace_startup_resume_pending(&mut self, file_ids: &[FileId]) {
+        for state in self.file_runtime.values_mut() {
+            state.startup_resume_pending = false;
+        }
+        for id in file_ids {
+            self.set_startup_resume_pending(id.clone(), true);
+        }
+    }
+
+    pub(crate) fn take_startup_resume_pending<Q>(&mut self, id: &Q) -> bool
+    where
+        FileId: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.file_runtime
+            .get_mut(id)
+            .is_some_and(|state| std::mem::take(&mut state.startup_resume_pending))
+    }
+
+    pub(crate) fn set_reverify_pending(&mut self, id: impl Borrow<FileId>, pending: bool) {
+        self.file_runtime
+            .entry(id.borrow().clone())
+            .or_default()
+            .reverify_pending = pending;
+    }
+
+    pub(crate) fn is_reverify_pending<Q>(&self, id: &Q) -> bool
+    where
+        FileId: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.file_runtime
+            .get(id)
+            .is_some_and(|state| state.reverify_pending)
+    }
+
+    pub(crate) fn take_reverify_pending<Q>(&mut self, id: &Q) -> bool
+    where
+        FileId: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.file_runtime
+            .get_mut(id)
+            .is_some_and(|state| std::mem::take(&mut state.reverify_pending))
+    }
+
+    pub(crate) fn set_shutdown_pending(&mut self, id: impl Borrow<FileId>, pending: bool) {
+        self.file_runtime
+            .entry(id.borrow().clone())
+            .or_default()
+            .shutdown_pending = pending;
+    }
+
+    pub(crate) fn is_shutdown_pending<Q>(&self, id: &Q) -> bool
+    where
+        FileId: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.file_runtime
+            .get(id)
+            .is_some_and(|state| state.shutdown_pending)
+    }
+
+    pub(crate) fn clear_shutdown_pending(&mut self) {
+        for state in self.file_runtime.values_mut() {
+            state.shutdown_pending = false;
+        }
+    }
+
+    pub(crate) fn shutdown_pending_count(&self) -> usize {
+        self.file_runtime
+            .values()
+            .filter(|state| state.shutdown_pending)
+            .count()
     }
 
     pub(crate) fn attempt_ids_snapshot(&self) -> HashMap<FileId, super::event::DownloadAttemptId> {

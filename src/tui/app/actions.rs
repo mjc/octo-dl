@@ -50,10 +50,10 @@ impl App {
         was_downloading: bool,
     ) {
         self.cancel_file_token(id);
-        self.startup_resume_pending_files.remove(id);
+        self.take_startup_resume_pending(id);
         let attempt_id = self.bump_file_attempt_id(id);
         debug_assert_eq!(attempt_id.raw(), operation_id.raw());
-        self.verifying_files.insert(id.clone());
+        self.set_verifying(id.clone(), true);
         self.track_verification_run(id, Some(operation_id), Some(target), false);
         self.apply_core_event(CoreEvent::FileVerificationStarted {
             file_id: id.clone(),
@@ -64,9 +64,9 @@ impl App {
                 file_id: id.clone(),
             });
             self.reset_file_ui_rate(id);
-            self.reverify_pending_files.insert(id.clone());
+            self.set_reverify_pending(id.clone(), true);
         }
-        self.reset_pending_files.remove(id);
+        self.set_reset_pending(id, false);
     }
 
     pub(crate) fn retry_target(&self, id: &FileId) -> Option<RetryTarget> {
@@ -82,18 +82,18 @@ impl App {
     }
 
     pub(crate) fn track_shutdown_pending_file(&mut self, id: &FileId) {
-        self.shutdown_pending_files.insert(id.clone());
+        self.set_shutdown_pending(id.clone(), true);
     }
 
     pub(crate) fn resolve_shutdown_pending_file(&mut self, id: &FileId) {
-        self.shutdown_pending_files.remove(id);
+        self.set_shutdown_pending(id, false);
     }
 
     fn clear_verification_state(&mut self, id: &FileId) {
-        self.verifying_files.remove(id);
+        self.set_verifying(id, false);
         self.retire_inflight_verification(id);
-        self.startup_resume_pending_files.remove(id);
-        self.reverify_pending_files.remove(id);
+        self.take_startup_resume_pending(id);
+        self.take_reverify_pending(id);
     }
 
     fn retire_inflight_verification(&mut self, id: &FileId) {
@@ -224,7 +224,7 @@ impl App {
     }
 
     fn cancel_file_token(&mut self, id: &FileId) {
-        if let Some(token) = self.cancellation_tokens.remove(id) {
+        if let Some(token) = self.take_cancellation_token(id) {
             token.cancel();
         }
     }
@@ -240,7 +240,7 @@ impl App {
     }
 
     fn reset_is_waiting_for_new_attempt(&self, id: &FileId) -> bool {
-        self.reset_pending_files.contains(id)
+        self.is_reset_pending(id)
     }
 
     pub(super) fn current_attempt_id(&self, id: &FileId) -> DownloadAttemptId {
@@ -314,9 +314,9 @@ impl App {
             log::info!("Ignoring stale download error after retry/reset: {id}");
             return;
         }
-        self.verifying_files.remove(&id);
+        self.set_verifying(&id, false);
         self.retire_inflight_verification(&id);
-        self.cancellation_tokens.remove(&id);
+        self.take_cancellation_token(&id);
         self.resolve_shutdown_pending_file(&id);
         self.apply_core_event(CoreEvent::FileFailed {
             file_id: id.clone(),
@@ -452,11 +452,11 @@ impl App {
             return;
         }
         log::info!("Download started: {id} ({})", format_bytes(size));
-        self.verifying_files.remove(&id);
+        self.set_verifying(&id, false);
         self.retire_inflight_verification(&id);
-        self.reset_pending_files.remove(&id);
-        let preserve_resume_progress = self.reverify_pending_files.remove(&id)
-            || self.startup_resume_pending_files.remove(&id);
+        self.set_reset_pending(&id, false);
+        let preserve_resume_progress =
+            self.take_reverify_pending(&id) || self.take_startup_resume_pending(&id);
         if preserve_resume_progress {
             self.apply_core_event(CoreEvent::FileResumeStarted {
                 file_id: id.clone(),
@@ -481,7 +481,7 @@ impl App {
             log::info!("Ignoring stale or terminal resume validation start: {id}");
             return;
         }
-        self.verifying_files.insert(id.clone());
+        self.set_verifying(id.clone(), true);
         self.track_verification_run(
             &id,
             Some(VerificationOperationId::new(attempt_id.raw())),
@@ -507,9 +507,9 @@ impl App {
         let selected_row = (self.sort.key == crate::tui::app::SortKey::Percent)
             .then(|| self.selected_row())
             .flatten();
-        self.reset_pending_files.remove(&id);
+        self.set_reset_pending(&id, false);
         if delta.network_bytes_delta > 0 {
-            self.verifying_files.remove(&id);
+            self.set_verifying(&id, false);
             self.retire_inflight_verification(&id);
         }
         self.apply_core_progress_event(CoreEvent::FileProgress {
@@ -521,7 +521,7 @@ impl App {
     }
 
     pub(crate) fn handle_verification_progress_event(&mut self, id: FileId, bytes_delta: u64) {
-        if !self.verifying_files.contains(&id) {
+        if !self.is_verifying(&id) {
             log::info!("Ignoring verification progress for non-verifying file: {id}");
             return;
         }
@@ -574,7 +574,7 @@ impl App {
             log::info!("Ignoring stale resume reuse event after retry/reset: {id}");
             return;
         }
-        self.reset_pending_files.remove(&id);
+        self.set_reset_pending(&id, false);
         self.apply_core_event(CoreEvent::FileReuseDetected {
             file_id: id.clone(),
             reused_bytes: bytes,
@@ -598,15 +598,15 @@ impl App {
             return;
         }
         self.resolve_shutdown_pending_file(&id);
-        self.reset_pending_files.remove(&id);
+        self.set_reset_pending(&id, false);
         self.apply_core_event(CoreEvent::FileResumeReverified {
             file_id: id.clone(),
             verified_bytes: bytes,
             verified_chunks: chunks,
         });
         self.retire_inflight_verification(&id);
-        if !self.reverify_pending_files.contains(&id) {
-            self.verifying_files.remove(&id);
+        if !self.is_reverify_pending(&id) {
+            self.set_verifying(&id, false);
         }
         self.refresh_visible_core_file(&id);
         log::info!(
@@ -635,7 +635,7 @@ impl App {
             log::info!("Ignoring stale completed-file verification for {id}");
             return;
         }
-        self.verifying_files.remove(&id);
+        self.set_verifying(&id, false);
         self.retire_inflight_verification(&id);
         self.resolve_shutdown_pending_file(&id);
         if !self.core_state.files.contains_key(&id) {
@@ -738,9 +738,9 @@ impl App {
             log::info!("Ignoring stale download completion after retry/reset: {id}");
             return;
         }
-        self.verifying_files.remove(&id);
+        self.set_verifying(&id, false);
         self.retire_inflight_verification(&id);
-        self.cancellation_tokens.remove(&id);
+        self.take_cancellation_token(&id);
         self.resolve_shutdown_pending_file(&id);
         self.apply_core_event(CoreEvent::FileCompleted {
             file_id: id.clone(),
@@ -759,7 +759,7 @@ impl App {
             log::info!("Ignoring stale download cancellation after retry/reset: {id}");
             return;
         }
-        self.cancellation_tokens.remove(&id);
+        self.take_cancellation_token(&id);
         self.resolve_shutdown_pending_file(&id);
         self.clear_verification_state(&id);
         self.apply_core_event(CoreEvent::FileCancelled {
@@ -785,7 +785,7 @@ impl App {
         self.cancel_pending_request(id);
         self.resolve_shutdown_pending_file(id);
         let _ = self.bump_file_attempt_id(id);
-        self.reset_pending_files.remove(id);
+        self.set_reset_pending(id, false);
         self.clear_verification_state(id);
 
         if !is_core_backed && self.is_session_url(id.as_str()) {
@@ -846,7 +846,7 @@ impl App {
             self.cancel_file_token(file_id);
             self.resolve_shutdown_pending_file(file_id);
             let _ = self.bump_file_attempt_id(file_id);
-            self.reset_pending_files.remove(file_id);
+            self.set_reset_pending(file_id, false);
             self.clear_verification_state(file_id);
         }
         self.apply_core_command(CoreCommand::DeletePackage { package_id });
@@ -876,7 +876,7 @@ impl App {
             });
         }
         self.bump_file_attempt_id(id);
-        self.reset_pending_files.remove(id);
+        self.set_reset_pending(id, false);
         self.clear_verification_state(id);
         self.apply_core_command(CoreCommand::RetryFile {
             file_id: id.clone(),
@@ -1148,7 +1148,7 @@ impl App {
 
         self.cancel_file_token(id);
         self.bump_file_attempt_id(id);
-        self.reset_pending_files.insert(id.clone());
+        self.set_reset_pending(id.clone(), true);
         self.clear_verification_state(id);
 
         self.apply_core_command(CoreCommand::ResetFile {

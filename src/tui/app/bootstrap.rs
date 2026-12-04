@@ -32,8 +32,8 @@ use crate::{
 use crate::tui::dashboard::{DashboardUiMode, SharedDashboardSnapshot};
 
 use super::{
-    App, DownloadEvent, ExpandedPackages, FileIdMap, FileIdSet, FileUiMap, NoCredentialsFallback,
-    Popup, SharedAppState, SharedStateChannels, UiAction,
+    App, DownloadEvent, ExpandedPackages, FileIdMap, FileUiMap, NoCredentialsFallback, Popup,
+    SharedAppState, SharedStateChannels, UiAction,
 };
 use crate::tui::event::DownloadEventSender;
 use crate::tui::event::DownloadRequest;
@@ -174,12 +174,6 @@ impl App {
             token_tx: Some(token_tx),
             client_rx: None,
             download_task: super::runtime::DownloadTaskLifecycle::new(),
-            cancellation_tokens: FileIdMap::default(),
-            shutdown_pending_files: FileIdSet::default(),
-            reset_pending_files: FileIdSet::default(),
-            startup_resume_pending_files: FileIdSet::default(),
-            reverify_pending_files: FileIdSet::default(),
-            verifying_files: FileIdSet::default(),
             file_runtime: FileIdMap::default(),
             session_active: false,
             session_persistence: super::SessionPersistence::new(),

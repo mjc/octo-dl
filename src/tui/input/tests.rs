@@ -30,7 +30,7 @@ fn assert_verification_state(
     downloaded: u64,
     verification_inflight: bool,
 ) {
-    assert!(app.verifying_files.contains(file_id));
+    assert!(app.is_verifying(file_id));
     assert_eq!(app.verification_is_inflight(file_id), verification_inflight);
     assert_eq!(
         app.visible_file(&file_id.into()).unwrap().downloaded,
@@ -465,8 +465,7 @@ fn handle_main_input_delete_cancels_downloading() {
         downloaded: 500,
         status: FileStatus::Downloading,
     });
-    app.cancellation_tokens
-        .insert("test.zip".to_string().into(), token.clone());
+    app.set_cancellation_token(crate::core::FileId::from("test.zip"), token.clone());
     app.file_list_state.select(Some(0));
 
     handle_input(&mut app, key(KeyCode::Char('d')));
@@ -1013,8 +1012,7 @@ fn handle_main_input_shift_r_resets_selected_file_from_scratch() {
         "https://mega.nz/file/reset",
     ));
     app.sync_visible_files();
-    app.cancellation_tokens
-        .insert("active.bin".to_string().into(), token.clone());
+    app.set_cancellation_token(crate::core::FileId::from("active.bin"), token.clone());
     app.file_list_state.select(Some(1));
 
     handle_input(&mut app, key(KeyCode::Char('R')));
@@ -1106,7 +1104,7 @@ fn handle_main_input_alt_r_skips_never_started_file() {
 
     handle_input(&mut app, alt_key(KeyCode::Char('r')));
 
-    assert!(!app.verifying_files.contains("queued.bin"));
+    assert!(!app.is_verifying("queued.bin"));
     assert!(!app.verification_is_inflight("queued.bin"));
     assert_eq!(app.status, "Reverify unavailable for selected file");
     assert!(url_rx.try_recv().is_err());
@@ -1127,7 +1125,7 @@ fn handle_main_input_alt_r_clears_stale_verify_state_for_never_started_file() {
         }],
     );
     let file_id: crate::core::FileId = "queued.bin".to_string().into();
-    app.verifying_files.insert(file_id.clone());
+    app.set_verifying(file_id.clone(), true);
     app.mark_verification_inflight(file_id.clone());
     app.expand_package(package_id(
         "https://mega.nz/file/reverify",
@@ -1138,7 +1136,7 @@ fn handle_main_input_alt_r_clears_stale_verify_state_for_never_started_file() {
 
     handle_input(&mut app, alt_key(KeyCode::Char('r')));
 
-    assert!(!app.verifying_files.contains(&file_id));
+    assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
     let selected = app.visible_file(&file_id).unwrap();
     assert_eq!(selected.status, FileStatus::Queued);
@@ -1171,8 +1169,7 @@ fn handle_main_input_alt_r_pauses_active_file_for_reverify_without_retrying() {
         reused_bytes: 60,
         reused_chunks: 1,
     });
-    app.cancellation_tokens
-        .insert("active.bin".to_string().into(), token.clone());
+    app.set_cancellation_token(crate::core::FileId::from("active.bin"), token.clone());
     app.expand_package(package_id(
         "https://mega.nz/file/reverify",
         "https://mega.nz/file/reverify",
@@ -1183,7 +1180,7 @@ fn handle_main_input_alt_r_pauses_active_file_for_reverify_without_retrying() {
     handle_input(&mut app, alt_key(KeyCode::Char('R')));
 
     assert!(token.is_cancelled());
-    assert!(app.verifying_files.contains("active.bin"));
+    assert!(app.is_verifying("active.bin"));
     assert!(app.verification_is_inflight("active.bin"));
     assert_eq!(
         app.attempt_id("active.bin"),
@@ -1222,7 +1219,7 @@ fn handle_main_input_alt_r_pauses_active_file_for_reverify_without_retrying() {
         size: 100,
         attempt_id: crate::tui::event::DownloadAttemptId::new(1),
     });
-    assert!(!app.verifying_files.contains("active.bin"));
+    assert!(!app.is_verifying("active.bin"));
     assert!(!app.verification_is_inflight("active.bin"));
     assert_eq!(
         app.visible_file(&"active.bin".into()).unwrap().downloaded,
@@ -1257,7 +1254,7 @@ fn handle_main_input_alt_r_verifies_completed_file_instead_of_resume_sidecar() {
 
     handle_input(&mut app, alt_key(KeyCode::Char('r')));
 
-    assert!(app.verifying_files.contains("complete.bin"));
+    assert!(app.is_verifying("complete.bin"));
     assert!(app.verification_is_inflight("complete.bin"));
     assert_eq!(
         app.visible_file(&"complete.bin".into()).unwrap().downloaded,
@@ -1284,7 +1281,7 @@ fn handle_main_input_alt_r_verifies_completed_file_instead_of_resume_sidecar() {
         id: "complete.bin".to_string().into(),
         bytes: 100,
     });
-    assert!(!app.verifying_files.contains("complete.bin"));
+    assert!(!app.is_verifying("complete.bin"));
     assert!(!app.verification_is_inflight("complete.bin"));
     assert_eq!(
         app.visible_file(&"complete.bin".into()).unwrap().status,
@@ -1328,7 +1325,7 @@ fn handle_main_input_alt_r_on_package_verifies_all_files_by_kind() {
     for index in [0, 1, 4] {
         let file_id = crate::core::FileId::from(format!("file-{index}.bin").as_str());
         assert!(
-            app.verifying_files.contains(&file_id),
+            app.is_verifying(&file_id),
             "expected {file_id} to be verifying"
         );
         assert!(
@@ -1351,7 +1348,7 @@ fn handle_main_input_alt_r_on_package_verifies_all_files_by_kind() {
     );
     for index in [2, 3] {
         let file_id = crate::core::FileId::from(format!("file-{index}.bin").as_str());
-        assert!(!app.verifying_files.contains(&file_id));
+        assert!(!app.is_verifying(&file_id));
         assert!(!app.verification_is_inflight(&file_id));
     }
     assert!(matches!(

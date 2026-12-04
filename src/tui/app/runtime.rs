@@ -166,7 +166,11 @@ impl App {
                 .filter(|(_, run)| run.verification_inflight && run.blocks_shutdown)
                 .map(|(id, _)| id.clone()),
         );
-        pending.extend(self.cancellation_tokens.keys().cloned());
+        pending.extend(
+            self.cancellation_tokens_snapshot()
+                .into_iter()
+                .map(|(id, _)| id),
+        );
         pending.into_iter().collect()
     }
 
@@ -203,17 +207,17 @@ impl App {
     pub(crate) fn begin_shutdown(&mut self) -> bool {
         self.drain_token_messages();
         self.skip_nonblocking_shutdown_verifications();
-        self.shutdown_pending_files.clear();
+        self.clear_shutdown_pending();
         for id in self.active_shutdown_file_ids() {
             self.track_shutdown_pending_file(&id);
         }
         self.pause_downloads();
-        for (id, token) in self.cancellation_tokens.clone() {
+        for (id, token) in self.cancellation_tokens_snapshot() {
             token.cancel();
             self.track_shutdown_pending_file(&id);
         }
         self.download_task.request_stop();
-        !self.shutdown_pending_files.is_empty()
+        self.shutdown_pending_count() != 0
     }
 
     pub(crate) async fn await_download_task_stop(&mut self, timeout: Duration) {
@@ -658,11 +662,11 @@ impl App {
         }
         if self.paused {
             token.cancel();
-            if !self.shutdown_pending_files.contains(&file_id) {
+            if !self.is_shutdown_pending(&file_id) {
                 return;
             }
         }
-        self.cancellation_tokens.insert(file_id, token);
+        self.set_cancellation_token(file_id, token);
     }
 
     pub(crate) fn log_progress_summary(&mut self) {
@@ -830,14 +834,14 @@ impl App {
                 () = &mut shutdown_deadline, if shutdown_deadline_armed => {
                     log::error!(
                         "Shutdown deadline elapsed with {} file(s) still pending; forcing shutdown",
-                        self.shutdown_pending_files.len(),
+                        self.shutdown_pending_count(),
                     );
                     self.drain_token_messages();
-                    for token in self.cancellation_tokens.values() {
+                    for (_, token) in self.cancellation_tokens_snapshot() {
                         token.cancel();
                     }
-                    self.cancellation_tokens.clear();
-                    self.shutdown_pending_files.clear();
+                    self.clear_cancellation_tokens();
+                    self.clear_shutdown_pending();
                     break;
                 },
                 Some(message) = self.token_rx.recv(), if shutting_down => {
@@ -890,7 +894,7 @@ impl App {
             self.drain_token_messages();
             self.poll_session_persistence();
             self.poll_download_task().await;
-            if shutting_down && self.shutdown_pending_files.is_empty() {
+            if shutting_down && self.shutdown_pending_count() == 0 {
                 break;
             }
             if dashboard_dirty && let Some(state_tx) = state_tx {
@@ -949,7 +953,7 @@ mod tests {
         });
         let attempt_id = crate::tui::event::DownloadAttemptId::new(1);
         app.set_attempt_id(file_id.clone(), attempt_id);
-        app.reset_pending_files.insert(file_id.clone());
+        app.set_reset_pending(file_id.clone(), true);
 
         let token = CancellationToken::new();
         app.handle_token_message(TokenMessage {
@@ -959,7 +963,7 @@ mod tests {
         });
 
         assert!(!token.is_cancelled());
-        assert!(app.cancellation_tokens.contains_key(&file_id));
+        assert!(app.has_cancellation_token(&file_id));
     }
 
     #[tokio::test]
@@ -994,7 +998,7 @@ mod tests {
         });
 
         assert!(!token.is_cancelled());
-        assert!(app.cancellation_tokens.contains_key(&file_id));
+        assert!(app.has_cancellation_token(&file_id));
     }
 
     #[tokio::test]
@@ -1163,8 +1167,7 @@ mod tests {
         let (event_tx, _event_rx) = DownloadEventSender::channel();
         let mut app = App::new(9723, event_tx, true);
         let token = tokio_util::sync::CancellationToken::new();
-        app.cancellation_tokens
-            .insert("episode.bin".to_string().into(), token.clone());
+        app.set_cancellation_token(crate::core::FileId::from("episode.bin"), token.clone());
 
         let waiting = app.begin_shutdown();
 
@@ -1200,8 +1203,7 @@ mod tests {
             size: 128,
         });
         let token = tokio_util::sync::CancellationToken::new();
-        app.cancellation_tokens
-            .insert(file_id.clone(), token.clone());
+        app.set_cancellation_token(file_id.clone(), token.clone());
         let cancelled_id = file_id.clone();
         let (release_cancel_tx, release_cancel_rx) = oneshot::channel();
         tokio::spawn(async move {
@@ -1237,8 +1239,8 @@ mod tests {
             .expect("headless task should join");
 
         assert!(token.is_cancelled());
-        assert!(app.cancellation_tokens.is_empty());
-        assert!(app.shutdown_pending_files.is_empty());
+        assert!(!app.has_cancellation_tokens());
+        assert_eq!(app.shutdown_pending_count(), 0);
         assert!(app.paused);
     }
 
@@ -1289,8 +1291,7 @@ mod tests {
         let (_action_tx, mut action_rx) = mpsc::channel(64);
         let mut app = App::new(9723, event_tx, true);
         let token = tokio_util::sync::CancellationToken::new();
-        app.cancellation_tokens
-            .insert("episode.bin".into(), token.clone());
+        app.set_cancellation_token(crate::core::FileId::from("episode.bin"), token.clone());
 
         tokio::time::timeout(
             Duration::from_secs(1),
@@ -1306,7 +1307,7 @@ mod tests {
         .expect("shutdown should be bounded");
 
         assert!(token.is_cancelled());
-        assert!(app.shutdown_pending_files.is_empty());
+        assert_eq!(app.shutdown_pending_count(), 0);
     }
 
     #[tokio::test]
@@ -1391,8 +1392,8 @@ mod tests {
             .expect("headless task should join");
 
         assert!(token.is_cancelled());
-        assert!(app.shutdown_pending_files.is_empty());
-        assert!(app.cancellation_tokens.is_empty());
+        assert_eq!(app.shutdown_pending_count(), 0);
+        assert!(!app.has_cancellation_tokens());
         assert!(app.paused);
     }
 
@@ -1453,7 +1454,7 @@ mod tests {
 
         assert!(old_token.is_cancelled());
         assert!(!current_token.is_cancelled());
-        assert!(app.cancellation_tokens.contains_key(&file_id));
+        assert!(app.has_cancellation_token(&file_id));
 
         app.handle_file_complete_event(
             file_id.clone(),
@@ -1549,8 +1550,8 @@ mod tests {
             .expect("headless task should join");
 
         assert!(token.is_cancelled());
-        assert!(app.shutdown_pending_files.is_empty());
-        assert!(app.cancellation_tokens.is_empty());
+        assert_eq!(app.shutdown_pending_count(), 0);
+        assert!(!app.has_cancellation_tokens());
         assert!(app.paused);
     }
 
@@ -1939,7 +1940,7 @@ mod tests {
                 collision: None,
             },
         });
-        app.verifying_files.insert("file.bin".to_string().into());
+        app.set_verifying(crate::core::FileId::from("file.bin"), true);
         app.mark_verification_inflight("file.bin".to_string().into());
         app.set_verification_target(
             &"file.bin".to_string().into(),
@@ -1997,7 +1998,7 @@ mod tests {
 
         assert!(app.drain_download_events(&mut download_rx));
 
-        assert!(app.verifying_files.contains("file.bin"));
+        assert!(app.is_verifying("file.bin"));
         assert!(app.verification_is_inflight("file.bin"));
         assert_eq!(
             app.verification_run("file.bin")
@@ -2032,7 +2033,7 @@ mod tests {
                 collision: None,
             },
         });
-        app.verifying_files.insert("file.bin".to_string().into());
+        app.set_verifying(crate::core::FileId::from("file.bin"), true);
         app.mark_verification_inflight("file.bin".to_string().into());
         app.set_verification_target(
             &"file.bin".to_string().into(),
@@ -2050,7 +2051,7 @@ mod tests {
             .expect("verification skip should send");
 
         assert!(app.drain_download_events(&mut download_rx));
-        assert!(!app.verifying_files.contains("file.bin"));
+        assert!(!app.is_verifying("file.bin"));
         assert!(!app.verification_is_inflight("file.bin"));
     }
 
@@ -2155,7 +2156,7 @@ mod tests {
             token: tokio_util::sync::CancellationToken::new(),
         });
 
-        assert!(!app.cancellation_tokens.contains_key(&file_id));
+        assert!(!app.has_cancellation_token(&file_id));
         assert!(!app.begin_shutdown());
     }
 
