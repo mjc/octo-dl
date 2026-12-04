@@ -769,7 +769,7 @@ impl App {
             let _ = self.persist_session(session);
             return Some(result);
         }
-        if !self.validate_session_for_persistence(&session) {
+        if self.prepare_session_persist(&session).is_none() {
             return Some(result);
         }
         self.core_state = state_from_snapshot(&session);
@@ -985,7 +985,8 @@ impl App {
                     .map(|boxed| *boxed)
                     .or_else(|| self.session_snapshot());
                 if let Some(session) = snapshot {
-                    self.persist_session_now(session);
+                    let path = session.state_path();
+                    self.persist_session_now(session, path);
                 }
             }
             super::PendingSessionPersistence::Remove(path) => {
@@ -998,40 +999,38 @@ impl App {
         }
     }
 
-    fn persist_session_now(&mut self, session: SessionSnapshot) {
+    fn persist_session_now(&mut self, session: SessionSnapshot, path: std::path::PathBuf) {
         #[cfg(test)]
         {
             self.session_persist_count += 1;
         }
         self.core_state.session_meta = SessionAdapter::meta(&session);
         self.session_active = true;
-        let path = session.state_path();
         self.session_persistence.save(session, path);
     }
 
-    fn validate_session_for_persistence(&mut self, session: &SessionSnapshot) -> bool {
-        if let Err(error) = validate_snapshot(session)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    fn prepare_session_persist(&mut self, session: &SessionSnapshot) -> Option<std::path::PathBuf> {
+        if !session_is_empty(session)
+            && let Err(error) = validate_snapshot(session)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         {
             log::error!("Failed to save session {}: {error}", session.id);
             self.set_alert_status(format!("Failed to save session: {error}"));
-            return false;
+            return None;
         }
-        true
+        Some(session.state_path())
     }
 
     pub(super) fn persist_session_deferred(&mut self, session: SessionSnapshot) -> bool {
-        let path = session.state_path();
+        let Some(path) = self.prepare_session_persist(&session) else {
+            return false;
+        };
         if session_is_empty(&session) {
             self.core_state.session_meta = SessionAdapter::meta(&session);
             self.session_active = true;
             self.pending_core_state_session_persistence = false;
             self.pending_session_persistence = Some(super::PendingSessionPersistence::Remove(path));
             return true;
-        }
-
-        if !self.validate_session_for_persistence(&session) {
-            return false;
         }
 
         let queued_at = match self.pending_session_persistence.take() {
@@ -1058,8 +1057,10 @@ impl App {
         }
 
         self.pending_core_state_session_persistence = false;
+        let Some(path) = self.prepare_session_persist(&session) else {
+            return false;
+        };
         if session_is_empty(&session) {
-            let path = session.state_path();
             self.core_state.session_meta = SessionAdapter::meta(&session);
             self.session_active = true;
             #[cfg(test)]
@@ -1070,10 +1071,7 @@ impl App {
             return true;
         }
 
-        if !self.validate_session_for_persistence(&session) {
-            return false;
-        }
-        self.persist_session_now(session);
+        self.persist_session_now(session, path);
         true
     }
 }
