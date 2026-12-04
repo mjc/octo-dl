@@ -54,10 +54,7 @@ impl App {
         let attempt_id = self.bump_file_attempt_id(id);
         debug_assert_eq!(attempt_id.raw(), operation_id.raw());
         self.verifying_files.insert(id.clone());
-        self.verification_inflight_files.insert(id.clone());
-        self.verification_operation_ids
-            .insert(id.clone(), operation_id);
-        self.verification_targets.insert(id.clone(), target);
+        self.track_verification_run(id, Some(operation_id), Some(target), false);
         self.apply_core_event(CoreEvent::FileVerificationStarted {
             file_id: id.clone(),
         });
@@ -95,15 +92,12 @@ impl App {
     fn clear_verification_state(&mut self, id: &FileId) {
         self.verifying_files.remove(id);
         self.retire_inflight_verification(id);
-        self.verification_operation_ids.remove(id);
         self.startup_resume_pending_files.remove(id);
         self.reverify_pending_files.remove(id);
     }
 
     fn retire_inflight_verification(&mut self, id: &FileId) {
-        self.verification_inflight_files.remove(id);
-        self.verification_targets.remove(id);
-        self.shutdown_blocking_verifications.remove(id);
+        self.clear_verification_run(id);
     }
 
     fn verification_operation_matches(
@@ -111,8 +105,8 @@ impl App {
         id: &FileId,
         operation_id: VerificationOperationId,
     ) -> bool {
-        self.verification_inflight_files.contains(id)
-            && self.verification_operation_ids.get(id).copied() == Some(operation_id)
+        self.verification_run(id)
+            .is_some_and(|run| run.operation_id == Some(operation_id))
     }
 
     pub(crate) fn forget_visible_file(&mut self, id: &FileId) {
@@ -335,8 +329,7 @@ impl App {
     pub(crate) fn handle_scope_error_event(&mut self, scope: String, error: String) {
         log::error!("Download error: {scope}: {error}");
         let scope_id = FileId::from(scope.as_str());
-        if self.core_state.files.contains_key(&scope_id)
-            && self.verification_inflight_files.contains(&scope_id)
+        if self.core_state.files.contains_key(&scope_id) && self.verification_is_inflight(&scope_id)
         {
             self.clear_verification_state(&scope_id);
             self.apply_core_event(CoreEvent::FileFailed {
@@ -490,12 +483,12 @@ impl App {
             return;
         }
         self.verifying_files.insert(id.clone());
-        self.verification_inflight_files.insert(id.clone());
-        self.verification_operation_ids
-            .insert(id.clone(), VerificationOperationId::new(attempt_id.raw()));
-        self.shutdown_blocking_verifications.insert(id.clone());
-        self.verification_targets
-            .insert(id.clone(), VerificationTarget::Resume);
+        self.track_verification_run(
+            &id,
+            Some(VerificationOperationId::new(attempt_id.raw())),
+            Some(VerificationTarget::Resume),
+            true,
+        );
         self.apply_core_event(CoreEvent::FileVerificationStarted {
             file_id: id.clone(),
         });
@@ -533,11 +526,14 @@ impl App {
             log::info!("Ignoring verification progress for non-verifying file: {id}");
             return;
         }
-        if !self.verification_inflight_files.contains(&id) {
+        if !self.verification_is_inflight(&id) {
             log::info!("Ignoring verification progress for skipped file: {id}");
             return;
         }
-        if !self.verification_targets.contains_key(&id) {
+        if self
+            .verification_run(&id)
+            .is_none_or(|run| run.target.is_none())
+        {
             log::info!("Ignoring verification progress without target: {id}");
             return;
         }
@@ -594,9 +590,7 @@ impl App {
     }
 
     pub(crate) fn handle_resume_reverified_event(&mut self, id: FileId, chunks: usize, bytes: u64) {
-        if self.reset_is_waiting_for_new_attempt(&id)
-            || !self.verification_inflight_files.contains(&id)
-        {
+        if self.reset_is_waiting_for_new_attempt(&id) || !self.verification_is_inflight(&id) {
             log::info!("Ignoring stale resume reverify for {id}");
             return;
         }
@@ -638,9 +632,7 @@ impl App {
     }
 
     pub(crate) fn handle_completed_file_verified_event(&mut self, id: FileId, bytes: u64) {
-        if self.reset_is_waiting_for_new_attempt(&id)
-            || !self.verification_inflight_files.contains(&id)
-        {
+        if self.reset_is_waiting_for_new_attempt(&id) || !self.verification_is_inflight(&id) {
             log::info!("Ignoring stale completed-file verification for {id}");
             return;
         }
@@ -691,9 +683,7 @@ impl App {
     }
 
     pub(crate) fn handle_verification_skipped_event(&mut self, id: FileId, completed: bool) {
-        if self.reset_is_waiting_for_new_attempt(&id)
-            || !self.verification_inflight_files.contains(&id)
-        {
+        if self.reset_is_waiting_for_new_attempt(&id) || !self.verification_is_inflight(&id) {
             log::info!("Ignoring stale verification skip for {id}");
             return;
         }

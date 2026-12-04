@@ -1449,9 +1449,8 @@ mod tests {
         );
         let file_id: FileId = "file.bin".into();
         app.verifying_files.insert(file_id.clone());
-        app.verification_inflight_files.insert(file_id.clone());
-        app.verification_targets
-            .insert(file_id, crate::tui::app::VerificationTarget::Resume);
+        app.mark_verification_inflight(file_id.clone());
+        app.set_verification_target(&file_id, crate::tui::app::VerificationTarget::Resume);
 
         assert_borrowed_json_matches_owned_state(&app, DashboardUiMode::Attached, true);
         assert_borrowed_postcard_matches_owned_state(&app, DashboardUiMode::Attached, true);
@@ -1584,14 +1583,13 @@ mod tests {
 
         assert_eq!(state.files[0].status, DashboardFileStatus::Queued);
 
-        app.verification_inflight_files
-            .insert("file.bin".to_string().into());
+        app.mark_verification_inflight("file.bin".to_string().into());
         let state = app.dashboard_state(DashboardUiMode::Tui, false);
 
         assert_eq!(state.files[0].status, DashboardFileStatus::Queued);
 
-        app.verification_targets.insert(
-            "file.bin".to_string().into(),
+        app.set_verification_target(
+            &"file.bin".to_string().into(),
             crate::tui::app::VerificationTarget::Resume,
         );
         let state = app.dashboard_state(DashboardUiMode::Tui, false);
@@ -1618,8 +1616,7 @@ mod tests {
             },
         });
         app.verifying_files.insert("file.bin".to_string().into());
-        app.verification_inflight_files
-            .insert("file.bin".to_string().into());
+        app.mark_verification_inflight("file.bin".to_string().into());
 
         let state = app.dashboard_state(DashboardUiMode::Tui, false);
 

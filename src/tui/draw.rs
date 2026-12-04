@@ -567,9 +567,8 @@ mod tests {
         });
         let verifying_id: crate::core::FileId = "two.bin".to_string().into();
         app.verifying_files.insert(verifying_id.clone());
-        app.verification_inflight_files.insert(verifying_id.clone());
-        app.verification_targets
-            .insert(verifying_id, crate::tui::app::VerificationTarget::Resume);
+        app.mark_verification_inflight(verifying_id.clone());
+        app.set_verification_target(&verifying_id, crate::tui::app::VerificationTarget::Resume);
 
         let stats = PackageDisplayStats::new(&app, package_id);
 
@@ -1028,9 +1027,8 @@ mod tests {
             status: FileStatus::Queued,
         });
         app.verifying_files.insert(file_id.clone());
-        app.verification_inflight_files.insert(file_id.clone());
-        app.verification_targets
-            .insert(file_id, crate::tui::app::VerificationTarget::Resume);
+        app.mark_verification_inflight(file_id.clone());
+        app.set_verification_target(&file_id, crate::tui::app::VerificationTarget::Resume);
 
         let buffer = render_buffer(&mut app, 100, 24);
         let area = buffer.area;
@@ -1067,7 +1065,7 @@ mod tests {
             status: FileStatus::Queued,
         });
         app.verifying_files.insert(file_id.clone());
-        app.verification_inflight_files.insert(file_id);
+        app.mark_verification_inflight(file_id);
 
         let buffer = render_buffer(&mut app, 100, 24);
 
@@ -1129,9 +1127,8 @@ mod tests {
             file_id: file_id.clone(),
         });
         app.verifying_files.insert(file_id.clone());
-        app.verification_inflight_files.insert(file_id.clone());
-        app.verification_targets
-            .insert(file_id, crate::tui::app::VerificationTarget::Completed);
+        app.mark_verification_inflight(file_id.clone());
+        app.set_verification_target(&file_id, crate::tui::app::VerificationTarget::Completed);
 
         let buffer = render_buffer(&mut app, 100, 24);
 

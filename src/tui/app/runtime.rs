@@ -160,34 +160,37 @@ impl App {
                 .filter(super::state::VisibleFileRef::is_downloading)
                 .map(|file| file.id().clone()),
         );
-        pending.extend(self.shutdown_blocking_verifications.iter().cloned());
+        pending.extend(
+            self.verification_runs
+                .iter()
+                .filter(|(_, run)| run.blocks_shutdown)
+                .map(|(id, _)| id.clone()),
+        );
         pending.extend(self.cancellation_tokens.keys().cloned());
         pending.into_iter().collect()
     }
 
     fn skip_nonblocking_shutdown_verifications(&mut self) {
         let file_ids = self
-            .verification_inflight_files
+            .verification_runs
             .iter()
-            .filter(|id| !self.shutdown_blocking_verifications.contains(*id))
-            .cloned()
+            .filter(|(_, run)| !run.blocks_shutdown)
+            .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         for id in file_ids {
-            let completed =
-                self.verification_targets.get(&id) == Some(&super::VerificationTarget::Completed);
+            let completed = self
+                .verification_run(&id)
+                .is_some_and(|run| run.target == Some(super::VerificationTarget::Completed));
             self.handle_verification_skipped_event(id, completed);
         }
     }
 
     pub(crate) fn skip_all_shutdown_verifications(&mut self) {
-        let file_ids = self
-            .verification_inflight_files
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>();
+        let file_ids = self.verification_runs.keys().cloned().collect::<Vec<_>>();
         for id in file_ids {
-            let completed =
-                self.verification_targets.get(&id) == Some(&super::VerificationTarget::Completed);
+            let completed = self
+                .verification_run(&id)
+                .is_some_and(|run| run.target == Some(super::VerificationTarget::Completed));
             self.handle_verification_skipped_event(id, completed);
         }
     }
@@ -716,7 +719,10 @@ impl App {
 
     pub(crate) fn has_active_dashboard_transfer(&self) -> bool {
         self.iter_visible_files().any(|file| file.is_downloading())
-            || !self.verification_targets.is_empty()
+            || self
+                .verification_runs
+                .values()
+                .any(|run| run.target.is_some())
     }
 
     pub(crate) fn handle_terminal_tick(
@@ -1929,10 +1935,9 @@ mod tests {
             },
         });
         app.verifying_files.insert("file.bin".to_string().into());
-        app.verification_inflight_files
-            .insert("file.bin".to_string().into());
-        app.verification_targets.insert(
-            "file.bin".to_string().into(),
+        app.mark_verification_inflight("file.bin".to_string().into());
+        app.set_verification_target(
+            &"file.bin".to_string().into(),
             crate::tui::app::VerificationTarget::Resume,
         );
         app.apply_core_event(crate::core::CoreEvent::FileVerificationStarted {
@@ -1988,9 +1993,10 @@ mod tests {
         assert!(app.drain_download_events(&mut download_rx));
 
         assert!(app.verifying_files.contains("file.bin"));
-        assert!(app.verification_inflight_files.contains("file.bin"));
+        assert!(app.verification_is_inflight("file.bin"));
         assert_eq!(
-            app.verification_targets.get("file.bin"),
+            app.verification_run("file.bin")
+                .and_then(|run| run.target.as_ref()),
             Some(&crate::tui::app::VerificationTarget::Resume)
         );
         let file = app
@@ -2022,10 +2028,9 @@ mod tests {
             },
         });
         app.verifying_files.insert("file.bin".to_string().into());
-        app.verification_inflight_files
-            .insert("file.bin".to_string().into());
-        app.verification_targets.insert(
-            "file.bin".to_string().into(),
+        app.mark_verification_inflight("file.bin".to_string().into());
+        app.set_verification_target(
+            &"file.bin".to_string().into(),
             crate::tui::app::VerificationTarget::Resume,
         );
         app.apply_core_event(crate::core::CoreEvent::FileVerificationStarted {
@@ -2041,7 +2046,7 @@ mod tests {
 
         assert!(app.drain_download_events(&mut download_rx));
         assert!(!app.verifying_files.contains("file.bin"));
-        assert!(!app.verification_inflight_files.contains("file.bin"));
+        assert!(!app.verification_is_inflight("file.bin"));
     }
 
     #[test]

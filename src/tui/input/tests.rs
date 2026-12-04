@@ -31,10 +31,7 @@ fn assert_verification_state(
     verification_inflight: bool,
 ) {
     assert!(app.verifying_files.contains(file_id));
-    assert_eq!(
-        app.verification_inflight_files.contains(file_id),
-        verification_inflight
-    );
+    assert_eq!(app.verification_is_inflight(file_id), verification_inflight);
     assert_eq!(
         app.visible_file(&file_id.into()).unwrap().downloaded,
         downloaded
@@ -1110,7 +1107,7 @@ fn handle_main_input_alt_r_skips_never_started_file() {
     handle_input(&mut app, alt_key(KeyCode::Char('r')));
 
     assert!(!app.verifying_files.contains("queued.bin"));
-    assert!(!app.verification_inflight_files.contains("queued.bin"));
+    assert!(!app.verification_is_inflight("queued.bin"));
     assert_eq!(app.status, "Reverify unavailable for selected file");
     assert!(url_rx.try_recv().is_err());
 }
@@ -1131,7 +1128,7 @@ fn handle_main_input_alt_r_clears_stale_verify_state_for_never_started_file() {
     );
     let file_id: crate::core::FileId = "queued.bin".to_string().into();
     app.verifying_files.insert(file_id.clone());
-    app.verification_inflight_files.insert(file_id.clone());
+    app.mark_verification_inflight(file_id.clone());
     app.expand_package(package_id(
         "https://mega.nz/file/reverify",
         "https://mega.nz/file/reverify",
@@ -1142,7 +1139,7 @@ fn handle_main_input_alt_r_clears_stale_verify_state_for_never_started_file() {
     handle_input(&mut app, alt_key(KeyCode::Char('r')));
 
     assert!(!app.verifying_files.contains(&file_id));
-    assert!(!app.verification_inflight_files.contains(&file_id));
+    assert!(!app.verification_is_inflight(&file_id));
     let selected = app.visible_file(&file_id).unwrap();
     assert_eq!(selected.status, FileStatus::Queued);
     assert_eq!(selected.downloaded, 0);
@@ -1187,7 +1184,7 @@ fn handle_main_input_alt_r_pauses_active_file_for_reverify_without_retrying() {
 
     assert!(token.is_cancelled());
     assert!(app.verifying_files.contains("active.bin"));
-    assert!(app.verification_inflight_files.contains("active.bin"));
+    assert!(app.verification_is_inflight("active.bin"));
     assert_eq!(
         app.file_attempt_ids.get("active.bin"),
         Some(&crate::tui::event::DownloadAttemptId::new(1)),
@@ -1226,7 +1223,7 @@ fn handle_main_input_alt_r_pauses_active_file_for_reverify_without_retrying() {
         attempt_id: crate::tui::event::DownloadAttemptId::new(1),
     });
     assert!(!app.verifying_files.contains("active.bin"));
-    assert!(!app.verification_inflight_files.contains("active.bin"));
+    assert!(!app.verification_is_inflight("active.bin"));
     assert_eq!(
         app.visible_file(&"active.bin".into()).unwrap().downloaded,
         70,
@@ -1261,7 +1258,7 @@ fn handle_main_input_alt_r_verifies_completed_file_instead_of_resume_sidecar() {
     handle_input(&mut app, alt_key(KeyCode::Char('r')));
 
     assert!(app.verifying_files.contains("complete.bin"));
-    assert!(app.verification_inflight_files.contains("complete.bin"));
+    assert!(app.verification_is_inflight("complete.bin"));
     assert_eq!(
         app.visible_file(&"complete.bin".into()).unwrap().downloaded,
         0,
@@ -1288,7 +1285,7 @@ fn handle_main_input_alt_r_verifies_completed_file_instead_of_resume_sidecar() {
         bytes: 100,
     });
     assert!(!app.verifying_files.contains("complete.bin"));
-    assert!(!app.verification_inflight_files.contains("complete.bin"));
+    assert!(!app.verification_is_inflight("complete.bin"));
     assert_eq!(
         app.visible_file(&"complete.bin".into()).unwrap().status,
         FileStatus::Complete
@@ -1335,7 +1332,7 @@ fn handle_main_input_alt_r_on_package_verifies_all_files_by_kind() {
             "expected {file_id} to be verifying"
         );
         assert!(
-            app.verification_inflight_files.contains(&file_id),
+            app.verification_is_inflight(&file_id),
             "expected {file_id} to accept verification progress"
         );
     }
@@ -1355,7 +1352,7 @@ fn handle_main_input_alt_r_on_package_verifies_all_files_by_kind() {
     for index in [2, 3] {
         let file_id = crate::core::FileId::from(format!("file-{index}.bin").as_str());
         assert!(!app.verifying_files.contains(&file_id));
-        assert!(!app.verification_inflight_files.contains(&file_id));
+        assert!(!app.verification_is_inflight(&file_id));
     }
     assert!(matches!(
         url_rx.try_recv().unwrap(),

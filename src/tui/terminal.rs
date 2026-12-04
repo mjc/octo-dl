@@ -571,8 +571,11 @@ mod tests {
         assert!(shutting_down);
         assert!(app.shutdown_pending_files.is_empty());
         assert!(!app.verifying_files.contains(&file_id));
-        assert!(!app.verification_inflight_files.contains(&file_id));
-        assert!(!app.shutdown_blocking_verifications.contains(&file_id));
+        assert!(!app.verification_is_inflight(&file_id));
+        assert!(
+            !app.verification_run(&file_id)
+                .is_some_and(|run| run.blocks_shutdown)
+        );
 
         let latest_during_shutdown =
             crate::core::SessionSnapshot::latest().expect("session should be saved");
@@ -654,9 +657,8 @@ mod tests {
             },
         });
         app.verifying_files.insert(file_id.clone());
-        app.verification_inflight_files.insert(file_id.clone());
-        app.verification_targets
-            .insert(file_id.clone(), VerificationTarget::Resume);
+        app.mark_verification_inflight(file_id.clone());
+        app.set_verification_target(&file_id, VerificationTarget::Resume);
         app.apply_core_event(CoreEvent::FileVerificationStarted {
             file_id: file_id.clone(),
         });
@@ -673,7 +675,7 @@ mod tests {
         assert!(shutting_down);
         assert!(app.shutdown_pending_files.is_empty());
         assert!(!app.verifying_files.contains(&file_id));
-        assert!(!app.verification_inflight_files.contains(&file_id));
+        assert!(!app.verification_is_inflight(&file_id));
 
         let latest = crate::core::SessionSnapshot::latest().expect("session should be saved");
         let file = latest
@@ -724,7 +726,10 @@ mod tests {
         assert!(shutting_down);
         assert!(app.shutdown_pending_files.is_empty());
         assert!(!app.verifying_files.contains(&file_id));
-        assert!(!app.verification_inflight_files.contains(&file_id));
-        assert!(!app.shutdown_blocking_verifications.contains(&file_id));
+        assert!(!app.verification_is_inflight(&file_id));
+        assert!(
+            !app.verification_run(&file_id)
+                .is_some_and(|run| run.blocks_shutdown)
+        );
     }
 }

@@ -26,7 +26,9 @@ mod tests;
 #[path = "app/types.rs"]
 mod types;
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -67,6 +69,13 @@ pub type FileUiMap = FxHashMap<FileId, FileUiState>;
 pub type FileIdSet = FxHashSet<FileId>;
 pub type ExpandedPackages = FxHashSet<PackageId>;
 pub type FileIdMap<V> = FxHashMap<FileId, V>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VerificationRun {
+    pub operation_id: Option<super::event::VerificationOperationId>,
+    pub target: Option<VerificationTarget>,
+    pub blocks_shutdown: bool,
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct VisibleRowsCacheKey {
@@ -168,7 +177,6 @@ pub struct App {
     // Cancellation tokens for active downloads (maps file path to token)
     pub cancellation_tokens: FileIdMap<CancellationToken>,
     pub(crate) shutdown_pending_files: FileIdSet,
-    pub(crate) shutdown_blocking_verifications: FileIdSet,
     // Per-file download attempt IDs for retry/reset flows
     pub file_attempt_ids: HashMap<FileId, super::event::DownloadAttemptId>,
     // Files reset from the UI — used to suppress stale terminal events from the old attempt
@@ -180,9 +188,7 @@ pub struct App {
     // Files currently running an explicit verification pass.
     pub verifying_files: FileIdSet,
     // Files allowed to accept verification progress callbacks.
-    pub(crate) verification_inflight_files: FileIdSet,
-    pub(crate) verification_operation_ids: FxHashMap<FileId, super::event::VerificationOperationId>,
-    pub(crate) verification_targets: FileIdMap<VerificationTarget>,
+    pub(crate) verification_runs: FileIdMap<VerificationRun>,
     // Session
     session_active: bool,
     pub(crate) session_persistence: SessionPersistence,
@@ -212,6 +218,69 @@ pub struct App {
 }
 
 impl App {
+    pub(crate) fn track_verification_run(
+        &mut self,
+        id: &FileId,
+        operation_id: Option<super::event::VerificationOperationId>,
+        target: Option<VerificationTarget>,
+        blocks_shutdown: bool,
+    ) {
+        self.verification_runs.insert(
+            id.clone(),
+            VerificationRun {
+                operation_id,
+                target,
+                blocks_shutdown,
+            },
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_verification_inflight(&mut self, id: FileId) {
+        self.verification_runs.entry(id).or_default();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_verification_target(&mut self, id: &FileId, target: VerificationTarget) {
+        self.verification_runs.entry(id.clone()).or_default().target = Some(target);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_verification_operation(
+        &mut self,
+        id: &FileId,
+        operation_id: super::event::VerificationOperationId,
+    ) {
+        self.verification_runs
+            .entry(id.clone())
+            .or_default()
+            .operation_id = Some(operation_id);
+    }
+
+    pub(crate) fn clear_verification_run<Q>(&mut self, id: &Q)
+    where
+        FileId: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.verification_runs.remove(id);
+    }
+
+    pub(crate) fn verification_run<Q>(&self, id: &Q) -> Option<&VerificationRun>
+    where
+        FileId: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.verification_runs.get(id)
+    }
+
+    pub(crate) fn verification_is_inflight<Q>(&self, id: &Q) -> bool
+    where
+        FileId: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.verification_runs.contains_key(id)
+    }
+
     fn url_has_remaining_work(&self, url: &str) -> bool {
         let mut saw_file_for_url = false;
         for file in self.core_state.files.values() {
@@ -573,7 +642,9 @@ impl App {
     }
 
     pub(crate) fn is_verification_active(&self, id: &FileId) -> bool {
-        self.verification_targets.contains_key(id) && self.verification_inflight_files.contains(id)
+        self.verification_runs
+            .get(id)
+            .is_some_and(|run| run.target.is_some())
     }
 }
 
