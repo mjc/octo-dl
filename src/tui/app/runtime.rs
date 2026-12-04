@@ -271,17 +271,16 @@ impl App {
 
     fn flush_pending_progress_events(
         &mut self,
-        pending_progress: &mut Vec<(
-            FileId,
+        pending_progress: &mut indexmap::IndexMap<
+            (FileId, super::super::event::DownloadAttemptId),
             crate::core::ProgressDelta,
-            super::super::event::DownloadAttemptId,
-        )>,
+        >,
     ) -> bool {
         if pending_progress.is_empty() {
             return false;
         }
 
-        for (id, delta, attempt_id) in pending_progress.drain(..) {
+        for ((id, attempt_id), delta) in pending_progress.drain(..) {
             self.handle_file_progress_event(id, delta, attempt_id);
         }
 
@@ -600,11 +599,10 @@ impl App {
         self.event_tx.flush_lifecycle_events();
         let dashboard_dirty = self.with_deferred_batch_updates(|app| {
             let mut handled = false;
-            let mut pending_progress: Vec<(
-                FileId,
+            let mut pending_progress: indexmap::IndexMap<
+                (FileId, super::super::event::DownloadAttemptId),
                 crate::core::ProgressDelta,
-                super::super::event::DownloadAttemptId,
-            )> = Vec::new();
+            > = indexmap::IndexMap::new();
             for _ in 0..MAX_DOWNLOAD_EVENTS_PER_TICK {
                 let Ok(event) = download_rx.try_recv() else {
                     break;
@@ -615,15 +613,10 @@ impl App {
                         delta,
                         attempt_id,
                     } => {
-                        if let Some((_, pending_delta, _)) = pending_progress.iter_mut().find(
-                            |(pending_id, _, pending_attempt_id)| {
-                                pending_id == &id && *pending_attempt_id == attempt_id
-                            },
-                        ) {
-                            *pending_delta = pending_delta.saturating_add(delta);
-                        } else {
-                            pending_progress.push((id, delta, attempt_id));
-                        }
+                        pending_progress
+                            .entry((id, attempt_id))
+                            .and_modify(|pending| *pending = pending.saturating_add(delta))
+                            .or_insert(delta);
                         handled = true;
                     }
                     other => {
