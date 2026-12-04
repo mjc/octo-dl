@@ -12,7 +12,9 @@ use super::collect::{
     resolve_source_collisions,
 };
 use super::inspect::{InspectedLocalFile, inspect_local_file as inspect_local_file_with_fs};
-use super::path::{DownloadRoot, RelativeOutputPath, has_reserved_artifact_name};
+use super::path::{
+    DownloadRoot, RelativeOutputPath, ValidatedOutputPath, has_reserved_artifact_name,
+};
 use super::sidecar;
 
 /// Fetches public-link metadata with a fresh anonymous MEGA client.
@@ -75,35 +77,39 @@ impl<F: FileSystem> Downloader<F> {
 
     /// Validates a configured relative output path without allowing it to
     /// escape the configured download root.
-    pub(super) fn validate_output_path(&self, path: &str) -> Result<()> {
+    pub(super) fn validate_output_path(&self, path: &str) -> Result<ValidatedOutputPath> {
         if has_reserved_artifact_name(std::path::Path::new(path)) {
             return Err(Error::Download(
                 "output path uses a reserved download artifact name".into(),
             ));
         }
         let Some(root) = self.config.path.as_deref() else {
-            return Ok(());
+            return Ok(ValidatedOutputPath::Direct(std::path::PathBuf::from(path)));
         };
         let root = DownloadRoot::new(root).map_err(|message| Error::Download(message.into()))?;
         let output =
             RelativeOutputPath::new(path).map_err(|message| Error::Download(message.into()))?;
         root.validate_existing_ancestors(&output)
             .map_err(|error| Error::Download(error.to_string()))?;
-        Ok(())
+        Ok(ValidatedOutputPath::Relative(output))
     }
 
     pub(super) fn resolve_output_path_for_direct_io(
         &self,
-        path: &str,
+        path: &ValidatedOutputPath,
     ) -> Result<std::path::PathBuf> {
-        let Some(root) = self.config.path.as_deref() else {
-            return Ok(std::path::PathBuf::from(path));
-        };
-        let root = DownloadRoot::new(root).map_err(|message| Error::Download(message.into()))?;
-        let output =
-            RelativeOutputPath::new(path).map_err(|message| Error::Download(message.into()))?;
-        root.resolve_absolute(&output)
-            .map_err(|error| Error::Download(error.to_string()))
+        match path {
+            ValidatedOutputPath::Direct(_) => Ok(path.as_path().to_path_buf()),
+            ValidatedOutputPath::Relative(path) => {
+                let root = self.config.path.as_deref().ok_or_else(|| {
+                    Error::Download("validated relative output path has no download root".into())
+                })?;
+                let root =
+                    DownloadRoot::new(root).map_err(|message| Error::Download(message.into()))?;
+                root.resolve_absolute(path)
+                    .map_err(|error| Error::Download(error.to_string()))
+            }
+        }
     }
 
     /// Creates a new downloader with a custom file system implementation.
@@ -212,6 +218,10 @@ mod tests {
                 .is_err(),
             "a path resolving through a symlink outside the configured root must be rejected"
         );
+        let valid_path = downloader
+            .validate_output_path("nested/payload.bin")
+            .expect("safe relative path should be accepted");
+        assert_eq!(valid_path.as_path(), Path::new("nested/payload.bin"));
     }
 
     #[cfg(unix)]

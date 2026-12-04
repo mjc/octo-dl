@@ -38,9 +38,9 @@ impl<F: FileSystem> Downloader<F> {
         progress: Option<&dyn DownloadProgress>,
     ) -> Result<ResumeReverify> {
         self.validate_config()?;
-        self.validate_output_path(path)?;
+        let validated_output_path = self.validate_output_path(path)?;
         let direct_output_path = self
-            .resolve_output_path_for_direct_io(path)?
+            .resolve_output_path_for_direct_io(&validated_output_path)?
             .to_string_lossy()
             .into_owned();
         let part_path = part_path(&direct_output_path);

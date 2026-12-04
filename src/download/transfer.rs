@@ -75,7 +75,7 @@ impl<F: FileSystem> Downloader<F> {
         // A configured root makes the caller's output name a relative,
         // trusted path. With no configured root, preserve the historical
         // direct-path API for library callers.
-        self.validate_output_path(path)?;
+        let validated_output_path = self.validate_output_path(path)?;
         if let Some(stats) = self.complete_existing_file(node, path, progress).await? {
             return Ok(stats);
         }
@@ -83,7 +83,7 @@ impl<F: FileSystem> Downloader<F> {
         self.ensure_parent_dir(path).await?;
         progress.on_file_start(path, node.size());
 
-        let direct_output_path = self.resolve_output_path_for_direct_io(path)?;
+        let direct_output_path = self.resolve_output_path_for_direct_io(&validated_output_path)?;
         let direct_output_path = direct_output_path.to_string_lossy();
         let pp = part_path(&direct_output_path);
         let sp = sidecar_path(&direct_output_path);

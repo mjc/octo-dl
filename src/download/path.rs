@@ -100,6 +100,22 @@ impl RelativeOutputPath {
     }
 }
 
+/// An output path that has passed reserved-name and configured-root checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ValidatedOutputPath {
+    Direct(PathBuf),
+    Relative(RelativeOutputPath),
+}
+
+impl ValidatedOutputPath {
+    pub(super) fn as_path(&self) -> &Path {
+        match self {
+            Self::Direct(path) => path,
+            Self::Relative(path) => path.as_path(),
+        }
+    }
+}
+
 pub fn resolve_output_path_under_root(root: &Path, path: &str) -> std::io::Result<PathBuf> {
     let root = DownloadRoot::new(root.to_path_buf())
         .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
