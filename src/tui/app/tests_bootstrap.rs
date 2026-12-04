@@ -150,8 +150,7 @@ fn persist_login_credentials_creates_default_config_file() {
 
     let saved = ServiceConfig::load(&config_path).expect("config should load");
     assert!(saved.credentials.encrypted);
-    let key = crate::config::CredentialKey::decode(saved.credential_key.as_deref().unwrap())
-        .expect("credential key should load");
+    let key = saved.credential_key.expect("credential key should load");
     let (email, password, mfa) = saved
         .credentials
         .decrypt_if_needed_with_key(&key)
@@ -178,10 +177,7 @@ fn new_without_explicit_config_loads_default_saved_credentials() {
     };
     config.download.path = Some(dir.path().join("downloads").display().to_string());
     config.download.path = Some(dir.path().join("downloads").to_string_lossy().into_owned());
-    let key = crate::config::CredentialKey::decode(
-        config.credential_key.as_deref().expect("config key exists"),
-    )
-    .expect("config key should decode");
+    let key = config.credential_key.expect("config key exists");
     config.credentials.encrypt_in_place_with_key(&key);
     config.save(&config_path).expect("config should save");
 
@@ -231,20 +227,14 @@ fn persist_login_credentials_preserves_existing_credentials_when_only_session_ch
         saved_session: None,
     };
     config.download.path = Some(dir.path().join("downloads").display().to_string());
-    let key = crate::config::CredentialKey::decode(
-        config.credential_key.as_deref().expect("config key exists"),
-    )
-    .expect("config key should decode");
+    let key = config.credential_key.expect("config key exists");
     config.credentials.encrypt_in_place_with_key(&key);
     config.save(&config_path).expect("config should save");
 
     let (tx, _rx) = mpsc::channel(64);
     let (mut app, _host, _port) =
         App::new_with_optional_service_config(tx, true, None, 9723).expect("app should initialize");
-    let key = crate::config::CredentialKey::decode(
-        config.credential_key.as_deref().expect("config key exists"),
-    )
-    .expect("config key should decode");
+    let key = config.credential_key.expect("config key exists");
     app.saved_mega_session = Some(SavedMegaSession::encrypt(
         "saved@example.com",
         "serialized-session",
@@ -255,8 +245,7 @@ fn persist_login_credentials_preserves_existing_credentials_when_only_session_ch
         .expect("session should persist");
 
     let saved = ServiceConfig::load(&config_path).expect("config should load");
-    let key = crate::config::CredentialKey::decode(saved.credential_key.as_deref().unwrap())
-        .expect("credential key should load");
+    let key = saved.credential_key.expect("credential key should load");
     let (email, password, _mfa) = saved
         .credentials
         .decrypt_if_needed_with_key(&key)
@@ -280,10 +269,7 @@ fn new_without_explicit_config_loads_saved_mega_session() {
     let _cwd = CurrentDirGuard::set(dir.path());
     let config_path = dir.path().join("config.toml");
     let mut config = ServiceConfig::load_or_create(&config_path).expect("config should exist");
-    let key = crate::config::CredentialKey::decode(
-        config.credential_key.as_deref().expect("config key exists"),
-    )
-    .expect("config key should decode");
+    let key = config.credential_key.expect("config key exists");
     config.credentials = crate::ServiceCredentials {
         encrypted: false,
         email: "saved@example.com".to_string(),
@@ -365,13 +351,9 @@ fn implicit_cwd_template_falls_back_to_state_config_credentials() {
         mfa: "654321".to_string(),
         saved_session: None,
     };
-    let state_key = crate::config::CredentialKey::decode(
-        state_config
-            .credential_key
-            .as_deref()
-            .expect("state config key exists"),
-    )
-    .expect("state config key should decode");
+    let state_key = state_config
+        .credential_key
+        .expect("state config key exists");
     state_config
         .credentials
         .encrypt_in_place_with_key(&state_key);

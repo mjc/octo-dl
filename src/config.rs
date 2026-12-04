@@ -231,7 +231,7 @@ mod tests {
         assert!(credential_debug.contains("[REDACTED]"));
 
         let config = ServiceConfig {
-            credential_key: Some("private-key".into()),
+            credential_key: Some(CredentialKey::generate()),
             credentials,
             api: ApiConfig::default(),
             download: DownloadConfig::new(),
@@ -580,7 +580,7 @@ pub struct ServiceConfig {
     pub credentials: ServiceCredentials,
     /// Random per-config key used for service credentials.
     #[serde(skip)]
-    pub credential_key: Option<String>,
+    pub credential_key: Option<CredentialKey>,
     #[serde(default)]
     pub api: ApiConfig,
     #[serde(default)]
@@ -617,13 +617,13 @@ impl ServiceConfig {
         if key_path.exists() {
             let key = std::fs::read_to_string(&key_path)
                 .map_err(|error| path_io_error("read credential key", &key_path, &error))?;
-            if decode_credential_key(key.trim()).is_none() {
-                return Err(std::io::Error::new(
+            let decoded_key = CredentialKey::decode(key.trim()).ok_or_else(|| {
+                std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     format!("invalid credential key in {}", key_path.display()),
-                ));
-            }
-            config.credential_key = Some(key.trim().to_string());
+                )
+            })?;
+            config.credential_key = Some(decoded_key);
         }
         Ok(config)
     }
@@ -651,7 +651,7 @@ impl ServiceConfig {
                 mfa: String::new(),
                 saved_session: None,
             },
-            credential_key: Some(CredentialKey::generate().encode()),
+            credential_key: Some(CredentialKey::generate()),
             api: ApiConfig::default(),
             download: DownloadConfig {
                 path: None,
@@ -665,11 +665,7 @@ impl ServiceConfig {
     #[cfg(any(feature = "cli", feature = "tui", test))]
     pub(crate) fn load_or_create_credential_key(path: &Path) -> std::io::Result<CredentialKey> {
         let mut config = Self::load_or_create(path)?;
-        let had_valid_key = config
-            .credential_key
-            .as_deref()
-            .and_then(CredentialKey::decode)
-            .is_some();
+        let had_valid_key = config.credential_key.is_some();
         let key = config.ensure_credential_key();
         if !had_valid_key {
             config.save(path)?;
@@ -679,27 +675,22 @@ impl ServiceConfig {
 
     #[cfg(any(feature = "cli", feature = "tui", test))]
     pub(crate) fn require_credential_key(&self) -> std::io::Result<CredentialKey> {
-        self.credential_key
-            .as_deref()
-            .and_then(CredentialKey::decode)
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "original config credential key is missing",
-                )
-            })
+        self.credential_key.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "original config credential key is missing",
+            )
+        })
     }
 
     #[cfg(any(feature = "cli", feature = "tui", test))]
     pub(crate) fn ensure_credential_key(&mut self) -> CredentialKey {
-        if let Some(encoded) = self.credential_key.as_deref()
-            && let Some(key) = CredentialKey::decode(encoded)
-        {
+        if let Some(key) = self.credential_key {
             return key;
         }
 
         let key = CredentialKey::generate();
-        self.credential_key = Some(key.encode());
+        self.credential_key = Some(key);
         key
     }
 
@@ -732,7 +723,7 @@ impl ServiceConfig {
         }
         result?;
 
-        let Some(key) = self.credential_key.as_deref() else {
+        let Some(key) = self.credential_key else {
             return replace_config_file(&temporary_path, path, parent);
         };
 
@@ -750,7 +741,7 @@ impl ServiceConfig {
             std::process::id(),
             save_id
         ));
-        let key_contents = format!("{key}\n");
+        let key_contents = format!("{}\n", key.encode());
         let key_result = write_durable_temp_file(
             &key_temporary_path,
             key_contents.as_bytes(),
@@ -1046,7 +1037,7 @@ mod service_config_tests {
     fn service_config_save_load_persists_separate_credential_key() {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("config.toml");
-        let credential_key = CredentialKey::generate().encode();
+        let credential_key = CredentialKey::generate();
         let config = ServiceConfig {
             credentials: ServiceCredentials {
                 encrypted: false,
@@ -1055,7 +1046,7 @@ mod service_config_tests {
                 mfa: String::new(),
                 saved_session: None,
             },
-            credential_key: Some(credential_key.clone()),
+            credential_key: Some(credential_key),
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
         };
@@ -1066,14 +1057,11 @@ mod service_config_tests {
             std::fs::read_to_string(credential_key_path(&path))
                 .unwrap()
                 .trim(),
-            credential_key
+            credential_key.encode()
         );
         assert_eq!(
-            ServiceConfig::load(&path)
-                .unwrap()
-                .credential_key
-                .as_deref(),
-            Some(credential_key.as_str())
+            ServiceConfig::load(&path).unwrap().credential_key,
+            Some(credential_key)
         );
     }
 
@@ -1094,7 +1082,7 @@ mod service_config_tests {
                 mfa: String::new(),
                 saved_session: None,
             },
-            credential_key: Some(CredentialKey::generate().encode()),
+            credential_key: Some(CredentialKey::generate()),
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
         };
@@ -1129,7 +1117,7 @@ mod service_config_tests {
 
         let replacement = ServiceConfig {
             credentials: initial.credentials,
-            credential_key: Some(CredentialKey::generate().encode()),
+            credential_key: Some(CredentialKey::generate()),
             api: initial.api,
             download: initial.download,
         };

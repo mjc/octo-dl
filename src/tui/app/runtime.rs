@@ -1154,8 +1154,7 @@ mod tests {
         let config_path = dir.path().join("config.toml");
         let config =
             crate::ServiceConfig::load_or_create(&config_path).expect("config should exist");
-        let key = crate::config::CredentialKey::decode(config.credential_key.as_deref().unwrap())
-            .expect("config key should decode");
+        let key = config.credential_key.expect("config key should load");
         let (event_tx, _event_rx) = DownloadEventSender::channel();
         let mut app = App::new(9723, event_tx, true);
         app.persist_config_path = Some(config_path);

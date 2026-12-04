@@ -196,8 +196,7 @@ fn resume_session_restores_email_password_without_restoring_mfa() {
     let _guard = StateDirectoryGuard::set(dir.path());
     let config_path = dir.path().join("config.toml");
     let config = crate::ServiceConfig::load_or_create(&config_path).unwrap();
-    let key =
-        crate::config::CredentialKey::decode(config.credential_key.as_deref().unwrap()).unwrap();
+    let key = config.credential_key.unwrap();
 
     let mut session = session_snapshot(vec![(
         "https://mega.nz/file/pending",
@@ -228,8 +227,7 @@ fn resume_session_does_not_override_existing_login_credentials() {
     let _guard = StateDirectoryGuard::set(dir.path());
     let config_path = dir.path().join("config.toml");
     let config = crate::ServiceConfig::load_or_create(&config_path).unwrap();
-    let key =
-        crate::config::CredentialKey::decode(config.credential_key.as_deref().unwrap()).unwrap();
+    let key = config.credential_key.unwrap();
 
     let mut session = session_snapshot(vec![(
         "https://mega.nz/file/pending",

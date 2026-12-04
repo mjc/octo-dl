@@ -582,11 +582,7 @@ impl App {
 
     pub(crate) fn apply_service_config(&mut self, config_path: &Path) -> io::Result<(String, u16)> {
         let mut service_config = ServiceConfig::load_or_create(config_path)?;
-        let had_valid_credential_key = service_config
-            .credential_key
-            .as_deref()
-            .and_then(CredentialKey::decode)
-            .is_some();
+        let had_valid_credential_key = service_config.credential_key.is_some();
         let key = service_config.ensure_credential_key();
         let mut config_dirty = !had_valid_credential_key;
         log::info!("Loaded config from {}", config_path.display());
