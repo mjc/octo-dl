@@ -289,6 +289,98 @@ async fn register_download_token_reports_closed_application_channel() {
 }
 
 #[tokio::test]
+async fn start_pending_downloads_registers_token_under_uuid_file_id() {
+    let dir = tempdir().expect("fixture directory should exist");
+    let _guard = StateDirectoryGuard::set(dir.path());
+    let fixture = crate::fake_mega::create_fake_mega_fixture(dir.path(), "remote.bin", 32, 8)
+        .await
+        .expect("fake MEGA fixture should be created");
+    let server = crate::fake_mega::FakeMegaServer::spawn(fixture.clone(), 1)
+        .expect("fake MEGA server should start");
+    let http = mega::http_client_builder()
+        .expect("MEGA HTTP builder should exist")
+        .build()
+        .expect("HTTP client should build");
+    let client = mega::Client::builder()
+        .origin(server.origin().clone())
+        .build(http.clone())
+        .expect("MEGA client should build");
+    let nodes = client
+        .fetch_public_nodes(&fixture.public_url())
+        .await
+        .expect("nodes should load");
+    let node = nodes
+        .get_node_by_handle(fixture.handle())
+        .expect("fixture node should exist")
+        .clone();
+
+    let (event_tx, _event_rx) = DownloadEventSender::channel();
+    let (token_tx, mut token_rx) = mpsc::channel(4);
+    let (_pause_tx, pause_rx) = watch::channel(false);
+    let mut app = test_app();
+    let source_url = fixture.public_url();
+    let remote_id = FileId::from(
+        uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, source_url.as_bytes()).to_string(),
+    );
+    let attempt_id = crate::tui::event::DownloadAttemptId::new(0);
+    app.submit_url(source_url.clone());
+    app.handle_download_event(DownloadEvent::FileQueued(QueuedFile {
+        id: remote_id.clone(),
+        path: "remote.bin".to_string(),
+        attempt_id,
+        size: node.size(),
+        accounting: crate::core::FileAccounting::CurrentRun,
+        origin: FileOrigin {
+            package_id: None,
+            package_display_name: None,
+            source_url: source_url.clone(),
+            submitted_url: source_url.clone(),
+        },
+    }));
+
+    let mut scheduler = SchedulerState::new();
+    let queued = QueuedDownload {
+        file_id: remote_id.clone(),
+        resolved: ResolvedUrl::direct(&source_url),
+        attempt_id,
+        item: crate::OwnedDownloadItem {
+            node,
+            path: dir.path().join("remote.bin").to_string_lossy().into_owned(),
+            was_partial: false,
+        },
+    };
+    scheduler
+        .available_downloads
+        .insert(remote_id.clone(), queued);
+    scheduler.sync_pending_order(vec![remote_id.clone()]);
+
+    let runtime = DownloadRuntime {
+        downloader: Arc::new(crate::Downloader::new(client, DownloadConfig::default())),
+        http: Arc::new(http),
+        dlc_cache: Arc::new(DlcKeyCache::new()),
+        concurrent_files: 1,
+    };
+
+    assert!(
+        start_pending_downloads(&runtime, &mut scheduler, &event_tx, &token_tx, &pause_rx).await
+    );
+    let token_msg = token_rx
+        .recv()
+        .await
+        .expect("token message should be emitted");
+    assert_eq!(token_msg.file_id, remote_id);
+    assert!(!token_msg.token.is_cancelled());
+
+    let observed_token = token_msg.token.clone();
+    app.handle_token_message(token_msg);
+    assert!(!observed_token.is_cancelled());
+
+    scheduler.join_set.abort_all();
+    while scheduler.join_set.join_next().await.is_some() {}
+    server.shutdown().await.expect("fake server should stop");
+}
+
+#[tokio::test]
 async fn url_submission_attempt_is_not_used_as_a_new_file_attempt() {
     let directory = tempdir().expect("fixture directory should exist");
     let fixture =

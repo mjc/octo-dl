@@ -345,12 +345,12 @@ fn startup_plan(options: RuntimeOptions) -> Result<StartupPlan, String> {
     let listen = options
         .tui_listen
         .as_deref()
-        .map(octo_dl::tui::parse_loopback_addr)
+        .map(octo_dl::config::parse_loopback_addr)
         .transpose()?;
 
     if let Some(value) = options.tui_attach {
         return Ok(StartupPlan::Attach {
-            addr: octo_dl::tui::parse_loopback_addr(&value)?,
+            addr: octo_dl::config::parse_loopback_addr(&value)?,
             config_path: options.config_path,
             api_key: options.api_key,
         });
@@ -478,17 +478,16 @@ async fn main() -> octo_dl::Result<()> {
             config_path,
             listen,
         } => {
-            let host_mode = octo_dl::tui::ApiHostMode::interactive(host);
             #[cfg(feature = "tui")]
             {
+                let host_mode = octo_dl::tui::ApiHostMode::interactive(host);
                 octo_dl::tui::run(host_mode, config_path.as_deref(), listen)
                     .await
                     .map_err(octo_dl::Error::Io)
             }
             #[cfg(not(feature = "tui"))]
             {
-                let _ = host_mode;
-                let _ = (config_path, listen);
+                let _ = (host, config_path, listen);
                 eprintln!("TUI support not compiled in");
                 std::process::exit(1);
             }
@@ -498,17 +497,16 @@ async fn main() -> octo_dl::Result<()> {
             config_path,
             listen,
         } => {
-            let host_mode = octo_dl::tui::ApiHostMode::headless(host);
             #[cfg(feature = "tui")]
             {
+                let host_mode = octo_dl::tui::ApiHostMode::headless(host);
                 octo_dl::tui::run_api_only(host_mode, config_path.as_deref(), listen)
                     .await
                     .map_err(octo_dl::Error::Io)
             }
             #[cfg(not(feature = "tui"))]
             {
-                let _ = host_mode;
-                let _ = (config_path, listen);
+                let _ = (host, config_path, listen);
                 eprintln!("API support requires the 'tui' feature");
                 std::process::exit(1);
             }

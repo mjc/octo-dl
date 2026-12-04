@@ -1358,9 +1358,7 @@ async fn start_pending_downloads(
             continue;
         }
         let cancel_token =
-            match register_download_token(item.item.path.clone().into(), item.attempt_id, token_tx)
-                .await
-            {
+            match register_download_token(file_id.clone(), item.attempt_id, token_tx).await {
                 Ok(cancel_token) => cancel_token,
                 Err(error) => {
                     scheduler.release_download_claim(file_id);

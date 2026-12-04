@@ -118,12 +118,23 @@ pub(super) fn provided_api_key(headers: &HeaderMap) -> Option<&str> {
         .filter(|value| !value.trim().is_empty())
 }
 
+fn constant_time_eq(provided: &[u8], expected: &[u8]) -> bool {
+    let mut diff = provided.len() ^ expected.len();
+    for (idx, &exp_byte) in expected.iter().enumerate() {
+        let prov_byte = provided.get(idx).copied().unwrap_or(0);
+        diff |= usize::from(prov_byte ^ exp_byte);
+    }
+    std::hint::black_box(diff) == 0
+}
+
 pub(super) fn require_api_key(
     state: &ApiState,
     headers: &HeaderMap,
 ) -> Option<axum::response::Response> {
     let expected_key = state.api_key.as_ref()?;
-    if provided_api_key(headers).is_some_and(|provided| provided == expected_key.expose_secret()) {
+    if provided_api_key(headers).is_some_and(|provided| {
+        constant_time_eq(provided.as_bytes(), expected_key.expose_secret().as_bytes())
+    }) {
         return None;
     }
 

@@ -63,15 +63,7 @@ impl AttachConfig {
 }
 
 pub fn parse_loopback_addr(value: &str) -> Result<SocketAddr, String> {
-    let addr = value
-        .parse::<SocketAddr>()
-        .map_err(|error| format!("invalid socket address {value:?}: {error}"))?;
-    if !addr.ip().is_loopback() {
-        return Err(format!(
-            "{value:?} is not loopback-only; use 127.0.0.1 or ::1"
-        ));
-    }
-    Ok(addr)
+    crate::config::parse_loopback_addr(value)
 }
 
 #[must_use]

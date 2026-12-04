@@ -5,10 +5,15 @@
 pub fn bookmarklet_html(
     fallback_origin: &str,
     fallback_host: &str,
-    api_key_header: &str,
+    requires_api_key: bool,
 ) -> String {
-    let href = html_escape_attr(&bookmarklet_href(fallback_origin, api_key_header));
+    let href = html_escape_attr(&bookmarklet_href(fallback_origin, requires_api_key));
     let fallback_host = html_escape_text(fallback_host);
+    let auth_note = if requires_api_key {
+        "\n<p>API authentication is enabled; clicking the bookmarklet will prompt for your API key.</p>"
+    } else {
+        ""
+    };
     let mut html = String::from(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -37,8 +42,12 @@ pub fn bookmarklet_html(
     html.push_str(&href);
     html.push_str(
         r#"">Send to octo-dl</a>
-<p>Click it on any page to send the page HTML (with selected text as fallback) to octo-dl for download.</p>
-<p>Configured to use <code>"#,
+<p>Click it on any page to send the page HTML (with selected text as fallback) to octo-dl for download.</p>"#,
+    );
+    html.push_str(auth_note);
+    html.push_str(
+        r"
+<p>Configured to use <code>",
     );
     html.push_str(&fallback_host);
     html.push_str(
@@ -49,9 +58,14 @@ pub fn bookmarklet_html(
     html
 }
 
-fn bookmarklet_href(fallback_origin: &str, api_key_header: &str) -> String {
+fn bookmarklet_href(fallback_origin: &str, requires_api_key: bool) -> String {
+    let auth_prompt = if requires_api_key {
+        "var key=window.prompt('Enter octo-dl API key');if(!key){return;}headers['x-api-key']=key;"
+    } else {
+        ""
+    };
     format!(
-        "javascript:void(function(){{var page=document.documentElement.outerHTML;var selected=window.getSelection().toString();var h={fallback_origin:?};var headers=Object.assign({{'Content-Type':'application/json'}},{api_key_header});fetch(h+'/api/parse',{{method:'POST',headers:headers,body:JSON.stringify({{page:page,fallback:selected}})}}).then(function(r){{if(!r.ok){{return r.text().then(function(t){{throw new Error('HTTP '+r.status+(t?': '+t:''))}})}}return r.json()}}).then(function(d){{if(d.count>0){{alert('Sent '+d.count+' URL(s) to octo-dl')}}else{{alert('No URLs found on this page')}}}}).catch(function(e){{alert('Error: '+e)}})}})()"
+        "javascript:void(function(){{var page=document.documentElement.outerHTML;var selected=window.getSelection().toString();var h={fallback_origin:?};var headers={{'Content-Type':'application/json'}};{auth_prompt}fetch(h+'/api/parse',{{method:'POST',headers:headers,body:JSON.stringify({{page:page,fallback:selected}})}}).then(function(r){{if(!r.ok){{return r.text().then(function(t){{throw new Error('HTTP '+r.status+(t?': '+t:''))}})}}return r.json()}}).then(function(d){{if(d.count>0){{alert('Sent '+d.count+' URL(s) to octo-dl')}}else{{alert('No URLs found on this page')}}}}).catch(function(e){{alert('Error: '+e)}})}})()"
     )
 }
 
@@ -95,28 +109,25 @@ mod tests {
     }
 
     #[test]
-    fn bookmarklet_mentions_fallback_host_and_api_key_header() {
-        let html = bookmarklet_html(
-            "https://proxy.host",
-            "proxy.host",
-            r#"{"x-api-key":"secret"}"#,
-        );
+    fn bookmarklet_mentions_fallback_host_and_auth_prompt_when_key_required() {
+        let html = bookmarklet_html("https://proxy.host", "proxy.host", true);
         assert!(html.contains("proxy.host"));
         assert!(html.contains("bookmarklet"));
-        assert!(html.contains("&quot;x-api-key&quot;:&quot;secret&quot;"));
+        assert!(html.contains("window.prompt"));
+        assert!(html.contains("x-api-key"));
         assert!(html.contains("https://proxy.host"));
         assert!(html.contains("HTTP '+r.status"));
         assert!(!html.contains(r#"href="__BOOKMARKLET_HREF__""#));
         assert!(!html.contains("<code>__FALLBACK_HOST__</code>"));
+
+        let unauthenticated = bookmarklet_html("https://proxy.host", "proxy.host", false);
+        assert!(!unauthenticated.contains("window.prompt"));
+        assert!(!unauthenticated.contains("x-api-key"));
     }
 
     #[test]
     fn bookmarklet_href_is_html_attribute_escaped() {
-        let html = bookmarklet_html(
-            "https://proxy.host",
-            "proxy.host",
-            r#"{"x-api-key":"secret"}"#,
-        );
+        let html = bookmarklet_html("https://proxy.host", "proxy.host", true);
         let start = html.find(r#"href=""#).expect("href should exist") + r#"href=""#.len();
         let end = html[start..]
             .find('"')
@@ -126,7 +137,7 @@ mod tests {
 
         assert!(href.starts_with("javascript:void"));
         assert!(href.contains("d.count&gt;0"));
-        assert!(href.contains("&quot;x-api-key&quot;:&quot;secret&quot;"));
+        assert!(href.contains("x-api-key"));
         assert!(!href.contains('"'));
         assert!(!href.contains('>'));
     }
@@ -141,12 +152,11 @@ mod tests {
         let html = bookmarklet_html(
             "https://proxy.host/__FALLBACK_HOST__",
             "__BOOKMARKLET_HREF__",
-            r#"{"__FALLBACK_HOST__":"__BOOKMARKLET_HREF__"}"#,
+            false,
         );
 
         assert!(html.contains("<code>__BOOKMARKLET_HREF__</code>"));
         assert!(html.contains("https://proxy.host/__FALLBACK_HOST__"));
-        assert!(html.contains("&quot;__FALLBACK_HOST__&quot;:&quot;__BOOKMARKLET_HREF__&quot;"));
         assert!(!html.contains(r#"href="__BOOKMARKLET_HREF__""#));
         assert!(!html.contains("<code>__FALLBACK_HOST__</code>"));
     }
@@ -184,10 +194,10 @@ mod tests {
         fn bookmarklet_html_embeds_escaped_inputs_without_placeholders(
             fallback_origin in htmlish_string(),
             fallback_host in htmlish_string(),
-            api_key_header in htmlish_string(),
+            requires_api_key in any::<bool>(),
         ) {
-            let html = bookmarklet_html(&fallback_origin, &fallback_host, &api_key_header);
-            let escaped_href = html_escape_attr(&bookmarklet_href(&fallback_origin, &api_key_header));
+            let html = bookmarklet_html(&fallback_origin, &fallback_host, requires_api_key);
+            let escaped_href = html_escape_attr(&bookmarklet_href(&fallback_origin, requires_api_key));
             let escaped_host = html_escape_text(&fallback_host);
             let expected_href = format!(r#"href="{escaped_href}""#);
             let expected_host = format!("<p>Configured to use <code>{escaped_host}</code></p>");

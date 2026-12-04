@@ -685,7 +685,7 @@ impl App {
         }
     }
 
-    fn handle_token_message(&mut self, msg: super::TokenMessage) {
+    pub(in crate::tui) fn handle_token_message(&mut self, msg: super::TokenMessage) {
         let file_id = msg.file_id;
         let token = msg.token;
         let current_attempt = self.current_attempt_id(&file_id) == msg.attempt_id;

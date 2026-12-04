@@ -797,6 +797,24 @@ impl ServiceConfig {
     }
 }
 
+/// Parses a socket address and ensures it targets a loopback interface.
+///
+/// # Errors
+///
+/// Returns a descriptive message when `value` is not a valid `IP:PORT` or is
+/// not a loopback address.
+pub fn parse_loopback_addr(value: &str) -> std::result::Result<std::net::SocketAddr, String> {
+    let addr = value
+        .parse::<std::net::SocketAddr>()
+        .map_err(|error| format!("invalid socket address {value:?}: {error}"))?;
+    if !addr.ip().is_loopback() {
+        return Err(format!(
+            "{value:?} is not loopback-only; use 127.0.0.1 or ::1"
+        ));
+    }
+    Ok(addr)
+}
+
 fn config_parent(path: &Path) -> &Path {
     crate::fs::parent_or_current_dir(path)
 }

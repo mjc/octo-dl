@@ -509,7 +509,6 @@ async fn retry_api_dispatches_package_action_for_package_id() {
 
     let _ = api_retry(
         State(state),
-        HeaderMap::new(),
         axum::Json(TargetRequest {
             id: Some(package_id_str.clone()),
             name: None,
@@ -605,17 +604,60 @@ async fn target_action_dispatch_preserves_file_and_package_actions() {
     }
 }
 
+struct TestHttpServer {
+    base_url: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for TestHttpServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn spawn_router_server(state: ApiState) -> TestHttpServer {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("test listener should bind");
+    let addr = listener
+        .local_addr()
+        .expect("test listener should have an address");
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, api_router(state)).await;
+    });
+    TestHttpServer {
+        base_url: format!("http://{addr}"),
+        task,
+    }
+}
+
+fn test_http_client() -> reqwest::Client {
+    mega::http_client_builder()
+        .expect("http client builder should exist")
+        .build()
+        .expect("http client should build")
+}
+
 #[tokio::test]
 async fn control_api_rejects_missing_api_key_before_dispatching() {
     let (mut state, mut rx) =
         state_with_snapshot_options(r#"{"files":[]}"#, None, Some(api_key("secret")));
     state.remote_tui_stream = true;
+    let server = spawn_router_server(state).await;
 
-    let response = api_pause(State(state), HeaderMap::new())
+    let response = test_http_client()
+        .post(format!("{}/api/pause", server.base_url))
+        .send()
         .await
-        .into_response();
+        .expect("API server should respond");
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        response
+            .headers()
+            .get(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none()
+    );
     assert!(rx.try_recv().is_err());
 }
 
@@ -626,19 +668,15 @@ async fn reset_api_dispatches_file_action_with_api_key() {
         None,
         Some(api_key("secret")),
     );
-    let mut headers = HeaderMap::new();
-    headers.insert("x-api-key", HeaderValue::from_static("secret"));
+    let server = spawn_router_server(state).await;
 
-    let response = api_reset(
-        State(state),
-        headers,
-        axum::Json(TargetRequest {
-            id: Some("file-id".to_string()),
-            name: None,
-        }),
-    )
-    .await
-    .into_response();
+    let response = test_http_client()
+        .post(format!("{}/api/reset", server.base_url))
+        .header("x-api-key", "secret")
+        .json(&serde_json::json!({ "id": "file-id" }))
+        .send()
+        .await
+        .expect("API server should respond");
 
     assert_eq!(response.status(), StatusCode::OK);
     assert!(matches!(
@@ -682,7 +720,6 @@ async fn delete_rejects_a_name_shared_by_a_package_and_file() {
 
     let response = api_delete(
         State(state),
-        HeaderMap::new(),
         axum::Json(TargetRequest {
             id: None,
             name: Some("same-name".to_string()),
@@ -702,16 +739,14 @@ async fn dashboard_url_submission_still_requires_configured_api_key() {
         Some("127.0.0.1".to_string()),
         Some(api_key("secret")),
     );
+    let server = spawn_router_server(state).await;
 
-    let response = api_post_urls(
-        State(state),
-        HeaderMap::new(),
-        axum::Json(UrlRequest {
-            text: "https://mega.nz/file/abc#key".to_string(),
-        }),
-    )
-    .await
-    .into_response();
+    let response = test_http_client()
+        .post(format!("{}/api/urls", server.base_url))
+        .json(&serde_json::json!({ "text": "https://mega.nz/file/abc#key" }))
+        .send()
+        .await
+        .expect("API server should respond");
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert!(rx.try_recv().is_err());
@@ -1010,7 +1045,6 @@ async fn parse_api_extracts_url_from_syntax_highlighted_code_html() {
 
     let response = api_parse_page(
         State(state),
-        HeaderMap::new(),
         axum::Json(ParseRequest {
             page:
                 r"<pre><code><span>https://mega.nz/</span><span>file/abc123#key</span></code></pre>"
@@ -1041,7 +1075,6 @@ async fn parse_api_keeps_highlighted_links_when_page_also_has_raw_links() {
 
     let response = api_parse_page(
         State(state),
-        HeaderMap::new(),
         axum::Json(ParseRequest {
             page: concat!(
                 r#"<a href="https://mega.nz/file/first#key1">First</a>"#,
@@ -1077,7 +1110,6 @@ async fn parse_api_preserves_block_boundaries_between_links_and_text() {
         let (state, mut rx) = state_with_snapshot(r#"{"files":[]}"#);
         let response = api_parse_page(
             State(state),
-            HeaderMap::new(),
             axum::Json(ParseRequest {
                 page: page.to_string(),
                 fallback: String::new(),
@@ -1101,7 +1133,6 @@ async fn parse_api_keeps_adjacent_link_blocks_separate() {
     let (state, mut rx) = state_with_snapshot(r#"{"files":[]}"#);
     let response = api_parse_page(
         State(state),
-        HeaderMap::new(),
         axum::Json(ParseRequest {
             page: concat!(
                 "<p>https://mega.nz/file/first#key1</p>",
@@ -1135,7 +1166,6 @@ async fn parse_api_extracts_multiple_folder_urls_from_pre_code_html() {
 
     let response = api_parse_page(
         State(state),
-        HeaderMap::new(),
         axum::Json(ParseRequest {
             page: r"<pre><code>
 https://mega.nz/folder/first#first-key
@@ -1171,7 +1201,6 @@ async fn parse_api_extracts_code_url_with_numeric_html_entities() {
 
     let response = api_parse_page(
         State(state),
-        HeaderMap::new(),
         axum::Json(ParseRequest {
             page: r"<pre><code>https&#58;&#47;&#47;mega.nz&#47;folder&#47;abc123&#35;key456</code></pre>"
                 .to_string(),
@@ -1269,18 +1298,96 @@ fn require_api_key_rejects_missing_or_wrong_key() {
 }
 
 #[tokio::test]
-async fn bookmarklet_discloses_configured_api_key_for_client_bootstrap() {
+async fn bookmarklet_does_not_leak_configured_api_key_and_disables_cors() {
     let (state, _rx) = state_with_dashboard(Vec::new(), Vec::new(), None, Some(api_key("secret")));
+    let server = spawn_router_server(state).await;
 
-    let response = bookmarklet_page(State(state), HeaderMap::new())
+    let response = test_http_client()
+        .get(format!("{}/bookmarklet", server.base_url))
+        .header("Origin", "https://evil.example")
+        .send()
         .await
-        .into_response();
+        .expect("bookmarklet request should succeed");
 
     assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), usize::MAX)
+    assert!(
+        response
+            .headers()
+            .get(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none()
+    );
+    let body = response
+        .text()
         .await
         .expect("response body should be readable");
-    assert!(String::from_utf8_lossy(&body).contains("secret"));
+    assert!(!body.contains("secret"));
+    assert!(body.contains("window.prompt"));
+}
+
+#[tokio::test]
+async fn permissive_cors_applies_only_to_submission_routes() {
+    let (mut state, _rx) =
+        state_with_snapshot_options(r#"{"files":[]}"#, None, Some(api_key("secret")));
+    state.remote_tui_stream = true;
+    let server = spawn_router_server(state).await;
+    let client = test_http_client();
+
+    for route in ["/api/urls", "/api/parse"] {
+        let preflight = client
+            .request(
+                axum::http::Method::OPTIONS,
+                format!("{}{route}", server.base_url),
+            )
+            .header("Origin", "https://example.com")
+            .header("Access-Control-Request-Method", "POST")
+            .header("Access-Control-Request-Headers", "content-type,x-api-key")
+            .send()
+            .await
+            .expect("CORS preflight should succeed");
+        assert!(preflight.status().is_success(), "{route} preflight failed");
+        assert_eq!(
+            preflight
+                .headers()
+                .get(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+            Some("*"),
+            "{route} should allow bookmarklet CORS"
+        );
+    }
+
+    for route in ["/api/health", "/bookmarklet"] {
+        let response = client
+            .get(format!("{}{route}", server.base_url))
+            .header("Origin", "https://evil.example")
+            .send()
+            .await
+            .expect("public route should respond");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response
+                .headers()
+                .get(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none(),
+            "{route} must not send permissive CORS headers"
+        );
+    }
+
+    let pause_preflight = client
+        .request(
+            axum::http::Method::OPTIONS,
+            format!("{}/api/pause", server.base_url),
+        )
+        .header("Origin", "https://evil.example")
+        .header("Access-Control-Request-Method", "POST")
+        .send()
+        .await
+        .expect("preflight request should complete");
+    assert!(
+        pause_preflight
+            .headers()
+            .get(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none()
+    );
 }
 
 #[tokio::test]
