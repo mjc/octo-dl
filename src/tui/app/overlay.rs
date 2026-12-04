@@ -2,7 +2,8 @@ use super::{App, FileEntry, FileStatus, TransientRow, VisibleFileContext};
 use crate::core::FileId;
 
 impl App {
-    pub(crate) fn package_label_for_file(&self, file_id: &FileId) -> Option<String> {
+    #[cfg(test)]
+    pub(in crate::tui) fn package_label_for_file(&self, file_id: &FileId) -> Option<String> {
         if let Some(core_file) = self.core_state.files.get(file_id) {
             let configured = self
                 .core_state
@@ -122,6 +123,7 @@ impl App {
     }
 }
 
+#[cfg(test)]
 fn folder_label_from_path(path: &str) -> String {
     path.split('/')
         .find(|segment| !segment.is_empty())

@@ -993,9 +993,9 @@ fn folder_label_from_path_ref(path: &str) -> &str {
 }
 
 impl App {
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     #[must_use]
-    pub fn dashboard_state(
+    pub(super) fn dashboard_state(
         &self,
         ui_mode: DashboardUiMode,
         read_only: bool,
@@ -1156,7 +1156,7 @@ impl App {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fn dashboard_packages(&self) -> Vec<DashboardPackageRow> {
         if self.core_state.packages.is_empty() {
             return Vec::new();
