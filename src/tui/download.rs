@@ -231,8 +231,7 @@ struct DownloadTaskResult {
 }
 
 struct SchedulerState {
-    desired_pending_order: Vec<FileId>,
-    desired_pending_set: HashSet<FileId, FxBuildHasher>,
+    desired_pending: IndexSet<FileId, FxBuildHasher>,
     pending_queue: VecDeque<FileId>,
     resume_priority_set: HashSet<FileId, FxBuildHasher>,
     available_downloads: HashMap<FileId, QueuedDownload, FxBuildHasher>,
@@ -244,8 +243,7 @@ struct SchedulerState {
 impl SchedulerState {
     fn new() -> Self {
         Self {
-            desired_pending_order: Vec::new(),
-            desired_pending_set: HashSet::with_hasher(FxBuildHasher),
+            desired_pending: IndexSet::with_hasher(FxBuildHasher),
             pending_queue: VecDeque::new(),
             resume_priority_set: HashSet::with_hasher(FxBuildHasher),
             available_downloads: HashMap::with_hasher(FxBuildHasher),
@@ -288,23 +286,25 @@ impl SchedulerState {
     }
 
     fn sync_pending_order(&mut self, file_ids: Vec<FileId>) {
-        if file_ids == self.desired_pending_order {
+        if self.desired_pending.iter().eq(file_ids.iter()) {
             return;
         }
-        if file_ids.len() >= self.desired_pending_order.len()
-            && file_ids[..self.desired_pending_order.len()] == self.desired_pending_order
-        {
-            for file_id in &file_ids[self.desired_pending_order.len()..] {
+        let current_len = self.desired_pending.len();
+        let is_append = file_ids.len() >= current_len
+            && self
+                .desired_pending
+                .iter()
+                .eq(file_ids.iter().take(current_len));
+        if is_append {
+            for file_id in &file_ids[current_len..] {
                 if self.has_available_download(file_id) && !self.has_active_download(file_id) {
                     self.pending_queue.push_back(file_id.clone());
                 }
             }
-            self.desired_pending_order = file_ids;
-            self.rebuild_desired_pending_set();
+            self.desired_pending = file_ids.into_iter().collect();
             return;
         }
-        self.desired_pending_order = file_ids;
-        self.rebuild_desired_pending_set();
+        self.desired_pending = file_ids.into_iter().collect();
         self.rebuild_pending_queue();
     }
 
@@ -364,11 +364,11 @@ impl SchedulerState {
             }
             self.resume_priority_set.remove(file_id);
             if !active {
-                self.desired_pending_set.remove(file_id);
+                self.desired_pending.shift_remove(file_id);
             }
         }
         let active_file_ids = self.active_downloads.clone();
-        self.desired_pending_order.retain(|file_id| {
+        self.desired_pending.retain(|file_id| {
             !removed_file_ids.contains(file_id.as_str()) || active_file_ids.contains(file_id)
         });
         self.pending_queue.retain(|file_id| {
@@ -381,9 +381,7 @@ impl SchedulerState {
         for download in downloads {
             let file_id = download.file_id.clone();
             self.available_downloads.insert(file_id.clone(), download);
-            if self.desired_pending_set.insert(file_id.clone()) {
-                self.desired_pending_order.push(file_id.clone());
-            }
+            self.desired_pending.insert(file_id.clone());
             if !self.has_active_download(&file_id) {
                 self.pending_queue.push_back(file_id.clone());
             }
@@ -402,23 +400,17 @@ impl SchedulerState {
     }
 
     fn rebuild_pending_queue(&mut self) {
-        let desired_pending_order = &self.desired_pending_order;
+        let desired_pending = &self.desired_pending;
         let available_downloads = &self.available_downloads;
         let active_downloads = &self.active_downloads;
         self.pending_queue.clear();
-        for file_id in desired_pending_order {
+        for file_id in desired_pending {
             let is_available = available_downloads.contains_key(file_id);
             let is_active = active_downloads.contains(file_id);
             if is_available && !is_active {
                 self.pending_queue.push_back(file_id.clone());
             }
         }
-    }
-
-    fn rebuild_desired_pending_set(&mut self) {
-        self.desired_pending_set.clear();
-        self.desired_pending_set
-            .extend(self.desired_pending_order.iter().cloned());
     }
 
     fn select_startable_file_ids(

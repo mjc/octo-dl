@@ -443,8 +443,7 @@ async fn finishing_old_attempt_keeps_newer_resolved_download_available() {
     scheduler
         .available_downloads
         .insert(file_id.clone(), replacement);
-    scheduler.desired_pending_order.push(file_id.clone());
-    scheduler.desired_pending_set.insert(file_id.clone());
+    scheduler.desired_pending.insert(file_id.clone());
     let task_file_id = file_id.clone();
     let handle = scheduler.join_set.spawn(async move {
         DownloadTaskResult {
@@ -497,8 +496,7 @@ async fn panicked_download_task_is_removed_from_available_and_pending_state() {
     let mut scheduler = SchedulerState::new();
     let file_id: FileId = "panic-queued.bin".into();
     scheduler.active_downloads.insert(file_id.clone());
-    scheduler.desired_pending_order.push(file_id.clone());
-    scheduler.desired_pending_set.insert(file_id.clone());
+    scheduler.desired_pending.insert(file_id.clone());
     scheduler.pending_queue.push_back(file_id.clone());
 
     let handle = scheduler.join_set.spawn(async {
@@ -1226,8 +1224,7 @@ fn describe_panic_handles_known_and_unknown_payloads() {
 fn pausing_active_reverify_keeps_desired_download_for_requeue() {
     let file_id: FileId = "active.bin".into();
     let mut scheduler = SchedulerState::new();
-    scheduler.desired_pending_order.push(file_id.clone());
-    scheduler.desired_pending_set.insert(file_id.clone());
+    scheduler.desired_pending.insert(file_id.clone());
     scheduler.active_downloads.insert(file_id.clone());
 
     let paused = scheduler.pause_file_ids(std::slice::from_ref(&file_id));
@@ -1236,8 +1233,15 @@ fn pausing_active_reverify_keeps_desired_download_for_requeue() {
         paused.is_empty(),
         "active work has not yielded its queued item"
     );
-    assert!(scheduler.desired_pending_set.contains(&file_id));
-    assert_eq!(scheduler.desired_pending_order, vec![file_id]);
+    assert!(scheduler.desired_pending.contains(&file_id));
+    assert_eq!(
+        scheduler
+            .desired_pending
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![file_id]
+    );
 }
 
 #[test]
