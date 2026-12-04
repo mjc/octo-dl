@@ -90,7 +90,6 @@ pub struct QueuedFile {
 }
 
 const DOWNLOAD_EVENT_CAPACITY: usize = 256;
-const LIFECYCLE_BACKLOG_CAPACITY: usize = 256;
 
 /// A bounded event ingress for the download worker.
 ///
@@ -157,13 +156,6 @@ impl DownloadEventSender {
 
     #[must_use]
     pub fn channel_with_capacity(capacity: usize) -> (Self, mpsc::Receiver<DownloadEvent>) {
-        Self::channel_with_capacities(capacity, LIFECYCLE_BACKLOG_CAPACITY)
-    }
-
-    pub(crate) fn channel_with_capacities(
-        capacity: usize,
-        _lifecycle_capacity: usize,
-    ) -> (Self, mpsc::Receiver<DownloadEvent>) {
         let (tx, rx) = mpsc::channel(capacity.max(1));
         (
             Self {
@@ -902,7 +894,7 @@ mod tests {
 
     #[test]
     fn lifecycle_events_are_retained_and_flushed_in_fifo_order() {
-        let (tx, mut rx) = DownloadEventSender::channel_with_capacities(1, 2);
+        let (tx, mut rx) = DownloadEventSender::channel_with_capacity(1);
         let first_id = FileId::from("first");
         let second_id = FileId::from("second");
         let third_id = FileId::from("third");
@@ -955,7 +947,7 @@ mod tests {
 
     #[test]
     fn progress_does_not_overtake_a_retained_lifecycle_event() {
-        let (tx, mut rx) = DownloadEventSender::channel_with_capacities(1, 2);
+        let (tx, mut rx) = DownloadEventSender::channel_with_capacity(1);
         let lifecycle_id = FileId::from("lifecycle");
         let progress_id = FileId::from("progress");
 

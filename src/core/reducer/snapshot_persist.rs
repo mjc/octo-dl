@@ -34,7 +34,7 @@ pub(crate) const fn should_persist_session(event: &CoreEvent) -> bool {
         | CoreEvent::FileVerificationStarted { .. }
         | CoreEvent::FileVerificationProgress { .. }
         | CoreEvent::FileVerificationCompleted { .. }
-        | CoreEvent::Tick { .. } => false,
+        | CoreEvent::Tick => false,
         CoreEvent::UrlSubmitted { .. }
         | CoreEvent::UrlResolved { .. }
         | CoreEvent::UrlFailed { .. }

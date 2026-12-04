@@ -646,7 +646,6 @@ pub(super) async fn run_download(channels: DownloadChannels, config: DownloadCon
                     &runtime,
                     &mut scheduler,
                     &tx,
-                    &token_tx,
                 )
                 .await
                 {
@@ -664,7 +663,6 @@ pub(super) async fn run_download(channels: DownloadChannels, config: DownloadCon
                     &runtime,
                     &mut scheduler,
                     &tx,
-                    &token_tx,
                     &mut url_rx,
                 ).await {
                     break;
@@ -684,7 +682,6 @@ pub(super) async fn run_download(channels: DownloadChannels, config: DownloadCon
                         &runtime,
                         &mut scheduler,
                         &tx,
-                        &token_tx,
                         &mut url_rx,
                     ).await {
                         break;
@@ -725,7 +722,6 @@ async fn handle_download_request_batch(
     runtime: &DownloadRuntime,
     scheduler: &mut SchedulerState,
     tx: &DownloadEventSender,
-    token_tx: &mpsc::Sender<TokenMessage>,
 ) -> bool {
     let mut pending = VecDeque::from([first_request]);
     loop {
@@ -733,7 +729,7 @@ async fn handle_download_request_batch(
         let Some(request) = pending.pop_front() else {
             return true;
         };
-        if !handle_download_request(request, runtime, scheduler, tx, token_tx).await {
+        if !handle_download_request(request, runtime, scheduler, tx).await {
             return false;
         }
     }
@@ -743,11 +739,10 @@ async fn flush_ready_download_requests(
     runtime: &DownloadRuntime,
     scheduler: &mut SchedulerState,
     tx: &DownloadEventSender,
-    token_tx: &mpsc::Sender<TokenMessage>,
     url_rx: &mut mpsc::Receiver<DownloadRequest>,
 ) -> bool {
     while let Ok(request) = url_rx.try_recv() {
-        if !handle_download_request_batch(request, url_rx, runtime, scheduler, tx, token_tx).await {
+        if !handle_download_request_batch(request, url_rx, runtime, scheduler, tx).await {
             return false;
         }
     }
@@ -790,7 +785,6 @@ async fn handle_download_request(
     runtime: &DownloadRuntime,
     scheduler: &mut SchedulerState,
     tx: &DownloadEventSender,
-    token_tx: &mpsc::Sender<TokenMessage>,
 ) -> bool {
     match request {
         DownloadRequest::SubmitUrl { .. } | DownloadRequest::ResumeFileIds { .. } => {
@@ -807,7 +801,6 @@ async fn handle_download_request(
             let collected = collect_batch(&resolved, &runtime.downloader, tx).await;
             let collected = scheduler.register_resolved_batch(collected);
             collected.emit_events(tx);
-            let _ = token_tx;
             true
         }
         DownloadRequest::ReverifyFileIds {

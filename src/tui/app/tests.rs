@@ -205,9 +205,7 @@ fn config_update_is_explicitly_next_run_and_survives_core_events() {
         "Configuration saved; applies to the next download task (current downloads unchanged)"
     );
 
-    app.apply_core_event(CoreEvent::Tick {
-        now: Instant::now(),
-    });
+    app.apply_core_event(CoreEvent::Tick);
 
     assert_eq!(app.core_state.session_meta.config, expected);
     assert_eq!(
@@ -1364,9 +1362,7 @@ fn full_request_queue_keeps_file_download_ids_pending_until_admitted() {
     assert!(app.status.contains("request queue is full"));
 
     let _ = url_rx.try_recv().expect("queue filler should be removable");
-    app.apply_core_event(CoreEvent::Tick {
-        now: Instant::now(),
-    });
+    app.apply_core_event(CoreEvent::Tick);
 
     assert!(!app.queued_file_effects.contains_key(source_url));
     assert!(matches!(
@@ -1403,9 +1399,7 @@ fn full_request_queue_surfaces_url_backpressure_without_losing_tracked_url() {
     assert!(app.pending_url_submissions.contains(&url));
 
     let _ = url_rx.try_recv().expect("queue filler should be removable");
-    app.apply_core_event(CoreEvent::Tick {
-        now: Instant::now(),
-    });
+    app.apply_core_event(CoreEvent::Tick);
     assert!(!app.queued_file_effects.contains_key(url.as_str()));
     assert!(!app.pending_url_submissions.contains(&url));
     assert!(matches!(
@@ -1547,9 +1541,7 @@ fn full_request_queue_retries_pending_order_sync_on_the_next_core_tick() {
     assert!(app.status.contains("request queue is full"));
 
     let _ = url_rx.try_recv().expect("queue filler should be removable");
-    app.apply_core_event(CoreEvent::Tick {
-        now: Instant::now(),
-    });
+    app.apply_core_event(CoreEvent::Tick);
 
     assert!(matches!(
         url_rx.try_recv().expect("pending order should be retried"),

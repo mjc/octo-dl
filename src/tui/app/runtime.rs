@@ -1772,7 +1772,7 @@ mod tests {
 
     #[test]
     fn drain_download_events_flushes_retained_lifecycle_events_on_later_ticks() {
-        let (event_tx, mut download_rx) = DownloadEventSender::channel_with_capacities(1, 1);
+        let (event_tx, mut download_rx) = DownloadEventSender::channel_with_capacity(1);
         let mut app = App::new(9723, event_tx.clone(), true);
         let first = DownloadEvent::ScopeError {
             scope: "setup".to_string(),
@@ -1798,7 +1798,7 @@ mod tests {
 
     #[test]
     fn drain_download_events_preserves_all_lifecycle_events() {
-        let (event_tx, mut download_rx) = DownloadEventSender::channel_with_capacities(1, 1);
+        let (event_tx, mut download_rx) = DownloadEventSender::channel_with_capacity(1);
         let mut app = App::new(9723, event_tx.clone(), true);
 
         event_tx

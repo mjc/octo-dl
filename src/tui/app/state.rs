@@ -167,9 +167,9 @@ impl<'a> VisibleFileRef<'a> {
 // before a ResumeFileIds request is constructed.
 const fn core_event_requires_visible_sync(event: &CoreEvent) -> bool {
     match event {
-        CoreEvent::FileProgress { .. }
-        | CoreEvent::FileReuseDetected { .. }
-        | CoreEvent::Tick { .. } => false,
+        CoreEvent::FileProgress { .. } | CoreEvent::FileReuseDetected { .. } | CoreEvent::Tick => {
+            false
+        }
         CoreEvent::UrlSubmitted { .. }
         | CoreEvent::UrlResolved { .. }
         | CoreEvent::UrlFailed { .. }
@@ -219,7 +219,7 @@ const fn core_event_requires_pending_sync(event: &CoreEvent) -> bool {
         | CoreEvent::FileResumeReverified { .. }
         | CoreEvent::FileCompleted { .. }
         | CoreEvent::FileFailed { .. }
-        | CoreEvent::Tick { .. } => false,
+        | CoreEvent::Tick => false,
     }
 }
 

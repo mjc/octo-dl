@@ -1,6 +1,5 @@
 #[cfg(debug_assertions)]
 use std::collections::HashMap;
-use std::time::Instant;
 
 use crate::core::model::{
     DownloadState, FileAccounting, FileId, FileLifecycle, FileProgressState, FileState,
@@ -135,9 +134,7 @@ pub enum CoreEvent {
     RestartReconciled {
         snapshot: RestartSnapshot,
     },
-    Tick {
-        now: Instant,
-    },
+    Tick,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -700,9 +697,7 @@ fn reduce_impl(
                 effects.push(CoreEffect::EnqueueFileDownload { file_id });
             }
         }
-        CoreEvent::Tick { now } => {
-            let _ = now;
-        }
+        CoreEvent::Tick => {}
     }
 
     if full_refresh {
