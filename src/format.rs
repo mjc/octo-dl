@@ -75,6 +75,38 @@ impl ByteParts {
             unit,
         }
     }
+
+    pub(crate) const fn width(&self) -> usize {
+        decimal_len(self.whole) + if self.fraction.is_some() { 3 } else { 0 } + 1 + self.unit.len()
+    }
+
+    pub(crate) const fn fraction_digits(&self) -> Option<[u8; 2]> {
+        let Some(fraction) = self.fraction else {
+            return None;
+        };
+        Some([b'0' + (fraction / 10), b'0' + (fraction % 10)])
+    }
+
+    pub(crate) fn push_to(&self, out: &mut String) {
+        let mut buf = [0_u8; 20];
+        out.push_str(decimal_str(self.whole, &mut buf));
+        if let Some(digits) = self.fraction_digits() {
+            out.push('.');
+            out.push(char::from(digits[0]));
+            out.push(char::from(digits[1]));
+        }
+        out.push(' ');
+        out.push_str(self.unit);
+    }
+}
+
+pub(crate) const fn percent(downloaded: u64, size: u64) -> u64 {
+    if size == 0 {
+        0
+    } else {
+        let value = downloaded.saturating_mul(100).saturating_div(size);
+        if value > 100 { 100 } else { value }
+    }
 }
 
 pub(crate) const fn decimal_len(value: u64) -> usize {

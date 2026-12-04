@@ -26,6 +26,27 @@ pub(super) struct DashboardLayout {
     pub(super) controls: Rect,
 }
 
+impl DashboardLayout {
+    pub(super) fn list_row_at(
+        &self,
+        column: u16,
+        row: u16,
+        offset: usize,
+        row_count: usize,
+    ) -> Option<usize> {
+        if row_count == 0
+            || column < self.list_inner.x
+            || column >= self.list_inner.x.saturating_add(self.list_inner.width)
+            || row < self.list_inner.y
+            || row >= self.list_inner.y.saturating_add(self.list_inner.height)
+        {
+            return None;
+        }
+        let index = offset.saturating_add(usize::from(row - self.list_inner.y));
+        (index < row_count).then_some(index)
+    }
+}
+
 pub(super) fn dashboard_layout(area: Rect) -> DashboardLayout {
     let inner = Block::default().borders(Borders::ALL).inner(area);
     let panels = Layout::default()
@@ -494,15 +515,7 @@ impl AttachedDashboard {
 
     pub fn select_delta(&mut self, delta: isize) {
         let len = self.state.as_ref().map_or(0, |state| state.rows.len());
-        if len == 0 {
-            self.list_state.select(None);
-            return;
-        }
-        let current = self.list_state.selected().unwrap_or(0);
-        let next = current
-            .saturating_add_signed(delta)
-            .min(len.saturating_sub(1));
-        self.list_state.select(Some(next));
+        select_delta(&mut self.list_state, len, delta);
     }
 
     pub fn toggle_selected_package(&mut self) {
@@ -606,6 +619,18 @@ fn apply_attached_package_expansion(
         }
     }
     state.rows = rows;
+}
+
+pub fn select_delta(list_state: &mut ListState, row_count: usize, delta: isize) {
+    if row_count == 0 {
+        list_state.select(None);
+        return;
+    }
+    let current = list_state.selected().unwrap_or(0);
+    let next = current
+        .saturating_add_signed(delta)
+        .min(row_count.saturating_sub(1));
+    list_state.select(Some(next));
 }
 
 pub const fn clamp_selection(list_state: &mut ListState, row_count: usize) {
@@ -1102,12 +1127,8 @@ impl App {
     }
 }
 
-fn percent(downloaded: u64, size: u64) -> u64 {
-    if size == 0 {
-        0
-    } else {
-        downloaded.saturating_mul(100).saturating_div(size).min(100)
-    }
+const fn percent(downloaded: u64, size: u64) -> u64 {
+    crate::format::percent(downloaded, size)
 }
 
 #[cfg(test)]

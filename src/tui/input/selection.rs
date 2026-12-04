@@ -58,14 +58,7 @@ pub(super) fn select_next_file(app: &mut App) {
 
 pub(super) fn move_file_selection(app: &mut App, delta: isize) {
     let len = app.visible_rows().len();
-    if len == 0 {
-        return;
-    }
-    let current = app.file_list_state.selected().unwrap_or(0);
-    let next = current
-        .saturating_add_signed(delta)
-        .min(len.saturating_sub(1));
-    app.file_list_state.select(Some(next));
+    crate::tui::dashboard::select_delta(&mut app.file_list_state, len, delta);
 }
 
 pub(super) fn select_first_file(app: &mut App) {

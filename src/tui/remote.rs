@@ -6,10 +6,6 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use futures_util::StreamExt as _;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 #[cfg(test)]
@@ -206,56 +202,12 @@ fn draw_attached_dashboard(
 }
 
 fn draw_attached_confirmation(frame: &mut ratatui::Frame, confirmation: &AttachedConfirmation) {
-    let area = centered_rect(58, 7, frame.area());
-    frame.render_widget(Clear, area);
     let label = match confirmation.kind {
         AttachedConfirmationKind::Delete => "Delete",
         AttachedConfirmationKind::Reset => "Reset",
     };
     let target = confirmation.target_label.as_str();
-    let block = Block::default()
-        .title(" Confirm ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Yellow));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let sections = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            format!("{label} {target}?"),
-            Style::default().fg(Color::White),
-        )))
-        .alignment(Alignment::Center),
-        sections[0],
-    );
-    frame.render_widget(
-        Paragraph::new("y/Enter: confirm   n/Esc: cancel")
-            .style(Style::default().fg(Color::DarkGray))
-            .alignment(Alignment::Center),
-        sections[1],
-    );
-}
-
-fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(0),
-            Constraint::Length(height),
-            Constraint::Min(0),
-        ])
-        .split(area);
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Min(0),
-            Constraint::Length(width),
-            Constraint::Min(0),
-        ])
-        .split(vertical[1])[1]
+    super::draw::draw_confirm_dialog(frame, format!("{label} {target}?"));
 }
 
 struct DashboardReader {
@@ -402,6 +354,56 @@ impl RemoteActionTarget {
         self.http_client = Some(client.clone());
         Ok(client)
     }
+
+    fn spawn_post<F, Fut>(
+        &mut self,
+        endpoint: &str,
+        body: Option<serde_json::Value>,
+        pending_status: Option<String>,
+        failure_prefix: std::borrow::Cow<'static, str>,
+        on_success: F,
+        app: &mut AttachedDashboard,
+    ) where
+        F: FnOnce(reqwest::Response) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = String> + Send + 'static,
+    {
+        if attached_read_only(app) {
+            set_attached_status(app, "Connected dashboard is read-only".to_string());
+            return;
+        }
+        let client = match self.http_client() {
+            Ok(client) => client,
+            Err(error) => {
+                set_attached_status(app, format!("{failure_prefix}: {error}"));
+                return;
+            }
+        };
+        if let Some(status) = pending_status {
+            set_attached_status(app, status);
+        }
+        let url = format!("http://{}/api/{endpoint}", self.addr);
+        let api_key = self.api_key.clone();
+        let status_tx = self.status_tx.clone();
+        tokio::spawn(async move {
+            let request = api_key.as_ref().map_or_else(
+                || client.post(&url),
+                |key| client.post(&url).header("x-api-key", key.expose_secret()),
+            );
+            let result = match body {
+                Some(payload) => request.json(&payload).send().await,
+                None => request.send().await,
+            };
+            let status = match result {
+                Ok(response) if response.status().is_success() => on_success(response).await,
+                Ok(response) => format!("{failure_prefix}: HTTP {}", response.status()),
+                Err(error) => {
+                    log::error!("remote TUI request failed: {error}");
+                    format!("{failure_prefix}: {error}")
+                }
+            };
+            let _ = status_tx.send(DashboardReaderMessage::Status(status));
+        });
+    }
 }
 
 fn handle_attached_input_result(
@@ -498,7 +500,7 @@ fn handle_attached_input(
                         input.handle(tui_input::InputRequest::InsertChar(ch));
                     }
                 } else {
-                    submit_attached_urls(remote_actions, text.clone(), app);
+                    submit_attached_urls(remote_actions, text, app);
                 }
             }
         }
@@ -615,7 +617,7 @@ fn handle_attached_url_input(
                 AttachedMode::AddingUrls(input) => input.value().to_string(),
                 AttachedMode::Browsing | AttachedMode::Confirming(_) => String::new(),
             };
-            submit_attached_urls(remote_actions, text, app);
+            submit_attached_urls(remote_actions, &text, app);
         }
         _ => {
             if let AttachedMode::AddingUrls(input) = &mut app.mode
@@ -672,18 +674,14 @@ fn handle_attached_mouse(
     let Some(state) = &app.state else {
         return;
     };
-    let list = super::dashboard::dashboard_layout(terminal_area).list_inner;
-    if mouse.column < list.x
-        || mouse.column >= list.x.saturating_add(list.width)
-        || mouse.row < list.y
-        || mouse.row >= list.y.saturating_add(list.height)
-    {
+    let Some(row) = super::dashboard::dashboard_layout(terminal_area).list_row_at(
+        mouse.column,
+        mouse.row,
+        app.list_state.offset(),
+        state.rows.len(),
+    ) else {
         return;
-    }
-    let row = usize::from(mouse.row - list.y) + app.list_state.offset();
-    if row >= state.rows.len() {
-        return;
-    }
+    };
     match mouse.kind {
         crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
             app.list_state.select(Some(row));
@@ -696,7 +694,7 @@ fn handle_attached_mouse(
 
 fn submit_attached_urls(
     remote_actions: &mut RemoteActionTarget,
-    text: String,
+    text: &str,
     app: &mut AttachedDashboard,
 ) {
     if attached_read_only(app) {
@@ -706,38 +704,19 @@ fn submit_attached_urls(
     if text.trim().is_empty() {
         return;
     }
-    let client = match remote_actions.http_client() {
-        Ok(client) => client,
-        Err(error) => {
-            set_attached_status(app, format!("URL submission failed: {error}"));
-            return;
-        }
-    };
-    let url = format!("http://{}/api/urls", remote_actions.addr);
-    let api_key = remote_actions.api_key.clone();
-    let status_tx = remote_actions.status_tx.clone();
-    set_attached_status(app, "Adding URLs".to_string());
-    tokio::spawn(async move {
-        let request = api_key.as_ref().map_or_else(
-            || client.post(&url),
-            |key| client.post(&url).header("x-api-key", key.expose_secret()),
-        );
-        let result = request
-            .json(&serde_json::json!({ "text": text }))
-            .send()
-            .await;
-        let status = match result {
-            Ok(response) if response.status().is_success() => {
-                match response.json::<serde_json::Value>().await {
-                    Ok(body) => format!("Added {} URL(s)", body["count"].as_u64().unwrap_or(0)),
-                    Err(error) => format!("URL submission failed: {error}"),
-                }
+    remote_actions.spawn_post(
+        "urls",
+        Some(serde_json::json!({ "text": text })),
+        Some("Adding URLs".to_string()),
+        "URL submission failed".into(),
+        |response| async move {
+            match response.json::<serde_json::Value>().await {
+                Ok(body) => format!("Added {} URL(s)", body["count"].as_u64().unwrap_or(0)),
+                Err(error) => format!("URL submission failed: {error}"),
             }
-            Ok(response) => format!("URL submission failed: HTTP {}", response.status()),
-            Err(error) => format!("URL submission failed: {error}"),
-        };
-        let _ = status_tx.send(DashboardReaderMessage::Status(status));
-    });
+        },
+        app,
+    );
 }
 
 fn toggle_attached_overwrite(remote_actions: &mut RemoteActionTarget, app: &mut AttachedDashboard) {
@@ -749,48 +728,26 @@ fn toggle_attached_overwrite(remote_actions: &mut RemoteActionTarget, app: &mut 
         return;
     };
     let force_overwrite = !state.config.force_overwrite;
-    let client = match remote_actions.http_client() {
-        Ok(client) => client,
-        Err(error) => {
-            set_attached_status(app, format!("Configuration update failed: {error}"));
-            return;
-        }
-    };
-    let url = format!("http://{}/api/config", remote_actions.addr);
-    let api_key = remote_actions.api_key.clone();
-    let status_tx = remote_actions.status_tx.clone();
-    set_attached_status(
-        app,
-        format!(
+    remote_actions.spawn_post(
+        "config",
+        Some(serde_json::json!({ "force_overwrite": force_overwrite })),
+        Some(format!(
             "Saving overwrite {}",
             if force_overwrite { "on" } else { "off" }
-        ),
+        )),
+        "Configuration update failed".into(),
+        move |_response| async move {
+            format!(
+                "Overwrite {}",
+                if force_overwrite {
+                    "enabled"
+                } else {
+                    "disabled"
+                }
+            )
+        },
+        app,
     );
-    tokio::spawn(async move {
-        let request = api_key.as_ref().map_or_else(
-            || client.post(&url),
-            |key| client.post(&url).header("x-api-key", key.expose_secret()),
-        );
-        let result = request
-            .json(&serde_json::json!({ "force_overwrite": force_overwrite }))
-            .send()
-            .await;
-        let status = match result {
-            Ok(response) if response.status().is_success() => {
-                format!(
-                    "Overwrite {}",
-                    if force_overwrite {
-                        "enabled"
-                    } else {
-                        "disabled"
-                    }
-                )
-            }
-            Ok(response) => format!("Configuration update failed: HTTP {}", response.status()),
-            Err(error) => format!("Configuration update failed: {error}"),
-        };
-        let _ = status_tx.send(DashboardReaderMessage::Status(status));
-    });
 }
 
 fn selected_target(app: &AttachedDashboard) -> Option<(String, String)> {
@@ -829,50 +786,24 @@ fn spawn_remote_action(
     id: Option<String>,
     app: &mut AttachedDashboard,
 ) {
-    if attached_read_only(app) {
-        set_attached_status(app, "Connected dashboard is read-only".to_string());
-        return;
-    }
     if action != "pause" && id.is_none() {
-        set_attached_status(app, "Select a row first".to_string());
+        if attached_read_only(app) {
+            set_attached_status(app, "Connected dashboard is read-only".to_string());
+        } else {
+            set_attached_status(app, "Select a row first".to_string());
+        }
         return;
     }
-    set_attached_status(app, format!("Sending {action}"));
-    let client = match remote_actions.http_client() {
-        Ok(client) => client,
-        Err(error) => {
-            let _ = remote_actions
-                .status_tx
-                .send(DashboardReaderMessage::Status(format!(
-                    "{action} failed: {error}"
-                )));
-            return;
-        }
-    };
-    let url = format!("http://{}/api/{action}", remote_actions.addr);
-    let api_key = remote_actions.api_key.clone();
-    let status_tx = remote_actions.status_tx.clone();
-    tokio::spawn(async move {
-        let request = api_key.as_ref().map_or_else(
-            || client.post(&url),
-            |key| client.post(&url).header("x-api-key", key.expose_secret()),
-        );
-        let result = match id {
-            Some(id) => request.json(&serde_json::json!({ "id": id })).send().await,
-            None => request.send().await,
-        };
-        let status = match result {
-            Ok(response) if response.status().is_success() => {
-                format!("{action} accepted")
-            }
-            Ok(response) => format!("{action} failed: HTTP {}", response.status()),
-            Err(error) => {
-                log::error!("remote TUI action failed: {error}");
-                format!("{action} failed: {error}")
-            }
-        };
-        let _ = status_tx.send(DashboardReaderMessage::Status(status));
-    });
+    let pending_status = format!("Sending {action}");
+    let body = id.map(|id| serde_json::json!({ "id": id }));
+    remote_actions.spawn_post(
+        action,
+        body,
+        Some(pending_status),
+        format!("{action} failed").into(),
+        move |_response| async move { format!("{action} accepted") },
+        app,
+    );
 }
 
 fn set_attached_status(app: &mut AttachedDashboard, status: String) {

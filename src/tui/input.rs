@@ -9,7 +9,7 @@ mod tests;
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::Rect;
 use tui_input::InputRequest;
 use tui_input::backend::crossterm::to_input_request;
 
@@ -121,22 +121,12 @@ const fn point_in_rect(area: Rect, column: u16, row: u16) -> bool {
 }
 
 fn list_row_at(app: &App, column: u16, row: u16, terminal_area: Rect) -> Option<usize> {
-    let rows = app.visible_rows();
-    if rows.is_empty() {
-        return None;
-    }
-
-    let list_inner = dashboard_layout(terminal_area).list_inner;
-
-    if !list_inner.contains(Position::new(column, row)) {
-        return None;
-    }
-
-    let index = app
-        .file_list_state
-        .offset()
-        .saturating_add(usize::from(row.saturating_sub(list_inner.y)));
-    (index < rows.len()).then_some(index)
+    dashboard_layout(terminal_area).list_row_at(
+        column,
+        row,
+        app.file_list_state.offset(),
+        app.visible_rows().len(),
+    )
 }
 
 pub(super) const fn request_quit(app: &mut App) {

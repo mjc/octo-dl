@@ -29,12 +29,34 @@ struct ListViewport {
 }
 
 #[derive(Clone, Copy)]
+enum DashboardActivityKind {
+    Verifying,
+    Error,
+    Downloading,
+    Queued,
+    Complete,
+}
+
+#[derive(Clone, Copy, Default)]
 pub(super) struct DashboardActivityCounts {
     file_count: usize,
     error_count: usize,
     downloading: usize,
     verifying: usize,
     queued: usize,
+}
+
+impl DashboardActivityCounts {
+    const fn record(&mut self, kind: DashboardActivityKind) {
+        self.file_count += 1;
+        match kind {
+            DashboardActivityKind::Verifying => self.verifying += 1,
+            DashboardActivityKind::Error => self.error_count += 1,
+            DashboardActivityKind::Downloading => self.downloading += 1,
+            DashboardActivityKind::Queued => self.queued += 1,
+            DashboardActivityKind::Complete => {}
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -162,25 +184,20 @@ impl DashboardView for App {
     }
 
     fn activity_counts(&self) -> DashboardActivityCounts {
-        let mut counts = DashboardActivityCounts {
-            file_count: 0,
-            error_count: 0,
-            downloading: 0,
-            verifying: 0,
-            queued: 0,
-        };
+        let mut counts = DashboardActivityCounts::default();
         for file in self.iter_visible_files() {
-            counts.file_count += 1;
-            if self.is_verification_active(file.id()) {
-                counts.verifying += 1;
-            }
-            if file.is_error() {
-                counts.error_count += 1;
+            let kind = if self.is_verification_active(file.id()) {
+                DashboardActivityKind::Verifying
+            } else if file.is_error() {
+                DashboardActivityKind::Error
             } else if file.is_downloading() {
-                counts.downloading += 1;
+                DashboardActivityKind::Downloading
             } else if file.is_queued() {
-                counts.queued += 1;
-            }
+                DashboardActivityKind::Queued
+            } else {
+                DashboardActivityKind::Complete
+            };
+            counts.record(kind);
         }
         counts
     }
@@ -263,8 +280,14 @@ impl DashboardView for App {
                             }
                         }
                     };
-                    let package_label = package_id
-                        .is_none()
+                    let has_package = self.core_state.files().contains_key(file_id)
+                        || self
+                            .overlay_files
+                            .get(file_id)
+                            .and_then(|overlay| overlay.source_url())
+                            .is_some();
+                    let include_package = package_id.is_none() && has_package;
+                    let package_label = include_package
                         .then(|| package_label_for_file_ref(self, file_id))
                         .flatten();
                     render(
@@ -275,7 +298,7 @@ impl DashboardView for App {
                             downloaded: file.downloaded(),
                             speed: self.file_speed(file_id),
                             status,
-                            include_package: package_id.is_none(),
+                            include_package,
                             package_label,
                         })),
                     );
@@ -337,24 +360,16 @@ impl DashboardView for DownloadDashboardState {
     }
 
     fn activity_counts(&self) -> DashboardActivityCounts {
-        let mut counts = DashboardActivityCounts {
-            file_count: self.files.len(),
-            error_count: 0,
-            downloading: 0,
-            verifying: 0,
-            queued: 0,
-        };
+        let mut counts = DashboardActivityCounts::default();
         for file in &self.files {
-            if file.status.is_verifying() {
-                counts.verifying += 1;
-            }
-            if file.status.is_error() {
-                counts.error_count += 1;
-            } else if file.status.is_downloading() {
-                counts.downloading += 1;
-            } else if file.status.is_queued() {
-                counts.queued += 1;
-            }
+            let kind = match &file.status {
+                DashboardFileStatus::Verifying => DashboardActivityKind::Verifying,
+                DashboardFileStatus::Error { .. } => DashboardActivityKind::Error,
+                DashboardFileStatus::Downloading => DashboardActivityKind::Downloading,
+                DashboardFileStatus::Queued => DashboardActivityKind::Queued,
+                DashboardFileStatus::Complete => DashboardActivityKind::Complete,
+            };
+            counts.record(kind);
         }
         counts
     }
@@ -1028,24 +1043,9 @@ pub(super) fn render_truncated_text(
         return;
     }
 
-    let prefix_width = max_width - 1;
-    if value.is_ascii() {
-        let prefix = &value[..prefix_width.min(value.len())];
+    let prefix = truncate_prefix_by_width(value, max_width - 1);
+    if !prefix.is_empty() {
         render_text(frame, x, y, prefix, style);
-        render_text(frame, x, y, "\u{2026}", style);
-        return;
-    }
-
-    let mut split_byte = 0_usize;
-    for (byte_idx, ch) in value.char_indices() {
-        let next_end = byte_idx + ch.len_utf8();
-        if text_width(&value[..next_end]) > prefix_width {
-            break;
-        }
-        split_byte = next_end;
-    }
-    if split_byte > 0 {
-        render_text(frame, x, y, &value[..split_byte], style);
     }
     render_text(frame, x, y, "\u{2026}", style);
 }
@@ -1386,54 +1386,11 @@ pub(super) fn render_package_name(
 }
 
 pub(super) fn byte_label_width(bytes: u64) -> usize {
-    ByteLabel::new(bytes).width()
-}
-
-struct ByteLabel {
-    whole: u64,
-    frac: u64,
-    unit: &'static str,
-    fractional: bool,
-}
-
-impl ByteLabel {
-    fn new(bytes: u64) -> Self {
-        let parts = crate::format::ByteParts::new(bytes);
-        Self {
-            whole: parts.whole,
-            frac: u64::from(parts.fraction.unwrap_or_default()),
-            unit: parts.unit,
-            fractional: parts.fraction.is_some(),
-        }
-    }
-
-    const fn width(&self) -> usize {
-        decimal_len(self.whole) + if self.fractional { 3 } else { 0 } + 1 + self.unit.len()
-    }
-
-    fn push_to(&self, out: &mut String) {
-        push_decimal(out, self.whole);
-        if self.fractional {
-            out.push('.');
-            out.push(char::from(
-                b'0' + u8::try_from(self.frac / 10).expect("fractional digit is at most 9"),
-            ));
-            out.push(char::from(
-                b'0' + u8::try_from(self.frac % 10).expect("fractional digit is at most 9"),
-            ));
-        }
-        out.push(' ');
-        out.push_str(self.unit);
-    }
-}
-
-fn push_decimal(out: &mut String, value: u64) {
-    let mut buf = [0_u8; 20];
-    out.push_str(decimal_str(value, &mut buf));
+    crate::format::ByteParts::new(bytes).width()
 }
 
 fn push_byte_label(out: &mut String, bytes: u64) {
-    ByteLabel::new(bytes).push_to(out);
+    crate::format::ByteParts::new(bytes).push_to(out);
 }
 
 pub(super) fn render_byte_label(
@@ -1444,7 +1401,7 @@ pub(super) fn render_byte_label(
     bytes: u64,
     style: Style,
 ) {
-    let label = ByteLabel::new(bytes);
+    let label = crate::format::ByteParts::new(bytes);
     let mut whole = [0_u8; 20];
     render_clipped_text(
         frame,
@@ -1454,11 +1411,8 @@ pub(super) fn render_byte_label(
         decimal_str(label.whole, &mut whole),
         style,
     );
-    if label.fractional {
+    if let Some(frac) = label.fraction_digits() {
         render_clipped_text(frame, x, y, remaining, ".", style);
-        let tens = u8::try_from(label.frac / 10).expect("fractional digit is at most 9");
-        let ones = u8::try_from(label.frac % 10).expect("fractional digit is at most 9");
-        let frac = [b'0' + tens, b'0' + ones];
         let frac = std::str::from_utf8(&frac).expect("decimal digits are valid UTF-8");
         render_clipped_text(frame, x, y, remaining, frac, style);
     }
@@ -1490,12 +1444,7 @@ fn render_padded_percent(
 }
 
 const fn percent(downloaded: u64, size: u64) -> u64 {
-    if size == 0 {
-        0
-    } else {
-        let value = downloaded.saturating_mul(100).saturating_div(size);
-        if value > 100 { 100 } else { value }
-    }
+    crate::format::percent(downloaded, size)
 }
 
 fn aggregate_progress_label_view<V: DashboardView + ?Sized>(
@@ -1923,20 +1872,26 @@ pub(super) fn truncate_end(value: &str, max_width: usize) -> String {
     truncate_end_cow(value, max_width).into_owned()
 }
 
+fn truncate_prefix_by_width(value: &str, max_width: usize) -> &str {
+    if value.is_ascii() {
+        return &value[..max_width.min(value.len())];
+    }
+    let mut width = 0_usize;
+    let mut split_byte = 0_usize;
+    for (byte_idx, ch) in value.char_indices() {
+        let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if width.saturating_add(ch_width) > max_width {
+            break;
+        }
+        width = width.saturating_add(ch_width);
+        split_byte = byte_idx + ch.len_utf8();
+    }
+    &value[..split_byte]
+}
+
 pub(super) fn truncate_end_cow(value: &str, max_width: usize) -> Cow<'_, str> {
     if max_width == 0 {
         return Cow::Borrowed("");
-    }
-    if value.is_ascii() {
-        if value.len() <= max_width {
-            return Cow::Borrowed(value);
-        }
-        if max_width <= 1 {
-            return Cow::Borrowed("\u{2026}");
-        }
-        let mut truncated = value[..max_width.saturating_sub(1)].to_string();
-        truncated.push('\u{2026}');
-        return Cow::Owned(truncated);
     }
     if text_width(value) <= max_width {
         return Cow::Borrowed(value);
@@ -1944,16 +1899,9 @@ pub(super) fn truncate_end_cow(value: &str, max_width: usize) -> Cow<'_, str> {
     if max_width <= 1 {
         return Cow::Borrowed("\u{2026}");
     }
-    let mut width = 0_usize;
-    let mut truncated = String::new();
-    for ch in value.chars() {
-        let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if width.saturating_add(ch_width) > max_width.saturating_sub(1) {
-            break;
-        }
-        width = width.saturating_add(ch_width);
-        truncated.push(ch);
-    }
+    let prefix = truncate_prefix_by_width(value, max_width.saturating_sub(1));
+    let mut truncated = String::with_capacity(prefix.len() + '\u{2026}'.len_utf8());
+    truncated.push_str(prefix);
     truncated.push('\u{2026}');
     Cow::Owned(truncated)
 }

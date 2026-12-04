@@ -268,7 +268,7 @@ pub(super) fn draw_sort_popup(frame: &mut ratatui::Frame, app: &App) {
     frame.render_widget(help, chunks[1]);
 }
 
-pub(super) fn draw_confirm_popup(frame: &mut ratatui::Frame, app: &App) {
+pub(in crate::tui) fn draw_confirm_dialog(frame: &mut ratatui::Frame, prompt: String) {
     let area = centered_rect(58, 7, frame.area());
     frame.render_widget(Clear, area);
 
@@ -279,6 +279,28 @@ pub(super) fn draw_confirm_popup(frame: &mut ratatui::Frame, app: &App) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    let lines = vec![
+        Line::from(Span::styled(
+            prompt,
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "y/Enter: confirm   n/Esc: cancel",
+            Style::default().fg(Color::DarkGray),
+        )),
+    ];
+    frame.render_widget(
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true }),
+        inner,
+    );
+}
+
+pub(super) fn draw_confirm_popup(frame: &mut ratatui::Frame, app: &App) {
     let (action, target, name) = match &app.popup {
         Popup::Confirm(ConfirmAction::DeleteFile(id)) => (
             "Delete",
@@ -311,28 +333,13 @@ pub(super) fn draw_confirm_popup(frame: &mut ratatui::Frame, app: &App) {
         _ => ("Confirm", "item", String::new()),
     };
 
-    let lines = vec![
-        Line::from(Span::styled(
-            format!("{action} {target}: {}", truncate_end(&name, 36)),
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-        Line::from(Span::styled(
-            "y/Enter: confirm   n/Esc: cancel",
-            Style::default().fg(Color::DarkGray),
-        )),
-    ];
-    frame.render_widget(
-        Paragraph::new(lines)
-            .alignment(Alignment::Center)
-            .wrap(Wrap { trim: true }),
-        inner,
+    draw_confirm_dialog(
+        frame,
+        format!("{action} {target}: {}", truncate_end(&name, 36)),
     );
 }
 
-fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
+pub(super) fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     let x = area.x + area.width.saturating_sub(width) / 2;
     let y = area.y + area.height.saturating_sub(height) / 2;
     Rect::new(x, y, width.min(area.width), height.min(area.height))

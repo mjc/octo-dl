@@ -14,6 +14,7 @@ use self::dashboard::{
     dashboard_status_line_view, render_app_file_row, render_byte_label, render_package_name,
     render_truncated_text, text_width,
 };
+pub(super) use self::popup::draw_confirm_dialog;
 use super::app::{App, Popup};
 #[cfg(test)]
 use super::dashboard::DashboardChrome;
