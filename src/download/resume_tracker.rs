@@ -47,9 +47,10 @@ impl ResumeTracker {
         if !changed {
             return false;
         }
-        *slot = Some(mac);
         if let Some(verified_position) = self.verified_positions[position] {
-            self.verified_chunks[verified_position].mac = mac;
+            if !self.verified_chunks.update_mac(verified_position, mac) {
+                return false;
+            }
         } else {
             let insert_at = self
                 .verified_chunks
@@ -61,6 +62,7 @@ impl ResumeTracker {
                 self.verified_positions[record.index as usize] = Some(insert_at + offset);
             }
         }
+        *slot = Some(mac);
         true
     }
 

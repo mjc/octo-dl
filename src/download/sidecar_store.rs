@@ -31,6 +31,14 @@ impl VerifiedChunks {
     pub(in crate::download) fn push(&mut self, record: VerifiedChunkRecord) {
         self.0.push(record);
     }
+
+    pub(in crate::download) fn update_mac(&mut self, position: usize, mac: [u8; 16]) -> bool {
+        let Some(record) = self.0.get_mut(position) else {
+            return false;
+        };
+        record.mac = mac;
+        true
+    }
 }
 
 impl std::ops::Deref for VerifiedChunks {
@@ -38,12 +46,6 @@ impl std::ops::Deref for VerifiedChunks {
 
     fn deref(&self) -> &Self::Target {
         self.0.as_slice()
-    }
-}
-
-impl std::ops::DerefMut for VerifiedChunks {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.0.as_mut_slice()
     }
 }
 
