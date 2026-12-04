@@ -114,7 +114,10 @@ pub(super) fn provided_api_key(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(|value| {
+            let (scheme, token) = value.split_once(' ')?;
+            scheme.eq_ignore_ascii_case("bearer").then_some(token)
+        })
         .filter(|value| !value.trim().is_empty())
 }
 
@@ -282,16 +285,66 @@ fn decode_html_entity(entity: &str) -> char {
     }
 }
 
+fn is_valid_host_authority(candidate: &str) -> bool {
+    if candidate.is_empty()
+        || candidate.contains('@')
+        || candidate.contains('%')
+        || candidate.ends_with(':')
+    {
+        return false;
+    }
+    let Ok(authority) = candidate.parse::<axum::http::uri::Authority>() else {
+        return false;
+    };
+    let host = authority.host();
+    if let Some(ipv6) = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        return ipv6.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    !host.is_empty()
+        && !host.starts_with('.')
+        && !host.contains("..")
+        && host.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.' || byte == b'_'
+        })
+}
+
+fn infer_proto(headers: &HeaderMap) -> &'static str {
+    let raw_proto = header_to_str(headers, "x-forwarded-proto")
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .map(str::to_string)
+        .or_else(|| {
+            header_to_str(headers, "forwarded")
+                .and_then(|forwarded| parse_forwarded_param(forwarded, "proto"))
+        });
+
+    match raw_proto.as_deref() {
+        Some(proto) if proto.eq_ignore_ascii_case("https") => "https",
+        _ => "http",
+    }
+}
+
 pub(super) fn infer_host(headers: &HeaderMap, state: &ApiState) -> String {
-    if let Some(host) = header_to_str(headers, "x-forwarded-host") {
-        return host.split(',').next().unwrap_or(host).trim().to_string();
+    if let Some(host) = header_to_str(headers, "x-forwarded-host")
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|host| is_valid_host_authority(host))
+    {
+        return host.to_string();
     }
     if let Some(forwarded) = header_to_str(headers, "forwarded")
         && let Some(host) = parse_forwarded_param(forwarded, "host")
+        && is_valid_host_authority(&host)
     {
         return host;
     }
-    if let Some(host) = header_to_str(headers, "host") {
+    if let Some(host) = header_to_str(headers, "host")
+        .map(str::trim)
+        .filter(|host| is_valid_host_authority(host))
+    {
         return host.to_string();
     }
     state
@@ -302,17 +355,10 @@ pub(super) fn infer_host(headers: &HeaderMap, state: &ApiState) -> String {
 
 pub(super) fn infer_origin(headers: &HeaderMap, state: &ApiState) -> String {
     let host = infer_host(headers, state);
-    if host.contains("://") {
-        return host;
+    let proto = infer_proto(headers);
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("{proto}://[{host}]")
+    } else {
+        format!("{proto}://{host}")
     }
-
-    let proto = header_to_str(headers, "x-forwarded-proto")
-        .map(str::to_string)
-        .or_else(|| {
-            header_to_str(headers, "forwarded")
-                .and_then(|forwarded| parse_forwarded_param(forwarded, "proto"))
-        })
-        .unwrap_or_else(|| "http".to_string());
-
-    format!("{proto}://{host}")
 }

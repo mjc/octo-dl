@@ -16,7 +16,8 @@ use serde::Deserialize;
 use std::net::TcpListener;
 use std::sync::Arc;
 use tempfile::tempdir;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
 
 fn api_key(value: &str) -> ApiKey {
     ApiKey::new(value).expect("test API key should be non-empty")
@@ -55,6 +56,7 @@ fn state_without_shared() -> (ApiState, mpsc::Receiver<DownloadEvent>) {
             remote_tui_stream: false,
             bookmarklet_host: None,
             api_key: None,
+            shutdown: CancellationToken::new(),
         },
         rx,
     )
@@ -85,6 +87,7 @@ fn state_with_snapshot_and_sender(
             remote_tui_stream: false,
             bookmarklet_host: None,
             api_key: None,
+            shutdown: CancellationToken::new(),
         },
         action_rx,
         state_tx,
@@ -121,6 +124,7 @@ fn state_with_dashboard(
             remote_tui_stream: false,
             bookmarklet_host,
             api_key,
+            shutdown: CancellationToken::new(),
         },
         action_rx,
     )
@@ -194,6 +198,7 @@ fn state_with_snapshot_options(
             remote_tui_stream: false,
             bookmarklet_host,
             api_key,
+            shutdown: CancellationToken::new(),
         },
         action_rx,
     )
@@ -400,6 +405,7 @@ fn dispatch_urls_without_shared_state_reports_a_full_event_queue() {
         remote_tui_stream: false,
         bookmarklet_host: None,
         api_key: None,
+        shutdown: CancellationToken::new(),
     };
     state
         .tx
@@ -427,6 +433,7 @@ fn dispatch_urls_without_shared_state_reports_a_closed_event_queue() {
         remote_tui_stream: false,
         bookmarklet_host: None,
         api_key: None,
+        shutdown: CancellationToken::new(),
     };
 
     assert_eq!(
@@ -907,16 +914,17 @@ async fn api_shutdown_releases_port_before_owner_returns() {
 async fn cancelling_api_wait_keeps_shutdown_joinable() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("test listener should bind");
     let address = listener.local_addr().expect("listener has address");
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let (release_tx, release_rx) = oneshot::channel();
+    let shutdown = CancellationToken::new();
+    let server_shutdown = shutdown.clone();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
-        let _ = shutdown_rx.await;
+        server_shutdown.cancelled().await;
         let _ = release_rx.await;
         drop(listener);
         Ok(())
     });
     let mut server = ApiServerHandle {
-        shutdown_tx: Some(shutdown_tx),
+        shutdown,
         task: Some(task),
     };
 
@@ -1256,6 +1264,7 @@ fn resolve_action_target_uses_target_index_without_decoding_postcard() {
         remote_tui_stream: false,
         bookmarklet_host: None,
         api_key: None,
+        shutdown: CancellationToken::new(),
     };
 
     assert_eq!(
@@ -1280,6 +1289,15 @@ fn require_api_key_accepts_header_and_bearer_token() {
         HeaderValue::from_static("Bearer secret"),
     );
     assert!(require_api_key(&state, &headers).is_none());
+
+    for scheme in ["bearer", "BEARER", "BeArEr"] {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("{scheme} secret")).unwrap(),
+        );
+        assert!(require_api_key(&state, &headers).is_none(), "{scheme}");
+    }
 }
 
 #[test]
@@ -1443,4 +1461,192 @@ fn forwarded_host_precedence_matches_proxy_conventions() {
     );
 
     assert_eq!(infer_host(&headers, &state), "public.example");
+}
+
+#[tokio::test]
+async fn api_shutdown_closes_active_dashboard_websocket_promptly() {
+    let (state, _action_rx, state_tx) = state_with_snapshot_and_sender(r#"{"files":[]}"#);
+    let port = TcpListener::bind("127.0.0.1:0")
+        .expect("test port should be available")
+        .local_addr()
+        .expect("test listener should have an address")
+        .port();
+    let handle = start_api_server(
+        state.tx.clone(),
+        "127.0.0.1",
+        port,
+        Some("127.0.0.1"),
+        state.shared.clone(),
+        true,
+        None,
+    )
+    .await
+    .expect("API server should start");
+
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/api/dashboard"))
+            .await
+            .expect("dashboard websocket should connect");
+    let _initial = socket
+        .next()
+        .await
+        .expect("server should send initial snapshot")
+        .expect("initial snapshot should succeed");
+
+    // Case 1: state_tx is still alive when shutdown() is called; the shared
+    // CancellationToken must still close the WebSocket handler promptly.
+    let shutdown_result =
+        tokio::time::timeout(std::time::Duration::from_secs(1), handle.shutdown())
+            .await
+            .expect("shutdown should not wait for the 5s timeout with an active WS client");
+    shutdown_result.expect("API server should shut down cleanly");
+
+    let next_frame = tokio::time::timeout(std::time::Duration::from_millis(500), socket.next())
+        .await
+        .expect("client should observe close promptly");
+    assert!(matches!(
+        next_frame,
+        Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) | None
+    ));
+    drop(state);
+    drop(state_tx);
+
+    // Case 2: state_tx is dropped before shutdown() (as run_with_api_server does).
+    let (state, _action_rx, state_tx) = state_with_snapshot_and_sender(r#"{"files":[]}"#);
+    let port = TcpListener::bind("127.0.0.1:0")
+        .expect("test port should be available")
+        .local_addr()
+        .expect("test listener should have an address")
+        .port();
+    let handle = start_api_server(
+        state.tx.clone(),
+        "127.0.0.1",
+        port,
+        Some("127.0.0.1"),
+        state.shared.clone(),
+        true,
+        None,
+    )
+    .await
+    .expect("API server should start");
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/api/dashboard"))
+            .await
+            .expect("dashboard websocket should connect");
+    let _initial = socket
+        .next()
+        .await
+        .expect("server should send initial snapshot")
+        .expect("initial snapshot should succeed");
+    drop(state);
+    drop(state_tx);
+
+    tokio::time::timeout(std::time::Duration::from_secs(1), handle.shutdown())
+        .await
+        .expect("shutdown should complete promptly after state_tx drops")
+        .expect("API server should shut down cleanly");
+    let next_frame = tokio::time::timeout(std::time::Duration::from_millis(500), socket.next())
+        .await
+        .expect("client should observe close promptly");
+    assert!(matches!(
+        next_frame,
+        Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) | None
+    ));
+}
+
+#[tokio::test]
+async fn unauthenticated_control_and_dashboard_routes_reject_browser_origin() {
+    let (mut state, mut action_rx) = state_with_snapshot_options(r#"{"files":[]}"#, None, None);
+    state.remote_tui_stream = true;
+    let server = spawn_router_server(state).await;
+    let client = test_http_client();
+
+    let pause_response = client
+        .post(format!("{}/api/pause", server.base_url))
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .expect("request should complete");
+    assert_eq!(pause_response.status(), StatusCode::FORBIDDEN);
+    assert!(action_rx.try_recv().is_err());
+
+    let ws_url = server.base_url.replacen("http://", "ws://", 1);
+    let mut ws_request =
+        tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(format!(
+            "{ws_url}/api/dashboard"
+        ))
+        .expect("WS request should build");
+    ws_request
+        .headers_mut()
+        .insert("Origin", HeaderValue::from_static("https://evil.example"));
+    let ws_error = tokio_tungstenite::connect_async(ws_request)
+        .await
+        .expect_err("cross-site WS upgrade without API key must be rejected");
+    assert!(matches!(
+        ws_error,
+        tokio_tungstenite::tungstenite::Error::Http(response)
+            if response.status() == StatusCode::FORBIDDEN
+    ));
+
+    // Non-browser requests without Origin continue to work on loopback without a key,
+    // and submission routes remain accessible from the bookmarklet origin.
+    let cli_pause = client
+        .post(format!("{}/api/pause", server.base_url))
+        .send()
+        .await
+        .expect("non-browser pause should complete");
+    assert_eq!(cli_pause.status(), StatusCode::OK);
+    assert!(matches!(action_rx.try_recv(), Ok(UiAction::TogglePause)));
+
+    let bookmarklet_submit = client
+        .post(format!("{}/api/urls", server.base_url))
+        .header("Origin", "https://example.com")
+        .json(&serde_json::json!({ "text": "https://mega.nz/file/abc#key" }))
+        .send()
+        .await
+        .expect("submission route should allow bookmarklet Origin");
+    assert_eq!(bookmarklet_submit.status(), StatusCode::OK);
+}
+
+#[test]
+fn infer_origin_rejects_untrusted_schemes_and_malformed_hosts() {
+    let (state, _rx) = state_with_dashboard(
+        Vec::new(),
+        Vec::new(),
+        Some("fallback.example:9723".into()),
+        None,
+    );
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-forwarded-host",
+        HeaderValue::from_static("javascript:alert(1)//"),
+    );
+    headers.insert("x-forwarded-proto", HeaderValue::from_static("javascript"));
+    assert_eq!(
+        helpers::infer_origin(&headers, &state),
+        "http://fallback.example:9723"
+    );
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-forwarded-host",
+        HeaderValue::from_static("evil.example%22;alert(1)//"),
+    );
+    headers.insert("host", HeaderValue::from_static("good.example:8080"));
+    headers.insert("x-forwarded-proto", HeaderValue::from_static("data"));
+    assert_eq!(
+        helpers::infer_origin(&headers, &state),
+        "http://good.example:8080"
+    );
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "forwarded",
+        HeaderValue::from_static(r#"proto=HTTPS;host="[::1]:9723""#),
+    );
+    assert_eq!(
+        helpers::infer_origin(&headers, &state),
+        "https://[::1]:9723"
+    );
 }

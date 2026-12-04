@@ -64,9 +64,13 @@ fn bookmarklet_href(fallback_origin: &str, requires_api_key: bool) -> String {
     } else {
         ""
     };
-    format!(
-        "javascript:void(function(){{var page=document.documentElement.outerHTML;var selected=window.getSelection().toString();var h={fallback_origin:?};var headers={{'Content-Type':'application/json'}};{auth_prompt}fetch(h+'/api/parse',{{method:'POST',headers:headers,body:JSON.stringify({{page:page,fallback:selected}})}}).then(function(r){{if(!r.ok){{return r.text().then(function(t){{throw new Error('HTTP '+r.status+(t?': '+t:''))}})}}return r.json()}}).then(function(d){{if(d.count>0){{alert('Sent '+d.count+' URL(s) to octo-dl')}}else{{alert('No URLs found on this page')}}}}).catch(function(e){{alert('Error: '+e)}})}})()"
-    )
+    let origin_js = serde_json::to_string(fallback_origin).unwrap_or_else(|_| "\"\"".to_string());
+    let script = format!(
+        "javascript:void(function(){{var page=document.documentElement.outerHTML;var selected=window.getSelection().toString();var h={origin_js};var headers={{'Content-Type':'application/json'}};{auth_prompt}fetch(h+'/api/parse',{{method:'POST',headers:headers,body:JSON.stringify({{page:page,fallback:selected}})}}).then(function(r){{if(!r.ok){{return r.text().then(function(t){{throw new Error('HTTP '+r.status+(t?': '+t:''))}})}}return r.json()}}).then(function(d){{if(d.count>0){{alert('Sent '+d.count+' URL(s) to octo-dl')}}else{{alert('No URLs found on this page')}}}}).catch(function(e){{alert('Error: '+e)}})}})()"
+    );
+    // Browsers URL-decode javascript: URIs before executing JS; encode `%` so
+    // literal `%22` sequences in an origin string cannot break out of `var h=...`.
+    script.replace('%', "%25")
 }
 
 fn html_escape_attr(value: &str) -> String {
@@ -145,6 +149,16 @@ mod tests {
     #[test]
     fn icon_svg_is_nonempty() {
         assert!(ICON_SVG.starts_with("<svg "));
+    }
+
+    #[test]
+    fn bookmarklet_encodes_percent_sequences_and_uses_json_string_escaping() {
+        let href = bookmarklet_href("https://evil.example/%22;alert(1)//", false);
+        assert!(href.contains(r#"var h="https://evil.example/%2522;alert(1)//";"#));
+        assert!(!href.contains("%22"));
+
+        let quoted = bookmarklet_href(r#"https://evil.example/";alert(1)//"#, false);
+        assert!(quoted.contains(r#"var h="https://evil.example/\";alert(1)//";"#));
     }
 
     #[test]

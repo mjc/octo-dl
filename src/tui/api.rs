@@ -28,9 +28,9 @@ use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
-use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, timeout};
+use tokio_util::sync::CancellationToken;
 use tower_http::cors::{Any, CorsLayer};
 
 use self::helpers::{infer_host, infer_origin, require_api_key, send_ui_action};
@@ -43,15 +43,13 @@ pub const DEFAULT_API_PORT: u16 = 9723;
 const API_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) struct ApiServerHandle {
-    shutdown_tx: Option<oneshot::Sender<()>>,
+    shutdown: CancellationToken,
     task: Option<JoinHandle<io::Result<()>>>,
 }
 
 impl ApiServerHandle {
     pub(crate) async fn shutdown(mut self) -> io::Result<()> {
-        if let Some(shutdown_tx) = self.shutdown_tx.take() {
-            let _ = shutdown_tx.send(());
-        }
+        self.shutdown.cancel();
 
         let Some(task) = self.task.take() else {
             return Ok(());
@@ -81,16 +79,13 @@ impl ApiServerHandle {
             .await
             .map_err(|error| io::Error::other(format!("API server task failed: {error}")))?;
         self.task.take();
-        self.shutdown_tx.take();
         result
     }
 }
 
 impl Drop for ApiServerHandle {
     fn drop(&mut self) {
-        if let Some(shutdown_tx) = self.shutdown_tx.take() {
-            let _ = shutdown_tx.send(());
-        }
+        self.shutdown.cancel();
         if let Some(task) = self.task.take() {
             task.abort();
         }
@@ -105,6 +100,7 @@ pub(super) struct ApiState {
     remote_tui_stream: bool,
     bookmarklet_host: Option<String>,
     api_key: Option<ApiKey>,
+    shutdown: CancellationToken,
 }
 
 #[derive(Deserialize)]
@@ -254,7 +250,8 @@ async fn api_dashboard_ws(
             .into_response(),
         (true, Some(shared)) => ws.on_upgrade({
             let rx = shared.state_rx.clone();
-            move |socket| dashboard_socket(socket, rx)
+            let shutdown = state.shutdown.clone();
+            move |socket| dashboard_socket(socket, rx, shutdown)
         }),
         (true, None) => (
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -267,6 +264,7 @@ async fn api_dashboard_ws(
 async fn dashboard_socket(
     mut socket: WebSocket,
     mut rx: tokio::sync::watch::Receiver<super::dashboard::SharedDashboardSnapshot>,
+    shutdown: CancellationToken,
 ) {
     if send_dashboard_snapshot(&mut socket, &rx).await.is_err() {
         return;
@@ -274,8 +272,16 @@ async fn dashboard_socket(
 
     loop {
         tokio::select! {
+            () = shutdown.cancelled() => {
+                let _ = timeout(Duration::from_millis(250), socket.send(WsMessage::Close(None))).await;
+                break;
+            }
             changed = rx.changed() => {
-                if changed.is_err() || send_dashboard_snapshot(&mut socket, &rx).await.is_err() {
+                if changed.is_err() {
+                    let _ = timeout(Duration::from_millis(250), socket.send(WsMessage::Close(None))).await;
+                    break;
+                }
+                if send_dashboard_snapshot(&mut socket, &rx).await.is_err() {
                     break;
                 }
             }
@@ -386,6 +392,26 @@ async fn require_api_key_middleware(
     next.run(request).await
 }
 
+async fn require_protected_access_middleware(
+    State(state): State<ApiState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if let Some(response) = require_api_key(&state, request.headers()) {
+        return response;
+    }
+    if state.api_key.is_none() && request.headers().contains_key(axum::http::header::ORIGIN) {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "error": "cross-origin requests are not allowed without an API key"
+            })),
+        )
+            .into_response();
+    }
+    next.run(request).await
+}
+
 // ---------------------------------------------------------------------------
 // Server setup
 // ---------------------------------------------------------------------------
@@ -405,7 +431,7 @@ fn api_router(state: ApiState) -> Router {
     let submission_routes = Router::new()
         .route("/api/urls", post(api_post_urls))
         .route("/api/parse", post(api_parse_page))
-        .layer(auth_layer.clone())
+        .layer(auth_layer)
         .layer(cors);
 
     let mut protected_routes = Router::new();
@@ -426,9 +452,12 @@ fn api_router(state: ApiState) -> Router {
         protected_routes = protected_routes.route("/api/dashboard", get(api_dashboard_ws));
     }
 
+    let protected_auth_layer =
+        axum::middleware::from_fn_with_state(state.clone(), require_protected_access_middleware);
+
     public_routes
         .merge(submission_routes)
-        .merge(protected_routes.layer(auth_layer))
+        .merge(protected_routes.layer(protected_auth_layer))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024)) // 10MB limit
         .with_state(state)
 }
@@ -452,6 +481,7 @@ pub(super) async fn start_api_server(
             "an API key is required when binding the API outside loopback",
         ));
     }
+    let shutdown = CancellationToken::new();
     let state = ApiState {
         tx,
         host: host.to_string(),
@@ -459,20 +489,19 @@ pub(super) async fn start_api_server(
         remote_tui_stream,
         bookmarklet_host: bookmarklet_host.map(str::to_string),
         api_key,
+        shutdown: shutdown.clone(),
     };
 
     let listener = tokio::net::TcpListener::bind((host, port)).await?;
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let server_shutdown = shutdown.clone();
     let task = tokio::spawn(async move {
         axum::serve(listener, api_router(state))
-            .with_graceful_shutdown(async {
-                let _ = shutdown_rx.await;
-            })
+            .with_graceful_shutdown(server_shutdown.cancelled_owned())
             .await
     });
 
     Ok(ApiServerHandle {
-        shutdown_tx: Some(shutdown_tx),
+        shutdown,
         task: Some(task),
     })
 }
