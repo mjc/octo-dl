@@ -9,7 +9,7 @@ use base64::Engine;
 use cbc::Decryptor;
 use regex::Regex;
 
-use crate::error::{Error, Result};
+use crate::error::{DlcError, Result};
 
 // Hardcoded AES/ECB key from JDownloader (hex: 447e787351e60e2c6a96b3964be0c9bd)
 const JDOWNLOADER_KEY: &[u8] = &[
@@ -73,7 +73,7 @@ pub async fn parse_dlc_file(
 ) -> Result<Vec<String>> {
     let content = tokio::fs::read_to_string(path)
         .await
-        .map_err(|e| Error::Dlc(format!("Failed to read file: {e}")))?;
+        .map_err(DlcError::ReadFile)?;
     parse_dlc_data(&content, http_client, cache).await
 }
 
@@ -90,67 +90,80 @@ pub async fn parse_dlc_data(
 ) -> Result<Vec<String>> {
     // Validate file size
     if content.trim().len() < MIN_DLC_SIZE {
-        return Err(Error::Dlc(format!(
-            "DLC content too small (< {MIN_DLC_SIZE} bytes)"
-        )));
+        return Err(DlcError::ContentTooSmall {
+            minimum: MIN_DLC_SIZE,
+        }
+        .into());
     }
 
     // Split into encrypted data and key
     let trimmed = content.trim();
     if trimmed.len() < DLC_KEY_LENGTH {
-        return Err(Error::Dlc("DLC content missing encryption key".to_string()));
+        return Err(DlcError::MissingEncryptionKey.into());
     }
 
     let split_at = trimmed.len() - DLC_KEY_LENGTH;
     let bytes = trimmed.as_bytes();
     let Some(encrypted_bytes) = bytes.get(..split_at) else {
-        return Err(Error::Dlc(
-            "DLC encryption key does not start on a UTF-8 boundary".to_string(),
-        ));
+        return Err(DlcError::InvalidUtf8Boundary { component: "key" }.into());
     };
     let Some(key_bytes) = bytes.get(split_at..) else {
-        return Err(Error::Dlc(
-            "DLC encryption key does not start on a UTF-8 boundary".to_string(),
-        ));
+        return Err(DlcError::InvalidUtf8Boundary {
+            component: "encrypted data",
+        }
+        .into());
     };
-    let dlc_key = std::str::from_utf8(key_bytes)
-        .map_err(|_| Error::Dlc("DLC encryption key is not valid UTF-8".to_string()))?;
-    let encrypted_base64 = std::str::from_utf8(encrypted_bytes)
-        .map_err(|_| Error::Dlc("DLC encrypted data is not valid UTF-8".to_string()))?;
+    let dlc_key = std::str::from_utf8(key_bytes).map_err(|source| DlcError::InvalidUtf8 {
+        component: "key",
+        source: Box::new(source),
+    })?;
+    let encrypted_base64 =
+        std::str::from_utf8(encrypted_bytes).map_err(|source| DlcError::InvalidUtf8 {
+            component: "encrypted data",
+            source: Box::new(source),
+        })?;
 
     // Validate key format (should be base64)
     if !is_valid_base64(dlc_key) {
-        return Err(Error::Dlc(
-            "DLC encryption key is not valid base64".to_string(),
-        ));
+        return Err(DlcError::InvalidBase64 {
+            component: "key",
+            source: base64::engine::general_purpose::STANDARD
+                .decode(dlc_key)
+                .expect_err("invalid key was checked above"),
+        }
+        .into());
     }
 
     if !is_valid_base64(encrypted_base64) {
-        return Err(Error::Dlc(
-            "DLC encrypted data is not valid base64".to_string(),
-        ));
+        return Err(DlcError::InvalidBase64 {
+            component: "encrypted data",
+            source: base64::engine::general_purpose::STANDARD
+                .decode(encrypted_base64)
+                .expect_err("invalid encrypted data was checked above"),
+        }
+        .into());
     }
 
     // Get decryption key from service (with caching)
-    let decryption_key = get_decryption_key(dlc_key, http_client, cache)
-        .await
-        .ok_or_else(|| Error::Dlc("Failed to get decryption key from service".to_string()))?;
+    let decryption_key = get_decryption_key(dlc_key, http_client, cache).await?;
 
     // Decode the encrypted data
     let encrypted_bytes = base64::engine::general_purpose::STANDARD
         .decode(encrypted_base64)
-        .map_err(|e| Error::Dlc(format!("Failed to decode encrypted data: {e}")))?;
+        .map_err(|source| DlcError::InvalidBase64 {
+            component: "encrypted data",
+            source,
+        })?;
 
     // Decrypt
-    let xml = decrypt_aes_cbc(&encrypted_bytes, &decryption_key)
-        .ok_or_else(|| Error::Dlc("Failed to decrypt DLC content".to_string()))?;
+    let xml = decrypt_aes_cbc(&encrypted_bytes, &decryption_key)?;
 
     // Extract MEGA links from XML
     let mut urls = extract_mega_links_from_xml(&xml);
     urls.sort();
 
     if urls.is_empty() {
-        return Err(Error::Dlc("No MEGA links found in DLC content".to_string()));
+        return Err(DlcError::NoMegaLinks.into());
     }
 
     Ok(urls)
@@ -161,39 +174,44 @@ async fn get_decryption_key(
     dlc_key: &str,
     http_client: &reqwest::Client,
     cache: &DlcKeyCache,
-) -> Option<String> {
+) -> std::result::Result<String, DlcError> {
     // Check cache first
     if let Some(cached) = cache.get(dlc_key) {
-        return Some(cached);
+        return Ok(cached);
     }
 
+    let mut last_error = None;
     for retry in 0..=MAX_RETRY_COUNT {
         match call_decryption_service(dlc_key, http_client).await {
-            Some(key) => {
+            Ok(key) => {
                 cache.set(dlc_key.to_string(), key.clone());
-                return Some(key);
+                return Ok(key);
             }
-            None if retry < MAX_RETRY_COUNT => {
+            Err(error) if retry < MAX_RETRY_COUNT => {
                 let delay = std::time::Duration::from_secs(1 << retry);
-                eprintln!(
-                    "DLC service call failed, retrying in {:?}... (retry {}/{})",
-                    delay,
+                log::warn!(
+                    "DLC service call failed: {error}; retrying in {delay:?} ({}/{})",
                     retry + 1,
-                    MAX_RETRY_COUNT
+                    MAX_RETRY_COUNT,
                 );
+                last_error = Some(error);
                 tokio::time::sleep(delay).await;
             }
-            None => {
-                eprintln!("DLC service unreachable after {MAX_RETRY_COUNT} retries");
-                return None;
+            Err(error) => {
+                return Err(DlcError::ServiceRetriesExceeded(Box::new(error)));
             }
         }
     }
-    None
+    Err(DlcError::ServiceRetriesExceeded(Box::new(
+        last_error.unwrap_or(DlcError::MalformedServiceResponse),
+    )))
 }
 
 /// Call `JDownloader`'s DLC decryption service
-async fn call_decryption_service(dlc_key: &str, http_client: &reqwest::Client) -> Option<String> {
+async fn call_decryption_service(
+    dlc_key: &str,
+    http_client: &reqwest::Client,
+) -> std::result::Result<String, DlcError> {
     let version = env!("CARGO_PKG_VERSION");
     let user_agent = format!("JDownloader/2.0 (octo-dl/{version})");
 
@@ -206,28 +224,31 @@ async fn call_decryption_service(dlc_key: &str, http_client: &reqwest::Client) -
         .form(&params)
         .send()
         .await
-        .ok()?;
+        .map_err(DlcError::ServiceRequest)?;
 
     if !response.status().is_success() {
-        return None;
+        return Err(DlcError::ServiceStatus(response.status()));
     }
 
-    let text = response.text().await.ok()?;
+    let text = response.text().await.map_err(DlcError::ServiceRequest)?;
 
     // Extract the RC value from <rc>...</rc>
-    let start = text.find("<rc>")?;
-    let end = text.find("</rc>")?;
+    let start = text
+        .find("<rc>")
+        .ok_or(DlcError::MalformedServiceResponse)?;
+    let end = text
+        .find("</rc>")
+        .ok_or(DlcError::MalformedServiceResponse)?;
 
     if start >= end {
-        return None;
+        return Err(DlcError::MalformedServiceResponse);
     }
 
     let rc_value = text[start + 4..end].trim();
 
     // Check for rate limit error
     if rc_value == "2YVhzRFdjR2dDQy9JL25aVXFjQ1RPZ" {
-        eprintln!("DLC service rate limit hit");
-        return None;
+        return Err(DlcError::ServiceRateLimited);
     }
 
     // Decrypt the RC value using AES/ECB with JDownloader's hardcoded key
@@ -235,14 +256,17 @@ async fn call_decryption_service(dlc_key: &str, http_client: &reqwest::Client) -
 }
 
 /// Decrypt the service response key using AES/ECB with `JDownloader`'s key
-fn decrypt_service_key(encrypted_key: &str) -> Option<String> {
+fn decrypt_service_key(encrypted_key: &str) -> std::result::Result<String, DlcError> {
     use aes::cipher::BlockDecrypt;
     use aes::cipher::generic_array::GenericArray;
 
     // Base64 decode the encrypted key
     let encrypted_bytes = base64::engine::general_purpose::STANDARD
         .decode(encrypted_key)
-        .ok()?;
+        .map_err(|source| DlcError::InvalidBase64 {
+            component: "service key",
+            source,
+        })?;
 
     // Decrypt using AES/ECB with JDownloader's hardcoded key
     // ECB mode: decrypt each block independently
@@ -254,7 +278,7 @@ fn decrypt_service_key(encrypted_key: &str) -> Option<String> {
     let block_size = 16;
 
     if decrypted.len() % block_size != 0 {
-        return None;
+        return Err(DlcError::InvalidServiceKeyLength);
     }
 
     for chunk in decrypted.chunks_exact_mut(block_size) {
@@ -267,18 +291,27 @@ fn decrypt_service_key(encrypted_key: &str) -> Option<String> {
     decrypted.truncate(end);
 
     // The decrypted result is base64 encoded again, decode it
-    let decoded = String::from_utf8(decrypted).ok()?;
+    let decoded = String::from_utf8(decrypted).map_err(|source| DlcError::InvalidUtf8 {
+        component: "service key",
+        source: Box::new(source),
+    })?;
     let final_key = base64::engine::general_purpose::STANDARD
         .decode(&decoded)
-        .ok()?;
+        .map_err(|source| DlcError::InvalidBase64 {
+            component: "decrypted service key",
+            source,
+        })?;
 
     // Convert to string and take first 16 characters
-    let key_str = String::from_utf8(final_key).ok()?;
-    Some(key_str.chars().take(16).collect())
+    let key_str = String::from_utf8(final_key).map_err(|source| DlcError::InvalidUtf8 {
+        component: "decrypted service key",
+        source: Box::new(source),
+    })?;
+    Ok(key_str.chars().take(16).collect())
 }
 
 /// Decrypt AES-128 CBC encrypted data
-fn decrypt_aes_cbc(encrypted: &[u8], key_str: &str) -> Option<String> {
+fn decrypt_aes_cbc(encrypted: &[u8], key_str: &str) -> std::result::Result<String, DlcError> {
     use aes::cipher::generic_array::GenericArray;
 
     // The key is the raw UTF-8 bytes of the 16-character string
@@ -286,7 +319,7 @@ fn decrypt_aes_cbc(encrypted: &[u8], key_str: &str) -> Option<String> {
     let key_bytes = key_str.as_bytes();
 
     if key_bytes.len() != 16 {
-        return None;
+        return Err(DlcError::DecryptionFailed);
     }
 
     // Key and IV are the same
@@ -306,7 +339,7 @@ fn decrypt_aes_cbc(encrypted: &[u8], key_str: &str) -> Option<String> {
             let cipher2 = Decryptor::<Aes128>::new(key, iv);
             cipher2
                 .decrypt_padded_mut::<aes::cipher::block_padding::NoPadding>(&mut data2)
-                .ok()?
+                .map_err(|_| DlcError::DecryptionFailed)?
                 .to_vec()
         };
 
@@ -320,10 +353,16 @@ fn decrypt_aes_cbc(encrypted: &[u8], key_str: &str) -> Option<String> {
     // The decrypted content is base64 encoded, decode it
     let decoded_content = base64::engine::general_purpose::STANDARD
         .decode(clean_bytes)
-        .ok()?;
+        .map_err(|source| DlcError::InvalidBase64 {
+            component: "decrypted content",
+            source,
+        })?;
 
     // Convert to string
-    String::from_utf8(decoded_content).ok()
+    String::from_utf8(decoded_content).map_err(|source| DlcError::InvalidUtf8 {
+        component: "decrypted content",
+        source: Box::new(source),
+    })
 }
 
 /// Extract all MEGA links from decrypted DLC XML
@@ -356,6 +395,7 @@ fn is_valid_base64(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Error;
 
     // =========================================================================
     // DlcKeyCache tests
@@ -468,6 +508,27 @@ mod tests {
         assert!(matches!(error, Error::Dlc(_)));
     }
 
+    #[tokio::test]
+    async fn file_read_error_preserves_its_source_chain() {
+        let error = parse_dlc_file(
+            "/missing/file.dlc",
+            &mega::http_client_builder().unwrap().build().unwrap(),
+            &DlcKeyCache::new(),
+        )
+        .await
+        .unwrap_err();
+
+        let dlc_error = std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<DlcError>())
+            .expect("DLC error should remain in the source chain");
+        assert!(matches!(dlc_error, DlcError::ReadFile(_)));
+        assert!(
+            std::error::Error::source(dlc_error)
+                .and_then(|source| source.downcast_ref::<std::io::Error>())
+                .is_some()
+        );
+    }
+
     #[test]
     fn content_at_boundary_passes_size_check() {
         let exact = "x".repeat(100);
@@ -570,14 +631,14 @@ mod tests {
     fn decrypt_aes_cbc_rejects_wrong_key_length() {
         let encrypted = vec![0u8; 32]; // Dummy encrypted data
         let short_key = "short"; // Only 5 chars, need 16
-        assert!(decrypt_aes_cbc(&encrypted, short_key).is_none());
+        assert!(decrypt_aes_cbc(&encrypted, short_key).is_err());
     }
 
     #[test]
     fn decrypt_aes_cbc_rejects_long_key() {
         let encrypted = vec![0u8; 32];
         let long_key = "this_key_is_way_too_long_for_aes128";
-        assert!(decrypt_aes_cbc(&encrypted, long_key).is_none());
+        assert!(decrypt_aes_cbc(&encrypted, long_key).is_err());
     }
 
     #[test]
@@ -596,21 +657,21 @@ mod tests {
     #[test]
     fn decrypt_service_key_rejects_invalid_base64() {
         let result = decrypt_service_key("not!!!valid!!!base64");
-        assert!(result.is_none());
+        assert!(result.is_err());
     }
 
     #[test]
     fn decrypt_service_key_rejects_wrong_block_size() {
         // Valid base64 but wrong size (not multiple of 16)
         let result = decrypt_service_key("SGVsbG8="); // "Hello" = 5 bytes
-        assert!(result.is_none());
+        assert!(result.is_err());
     }
 
     #[test]
     fn decrypt_service_key_handles_empty_input() {
         // Empty base64 decodes to empty bytes, which produces empty key
         let result = decrypt_service_key("");
-        assert_eq!(result, Some(String::new()));
+        assert_eq!(result.unwrap(), String::new());
     }
 
     // =========================================================================

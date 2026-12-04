@@ -2,6 +2,61 @@
 
 use thiserror::Error;
 
+/// DLC parsing and decryption service failures.
+#[derive(Error, Debug)]
+pub enum DlcError {
+    /// The DLC file could not be read.
+    #[error("failed to read DLC file")]
+    ReadFile(#[source] std::io::Error),
+    /// The DLC content is shorter than the minimum supported size.
+    #[error("DLC content too small (minimum {minimum} bytes)")]
+    ContentTooSmall { minimum: usize },
+    /// The fixed-size encryption key is missing.
+    #[error("DLC content is missing its encryption key")]
+    MissingEncryptionKey,
+    /// A DLC component is not valid UTF-8.
+    #[error("DLC {component} is not valid UTF-8")]
+    InvalidUtf8 {
+        component: &'static str,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    /// A DLC component is not valid standard base64.
+    #[error("DLC {component} is not valid base64")]
+    InvalidBase64 {
+        component: &'static str,
+        #[source]
+        source: base64::DecodeError,
+    },
+    /// The DLC key or encrypted data does not begin on a UTF-8 boundary.
+    #[error("DLC {component} does not start on a UTF-8 boundary")]
+    InvalidUtf8Boundary { component: &'static str },
+    /// The decryption service request failed.
+    #[error("DLC decryption service request failed")]
+    ServiceRequest(#[source] reqwest::Error),
+    /// The decryption service returned a non-success status.
+    #[error("DLC decryption service returned HTTP status {0}")]
+    ServiceStatus(reqwest::StatusCode),
+    /// The decryption service response did not contain an RC value.
+    #[error("DLC decryption service response is malformed")]
+    MalformedServiceResponse,
+    /// The decryption service rate limited this request.
+    #[error("DLC decryption service rate limited the request")]
+    ServiceRateLimited,
+    /// The service key has a malformed block length.
+    #[error("DLC service key has an invalid block length")]
+    InvalidServiceKeyLength,
+    /// Repeated service requests failed; the final failure is preserved.
+    #[error("DLC decryption service failed after retries")]
+    ServiceRetriesExceeded(#[source] Box<Self>),
+    /// The DLC encrypted payload could not be decrypted.
+    #[error("failed to decrypt DLC content")]
+    DecryptionFailed,
+    /// The decrypted payload contained no MEGA links.
+    #[error("no MEGA links found in DLC content")]
+    NoMegaLinks,
+}
+
 /// Errors that can occur during download operations.
 #[derive(Error, Debug)]
 pub enum Error {
@@ -11,7 +66,7 @@ pub enum Error {
 
     /// DLC file parsing failed.
     #[error("DLC parsing failed: {0}")]
-    Dlc(String),
+    Dlc(#[from] DlcError),
 
     /// I/O error during file operations.
     #[error("I/O error: {0}")]

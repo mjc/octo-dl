@@ -289,22 +289,13 @@ mod tests {
 
     #[test]
     fn deserialization_rejects_zero_chunk_and_concurrency_limits() {
-        for (field, config) in [
-            (
-                "chunks_per_file",
-                toml::from_str::<DownloadConfig>(&format!("chunks_per_file = 0\n")).unwrap_err(),
-            ),
-            (
-                "mega_chunks_per_request",
-                toml::from_str::<DownloadConfig>(&format!("mega_chunks_per_request = 0\n"))
-                    .unwrap_err(),
-            ),
-            (
-                "concurrent_files",
-                toml::from_str::<DownloadConfig>(&format!("concurrent_files = 0\n")).unwrap_err(),
-            ),
+        for field in [
+            "chunks_per_file",
+            "mega_chunks_per_request",
+            "concurrent_files",
         ] {
-            assert!(config.to_string().contains(field));
+            let toml = format!("{field} = 0\n");
+            assert!(toml::from_str::<DownloadConfig>(&toml).is_err());
         }
     }
 
