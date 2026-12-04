@@ -8,7 +8,7 @@ use crate::tui::app::{App, ConfigField, ConfirmAction, LoginField, Popup, SortFi
 use super::truncate_end;
 
 pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
-    let area = centered_rect(64, 15, frame.area());
+    let area = centered_rect(64, 16, frame.area());
     frame.render_widget(Clear, area);
 
     let block = Block::default()
@@ -24,8 +24,8 @@ pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
             Constraint::Length(3),
             Constraint::Length(3),
             Constraint::Length(3),
+            Constraint::Min(2),
             Constraint::Length(1),
-            Constraint::Min(1),
         ])
         .split(inner);
 
@@ -109,7 +109,8 @@ pub(super) fn draw_help_popup(frame: &mut ratatui::Frame) {
 }
 
 pub(super) fn draw_error_detail_popup(frame: &mut ratatui::Frame, message: &str) {
-    let area = centered_rect(80, 60, frame.area());
+    let desired_height = (frame.area().height.saturating_mul(3) / 5).max(12);
+    let area = centered_rect(80, desired_height, frame.area());
     frame.render_widget(Clear, area);
     let details = Paragraph::new(message)
         .block(

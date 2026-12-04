@@ -125,8 +125,7 @@ impl App {
             deferred_login_fallback: None,
             deferred_login_deadline: None,
             last_user_activity: Instant::now(),
-            url_input: String::new(),
-            url_input_cursor: 0,
+            url_input: tui_input::Input::default(),
             url_input_active: false,
             cached_visible_rows: Vec::new(),
             cached_visible_rows_key: None,
@@ -176,7 +175,8 @@ impl App {
             session_active: false,
             session_persistence: super::SessionPersistence::new(),
             core_state: DownloadState::new(SessionMeta::new()),
-            api_port,
+            configured_api_port: api_port,
+            active_api_port: (api_port != 0).then_some(api_port),
             api_key: None,
             persist_config_path: None,
             cpu_usage: 0.0,
@@ -211,7 +211,8 @@ impl App {
             let mut app = Self::new(0, event_tx, quit_enabled);
             app.persist_config_path = Some(path.clone());
             let (host, port) = app.apply_service_config(&path)?;
-            app.api_port = port;
+            app.configured_api_port = port;
+            app.active_api_port = (port != 0).then_some(port);
             return Ok((app, host, port));
         }
 
@@ -234,7 +235,8 @@ impl App {
             if env::var_os("OCTO_API_PORT").is_some() {
                 port = env_api_port;
             }
-            app.api_port = port;
+            app.configured_api_port = port;
+            app.active_api_port = (port != 0).then_some(port);
             return Ok((app, host, port));
         }
 
@@ -246,7 +248,8 @@ impl App {
             if env::var_os("OCTO_API_PORT").is_some() {
                 port = env_api_port;
             }
-            app.api_port = port;
+            app.configured_api_port = port;
+            app.active_api_port = (port != 0).then_some(port);
             return Ok((app, host, port));
         }
 
@@ -686,7 +689,7 @@ impl App {
                 .saved_session
                 .clone_from(&self.saved_mega_session);
         }
-        service_config.api.port = self.api_port;
+        service_config.api.port = self.configured_api_port;
         service_config.api.api_key.clone_from(&self.api_key);
         service_config.download = self.config.config.clone();
         service_config.save(config_path)

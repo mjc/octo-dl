@@ -126,8 +126,7 @@ pub(super) struct App {
     pub(super) deferred_login_deadline: Option<Instant>,
     pub(super) last_user_activity: Instant,
     // URL input (top bar)
-    pub(super) url_input: String,
-    pub(super) url_input_cursor: usize,
+    pub(super) url_input: tui_input::Input,
     pub(super) url_input_active: bool,
     // File queue (main content)
     cached_visible_rows: Vec<visible::TuiRow>,
@@ -185,8 +184,9 @@ pub(super) struct App {
     session_active: bool,
     pub(super) session_persistence: SessionPersistence,
     pub(super) core_state: DownloadState,
-    // API port for display
-    pub(super) api_port: u16,
+    // API port configuration and live listener binding
+    pub(super) configured_api_port: u16,
+    pub(super) active_api_port: Option<u16>,
     // API key for authentication
     pub(super) api_key: Option<ApiKey>,
     pub(super) persist_config_path: Option<PathBuf>,
@@ -543,6 +543,11 @@ impl App {
 
     pub(crate) const fn collapsed_packages(&self) -> &FxHashSet<PackageId> {
         &self.collapsed_packages
+    }
+
+    pub(crate) fn is_package_expanded(&self, package_id: &PackageId, is_failed: bool) -> bool {
+        !self.collapsed_packages.contains(package_id)
+            && (self.expanded_packages.contains(package_id) || is_failed)
     }
 
     #[cfg(test)]

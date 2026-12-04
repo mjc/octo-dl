@@ -401,7 +401,7 @@ pub struct AttachedDashboard {
     pub status: String,
     pub(crate) status_expires_at: Option<std::time::Instant>,
     pub(crate) pending_confirmation: Option<AttachedConfirmation>,
-    pub(crate) url_input: String,
+    pub(crate) url_input: tui_input::Input,
     pub(crate) url_input_active: bool,
     pub(crate) terminal_area: ratatui::layout::Rect,
     /// Client overrides for server package expansion state.
@@ -409,9 +409,16 @@ pub struct AttachedDashboard {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AttachedConfirmation {
+pub enum AttachedConfirmationKind {
     Delete,
     Reset,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachedConfirmation {
+    pub kind: AttachedConfirmationKind,
+    pub target_id: String,
+    pub target_label: String,
 }
 
 impl AttachedDashboard {
@@ -676,7 +683,7 @@ impl<'a> DashboardStateRef<'a> {
             metrics: DashboardMetrics {
                 cpu_usage: app.cpu_usage,
                 memory_rss: app.memory_rss,
-                api_port: app.api_port,
+                api_port: app.active_api_port.unwrap_or(0),
             },
             config: &app.config.config,
         }
@@ -739,7 +746,8 @@ impl<'a> CorePackageRowRef<'a> {
     }
 
     fn is_expanded(&self) -> bool {
-        self.app.expanded_packages().contains(&self.package.id) || self.package.status().is_failed()
+        self.app
+            .is_package_expanded(&self.package.id, self.package.status().is_failed())
     }
 
     const fn folder_label(&self) -> Option<&'a str> {

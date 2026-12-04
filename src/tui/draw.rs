@@ -639,7 +639,7 @@ mod tests {
     fn draw_main_shows_url_editing_mode() {
         let mut app = test_app();
         app.url_input_active = true;
-        app.url_input = "https://mega.nz/file/test".to_string();
+        app.url_input = tui_input::Input::from("https://mega.nz/file/test");
 
         let rendered = render_text(&mut app);
 
@@ -654,14 +654,14 @@ mod tests {
     fn draw_main_swaps_url_input_back_to_progress_when_editing_ends() {
         let mut app = test_app();
         app.url_input_active = true;
-        app.url_input = "https://mega.nz/file/test".to_string();
+        app.url_input = tui_input::Input::from("https://mega.nz/file/test");
 
         let editing = render_text(&mut app);
         assert!(editing.contains("Add URL(s): editing"));
         assert!(editing.contains("https://mega.nz/file/test"));
 
         app.url_input_active = false;
-        app.url_input.clear();
+        app.url_input.reset();
 
         let command_mode = render_text(&mut app);
         assert!(!command_mode.contains("Add URL(s):"));

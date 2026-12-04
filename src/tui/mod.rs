@@ -105,17 +105,18 @@ async fn start_configured_api_server(
     let (host, port, bookmarklet_host, remote_tui_stream) = if let Some(listen) = startup.tui_listen
     {
         let host = remote::socket_host(listen);
-        app.api_port = listen.port();
+        app.active_api_port = Some(listen.port());
         (host.clone(), listen.port(), Some(host), true)
     } else {
         let host = match startup.api_host {
             ApiHostMode::Disabled if !startup.start_when_disabled => {
-                app.api_port = 0;
+                app.active_api_port = None;
                 return Ok(None);
             }
             ApiHostMode::Disabled | ApiHostMode::Configured => startup.configured_host,
             ApiHostMode::Explicit(host) => host,
         };
+        app.active_api_port = (startup.configured_port != 0).then_some(startup.configured_port);
         (host.clone(), startup.configured_port, Some(host), false)
     };
 

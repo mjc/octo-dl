@@ -595,6 +595,25 @@ pub enum DownloadRequest {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ErrorScope {
+    Setup,
+    DownloadTask,
+    SourceUrl(String),
+    File(FileId),
+}
+
+impl std::fmt::Display for ErrorScope {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Setup => formatter.write_str("setup"),
+            Self::DownloadTask => formatter.write_str("download task"),
+            Self::SourceUrl(url) => formatter.write_str(url),
+            Self::File(file_id) => write!(formatter, "{file_id}"),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum DownloadEvent {
     FileStart {
@@ -656,7 +675,7 @@ pub enum DownloadEvent {
         attempt_id: DownloadAttemptId,
     },
     ScopeError {
-        scope: String,
+        scope: ErrorScope,
         error: String,
     },
     LoginResult(LoginOutcome),

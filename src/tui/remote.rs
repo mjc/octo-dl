@@ -24,8 +24,8 @@ use tokio_tungstenite::{
 };
 
 use super::dashboard::{
-    AttachedConfirmation, AttachedDashboard, DashboardChrome, DashboardUiMode,
-    DownloadDashboardState,
+    AttachedConfirmation, AttachedConfirmationKind, AttachedDashboard, DashboardChrome,
+    DashboardUiMode, DownloadDashboardState,
 };
 use super::draw::draw_dashboard;
 use super::terminal::wait_for_shutdown_signal;
@@ -176,13 +176,13 @@ fn draw_attached_dashboard(
                     }
                 }
                 let chrome = DashboardChrome {
-                    url_input: &app.url_input,
-                    url_input_cursor: app.url_input.len(),
+                    url_input: app.url_input.value(),
+                    url_input_cursor: app.url_input.cursor(),
                     url_input_active: app.url_input_active,
                 };
                 draw_dashboard(frame, &state, &chrome, &mut app.list_state);
-                if let Some(action) = app.pending_confirmation {
-                    draw_attached_confirmation(frame, action, selected_id(app).as_deref());
+                if let Some(confirmation) = &app.pending_confirmation {
+                    draw_attached_confirmation(frame, confirmation);
                 }
             } else {
                 let mut state = DownloadDashboardState::empty(
@@ -203,18 +203,14 @@ fn draw_attached_dashboard(
         .map(|_| ())
 }
 
-fn draw_attached_confirmation(
-    frame: &mut ratatui::Frame,
-    action: AttachedConfirmation,
-    target: Option<&str>,
-) {
+fn draw_attached_confirmation(frame: &mut ratatui::Frame, confirmation: &AttachedConfirmation) {
     let area = centered_rect(58, 7, frame.area());
     frame.render_widget(Clear, area);
-    let label = match action {
-        AttachedConfirmation::Delete => "Delete",
-        AttachedConfirmation::Reset => "Reset",
+    let label = match confirmation.kind {
+        AttachedConfirmationKind::Delete => "Delete",
+        AttachedConfirmationKind::Reset => "Reset",
     };
-    let target = target.unwrap_or("selected item");
+    let target = confirmation.target_label.as_str();
     let block = Block::default()
         .title(" Confirm ")
         .borders(Borders::ALL)
@@ -494,7 +490,11 @@ fn handle_attached_input(
         Event::Paste(text) => {
             if !attached_read_only(app) {
                 if app.url_input_active {
-                    app.url_input.push_str(&text.replace(['\n', '\r'], " "));
+                    let cleaned = text.replace(['\n', '\r'], " ");
+                    for ch in cleaned.chars() {
+                        app.url_input
+                            .handle(tui_input::InputRequest::InsertChar(ch));
+                    }
                 } else {
                     submit_attached_urls(remote_actions, text.clone(), app);
                 }
@@ -528,8 +528,8 @@ fn handle_attached_key(
         handle_attached_url_input(app, key, remote_actions);
         return;
     }
-    if let Some(action) = app.pending_confirmation {
-        handle_attached_confirmation_key(app, key, action, remote_actions);
+    if let Some(confirmation) = app.pending_confirmation.clone() {
+        handle_attached_confirmation_key(app, key, confirmation, remote_actions);
         return;
     }
     if modifiers.contains(KeyModifiers::CONTROL) && *code == KeyCode::Char('c') {
@@ -547,7 +547,7 @@ fn handle_attached_key(
                 spawn_remote_action(remote_actions, "retry", selected_id(app), app);
             }
             super::input::DownloadKeyCommand::Reset => {
-                app.pending_confirmation = Some(AttachedConfirmation::Reset);
+                open_attached_confirmation(app, AttachedConfirmationKind::Reset);
             }
             super::input::DownloadKeyCommand::Reverify => {
                 spawn_remote_action(remote_actions, "reverify", selected_id(app), app);
@@ -562,10 +562,13 @@ fn handle_attached_key(
         KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
         KeyCode::Enter | KeyCode::Char(' ') => app.toggle_selected_package(),
         KeyCode::Char('p') => spawn_remote_action(remote_actions, "pause", None, app),
-        KeyCode::Char('a') => app.url_input_active = true,
+        KeyCode::Char('a') => {
+            app.url_input_active = true;
+            app.url_input.handle(tui_input::InputRequest::GoToEnd);
+        }
         KeyCode::Char('c') => toggle_attached_overwrite(remote_actions, app),
         KeyCode::Char('d') | KeyCode::Delete => {
-            app.pending_confirmation = Some(AttachedConfirmation::Delete);
+            open_attached_confirmation(app, AttachedConfirmationKind::Delete);
         }
         KeyCode::Up | KeyCode::Char('k') => app.select_delta(-1),
         KeyCode::Down | KeyCode::Char('j') => app.select_delta(1),
@@ -599,41 +602,50 @@ fn handle_attached_url_input(
     match key.code {
         KeyCode::Esc => {
             app.url_input_active = false;
-            app.url_input.clear();
+            app.url_input.reset();
         }
         KeyCode::Enter => {
-            let text = std::mem::take(&mut app.url_input);
+            let text = app.url_input.value().to_string();
+            app.url_input.reset();
             app.url_input_active = false;
             submit_attached_urls(remote_actions, text, app);
         }
-        KeyCode::Backspace => {
-            app.url_input.pop();
+        _ => {
+            if let Some(request) =
+                tui_input::backend::crossterm::to_input_request(&Event::Key(*key))
+            {
+                app.url_input.handle(request);
+            }
         }
-        KeyCode::Char(character)
-            if !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-        {
-            app.url_input.push(character);
-        }
-        _ => {}
     }
+}
+
+fn open_attached_confirmation(app: &mut AttachedDashboard, kind: AttachedConfirmationKind) {
+    let Some((target_id, target_label)) = selected_target(app) else {
+        set_attached_status(app, "Select a row first".to_string());
+        return;
+    };
+    app.pending_confirmation = Some(AttachedConfirmation {
+        kind,
+        target_id,
+        target_label,
+    });
 }
 
 fn handle_attached_confirmation_key(
     app: &mut AttachedDashboard,
     key: &KeyEvent,
-    action: AttachedConfirmation,
+    confirmation: AttachedConfirmation,
     remote_actions: &mut RemoteActionTarget,
 ) {
     match key.code {
         KeyCode::Char('y') | KeyCode::Enter => {
             app.pending_confirmation = None;
-            let endpoint = match action {
-                AttachedConfirmation::Delete => "delete",
-                AttachedConfirmation::Reset => "reset",
+            let endpoint = match confirmation.kind {
+                AttachedConfirmationKind::Delete => "delete",
+                AttachedConfirmationKind::Reset => "reset",
             };
-            spawn_remote_action(remote_actions, endpoint, selected_id(app), app);
+            spawn_remote_action(remote_actions, endpoint, Some(confirmation.target_id), app);
         }
         KeyCode::Char('n') | KeyCode::Esc => app.pending_confirmation = None,
         _ => {}
@@ -773,12 +785,34 @@ fn toggle_attached_overwrite(remote_actions: &mut RemoteActionTarget, app: &mut 
     });
 }
 
-fn selected_id(app: &AttachedDashboard) -> Option<String> {
-    let row = app.state.as_ref()?.rows.get(app.list_state.selected()?)?;
+fn selected_target(app: &AttachedDashboard) -> Option<(String, String)> {
+    let state = app.state.as_ref()?;
+    let row = state.rows.get(app.list_state.selected()?)?;
     match row {
-        super::dashboard::DashboardRow::Package { package_id } => Some(package_id.clone()),
-        super::dashboard::DashboardRow::File { file_id, .. } => Some(file_id.clone()),
+        super::dashboard::DashboardRow::Package { package_id } => {
+            let label = state
+                .packages
+                .iter()
+                .find(|package| &package.id == package_id)
+                .map_or_else(
+                    || package_id.clone(),
+                    |package| package.display_name.clone(),
+                );
+            Some((package_id.clone(), label))
+        }
+        super::dashboard::DashboardRow::File { file_id, .. } => {
+            let label = state
+                .files
+                .iter()
+                .find(|file| &file.id == file_id)
+                .map_or_else(|| file_id.clone(), |file| file.name.clone());
+            Some((file_id.clone(), label))
+        }
     }
+}
+
+fn selected_id(app: &AttachedDashboard) -> Option<String> {
+    selected_target(app).map(|(id, _)| id)
 }
 
 fn spawn_remote_action(
@@ -1053,7 +1087,11 @@ mod tests {
         press(&mut dashboard, KeyCode::Char('d'));
         assert_eq!(
             dashboard.pending_confirmation,
-            Some(AttachedConfirmation::Delete)
+            Some(AttachedConfirmation {
+                kind: AttachedConfirmationKind::Delete,
+                target_id: "pkg".to_string(),
+                target_label: "Package".to_string(),
+            })
         );
         press(&mut dashboard, KeyCode::Esc);
         assert_eq!(dashboard.pending_confirmation, None);
@@ -1100,7 +1138,7 @@ mod tests {
             &Event::Paste("https://mega.nz/file/example\n".to_string()),
             &mut remote_actions,
         );
-        assert_eq!(dashboard.url_input, "https://mega.nz/file/example ");
+        assert_eq!(dashboard.url_input.value(), "https://mega.nz/file/example ");
     }
 
     #[test]
@@ -1168,6 +1206,78 @@ mod tests {
         assert!(state.packages[0].expanded);
         assert_eq!(state.rows.len(), 3);
         assert_eq!(dashboard.list_state.selected(), Some(0));
+    }
+
+    #[tokio::test]
+    async fn attached_confirmation_captures_target_id_across_snapshot_reorder() {
+        let mut dashboard = collapsed_package_dashboard();
+        press(&mut dashboard, KeyCode::Enter);
+        // Select row 1 ("first.bin").
+        dashboard.list_state.select(Some(1));
+
+        let (status_tx, _status_rx) = tokio::sync::mpsc::unbounded_channel();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let received_body = std::sync::Arc::new(tokio::sync::Mutex::new(String::new()));
+        let captured = std::sync::Arc::clone(&received_body);
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 2048];
+            let read = socket.read(&mut buf).await.unwrap();
+            *captured.lock().await = String::from_utf8_lossy(&buf[..read]).into_owned();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let mut remote_actions = RemoteActionTarget::new(address, None, status_tx);
+
+        // Open delete confirmation while "first.bin" is selected.
+        let delete_key = Event::Key(KeyEvent {
+            code: KeyCode::Char('d'),
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            state: crossterm::event::KeyEventState::NONE,
+        });
+        handle_attached_input(&mut dashboard, &delete_key, &mut remote_actions);
+        assert_eq!(
+            dashboard
+                .pending_confirmation
+                .as_ref()
+                .map(|c| c.target_id.as_str()),
+            Some("first.bin")
+        );
+
+        // A live snapshot update reverses row order so row 1 is now "second.bin".
+        let mut reordered = dashboard.state.clone().unwrap();
+        reordered.rows = vec![
+            super::super::dashboard::DashboardRow::Package {
+                package_id: "pkg".to_string(),
+            },
+            super::super::dashboard::DashboardRow::File {
+                package_id: "pkg".to_string(),
+                file_id: "second.bin".to_string(),
+            },
+            super::super::dashboard::DashboardRow::File {
+                package_id: "pkg".to_string(),
+                file_id: "first.bin".to_string(),
+            },
+        ];
+        dashboard.replace_state(reordered);
+
+        let confirm_key = Event::Key(KeyEvent {
+            code: KeyCode::Char('y'),
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            state: crossterm::event::KeyEventState::NONE,
+        });
+        handle_attached_input(&mut dashboard, &confirm_key, &mut remote_actions);
+
+        server.await.unwrap();
+        let request = received_body.lock().await.clone();
+        assert!(request.contains(r#""id":"first.bin""#));
+        assert!(!request.contains("second.bin"));
     }
 
     #[test]

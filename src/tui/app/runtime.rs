@@ -280,7 +280,7 @@ impl App {
             log::error!("{error}");
             self.status = format!("Download task error: {error}");
             let _ = self.event_tx.send(DownloadEvent::ScopeError {
-                scope: "download task".to_string(),
+                scope: super::super::event::ErrorScope::DownloadTask,
                 error,
             });
         }
@@ -1110,9 +1110,13 @@ mod tests {
 
         assert!(app.status.contains("cleanup failed"));
         let event = event_rx.recv().await.expect("shutdown failure is emitted");
-        assert!(
-            matches!(event, DownloadEvent::ScopeError { scope, .. } if scope == "download task")
-        );
+        assert!(matches!(
+            event,
+            DownloadEvent::ScopeError {
+                scope: super::super::super::event::ErrorScope::DownloadTask,
+                ..
+            }
+        ));
     }
 
     #[tokio::test]
@@ -1131,9 +1135,13 @@ mod tests {
         assert!(app.status.contains("download supervisor failed"));
         assert!(app.download_task.has_started());
         let event = event_rx.recv().await.expect("task failure is emitted");
-        assert!(
-            matches!(event, DownloadEvent::ScopeError { scope, .. } if scope == "download task")
-        );
+        assert!(matches!(
+            event,
+            DownloadEvent::ScopeError {
+                scope: super::super::super::event::ErrorScope::DownloadTask,
+                ..
+            }
+        ));
     }
 
     fn shared_snapshot(shared_state: &crate::tui::app::SharedAppState) -> DownloadDashboardState {
@@ -1781,11 +1789,11 @@ mod tests {
         let (event_tx, mut download_rx) = DownloadEventSender::channel_with_capacity(1);
         let mut app = App::new(9723, event_tx.clone(), true);
         let first = DownloadEvent::ScopeError {
-            scope: "setup".to_string(),
+            scope: super::super::super::event::ErrorScope::Setup,
             error: "one".to_string(),
         };
         let second = DownloadEvent::ScopeError {
-            scope: "download".to_string(),
+            scope: super::super::super::event::ErrorScope::DownloadTask,
             error: "two".to_string(),
         };
 
@@ -1799,7 +1807,7 @@ mod tests {
         assert!(app.drain_download_events(&mut download_rx));
         assert!(app.overlay_files.contains_key("setup"));
         assert!(app.drain_download_events(&mut download_rx));
-        assert!(app.overlay_files.contains_key("download"));
+        assert!(app.overlay_files.contains_key("download task"));
     }
 
     #[test]
@@ -1809,19 +1817,19 @@ mod tests {
 
         event_tx
             .send(DownloadEvent::ScopeError {
-                scope: "setup".to_string(),
+                scope: super::super::super::event::ErrorScope::Setup,
                 error: "one".to_string(),
             })
             .expect("first lifecycle event should enter the channel");
         event_tx
             .send(DownloadEvent::ScopeError {
-                scope: "download".to_string(),
+                scope: super::super::super::event::ErrorScope::DownloadTask,
                 error: "two".to_string(),
             })
             .expect("second lifecycle event should enter the backlog");
         event_tx
             .send(DownloadEvent::ScopeError {
-                scope: "verify".to_string(),
+                scope: super::super::super::event::ErrorScope::File(FileId::from("verify")),
                 error: "three".to_string(),
             })
             .expect("third lifecycle event should enter the durable backlog");
@@ -1829,7 +1837,7 @@ mod tests {
         assert!(app.drain_download_events(&mut download_rx));
         assert!(app.overlay_files.contains_key("setup"));
         assert!(app.drain_download_events(&mut download_rx));
-        assert!(app.overlay_files.contains_key("download"));
+        assert!(app.overlay_files.contains_key("download task"));
         assert!(app.drain_download_events(&mut download_rx));
         assert!(!event_tx.has_pending_lifecycle_events());
     }

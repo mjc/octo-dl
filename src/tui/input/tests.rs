@@ -90,7 +90,7 @@ fn app_with_files(count: usize) -> App {
 
 fn activate_url_input(app: &mut App) {
     app.url_input_active = true;
-    app.url_input_cursor = app.url_input.chars().count();
+    app.url_input.handle(InputRequest::GoToEnd);
 }
 
 fn resolve_test_package(app: &mut App, source_url: &str, files: Vec<ResolvedFile>) {
@@ -152,11 +152,11 @@ fn handle_main_input_esc_does_not_quit_when_empty() {
 #[test]
 fn handle_main_input_esc_clears_url_when_nonempty() {
     let mut app = test_app();
-    app.url_input = "some text".to_string();
+    app.url_input = tui_input::Input::from("some text");
     activate_url_input(&mut app);
     handle_input(&mut app, key(KeyCode::Esc));
     assert!(!app.should_quit);
-    assert!(app.url_input.is_empty());
+    assert!(app.url_input.value().is_empty());
     assert!(!app.url_input_active);
 }
 
@@ -166,14 +166,14 @@ fn handle_main_input_typing() {
     handle_input(&mut app, key(KeyCode::Char('a')));
     handle_input(&mut app, key(KeyCode::Char('h')));
     handle_input(&mut app, key(KeyCode::Char('i')));
-    assert_eq!(app.url_input, "hi");
+    assert_eq!(app.url_input.value(), "hi");
 }
 
 #[test]
 fn handle_main_input_ignores_unmapped_keys_in_command_mode() {
     let mut app = test_app();
     handle_input(&mut app, key(KeyCode::Char('h')));
-    assert!(app.url_input.is_empty());
+    assert!(app.url_input.value().is_empty());
     assert!(!app.should_quit);
 }
 
@@ -200,6 +200,13 @@ fn download_command_decoder_gives_alt_uppercase_r_reverify_precedence() {
             KeyModifiers::NONE,
             Some(DownloadKeyCommand::Reset),
         ),
+        (KeyCode::Char('r'), KeyModifiers::CONTROL, None),
+        (KeyCode::Char('R'), KeyModifiers::CONTROL, None),
+        (
+            KeyCode::Char('r'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+            None,
+        ),
         (KeyCode::Char('x'), KeyModifiers::NONE, None),
     ];
 
@@ -211,38 +218,38 @@ fn download_command_decoder_gives_alt_uppercase_r_reverify_precedence() {
 #[test]
 fn handle_main_input_typing_q_does_not_quit_in_url_mode() {
     let mut app = test_app();
-    app.url_input = "https://example".to_string();
+    app.url_input = tui_input::Input::from("https://example");
     activate_url_input(&mut app);
     handle_input(&mut app, key(KeyCode::Char('q')));
     assert!(!app.should_quit);
-    assert_eq!(app.url_input, "https://exampleq");
+    assert_eq!(app.url_input.value(), "https://exampleq");
 }
 
 #[test]
 fn handle_main_input_backspace() {
     let mut app = test_app();
-    app.url_input = "abc".to_string();
+    app.url_input = tui_input::Input::from("abc");
     activate_url_input(&mut app);
     handle_input(&mut app, key(KeyCode::Backspace));
-    assert_eq!(app.url_input, "ab");
+    assert_eq!(app.url_input.value(), "ab");
 }
 
 #[test]
 fn handle_url_input_ctrl_w_deletes_previous_word() {
     let mut app = test_app();
-    app.url_input = "alpha beta".to_string();
+    app.url_input = tui_input::Input::from("alpha beta");
     activate_url_input(&mut app);
 
     handle_input(&mut app, ctrl_key(KeyCode::Char('w')));
 
-    assert_eq!(app.url_input, "alpha ");
-    assert_eq!(app.url_input_cursor, "alpha ".chars().count());
+    assert_eq!(app.url_input.value(), "alpha ");
+    assert_eq!(app.url_input.cursor(), "alpha ".chars().count());
 }
 
 #[test]
 fn handle_url_input_alt_arrows_move_by_word() {
     let mut app = test_app();
-    app.url_input = "alpha beta gamma".to_string();
+    app.url_input = tui_input::Input::from("alpha beta gamma");
     activate_url_input(&mut app);
 
     handle_input(&mut app, alt_key(KeyCode::Left));
@@ -250,13 +257,13 @@ fn handle_url_input_alt_arrows_move_by_word() {
     handle_input(&mut app, alt_key(KeyCode::Right));
     handle_input(&mut app, key(KeyCode::Char('!')));
 
-    assert_eq!(app.url_input, "alpha beta Xgamma!");
+    assert_eq!(app.url_input.value(), "alpha beta Xgamma!");
 }
 
 #[test]
 fn handle_url_input_ctrl_a_and_ctrl_e_move_to_edges() {
     let mut app = test_app();
-    app.url_input = "middle".to_string();
+    app.url_input = tui_input::Input::from("middle");
     activate_url_input(&mut app);
 
     handle_input(&mut app, ctrl_key(KeyCode::Char('a')));
@@ -264,13 +271,13 @@ fn handle_url_input_ctrl_a_and_ctrl_e_move_to_edges() {
     handle_input(&mut app, ctrl_key(KeyCode::Char('e')));
     handle_input(&mut app, key(KeyCode::Char('$')));
 
-    assert_eq!(app.url_input, "^middle$");
+    assert_eq!(app.url_input.value(), "^middle$");
 }
 
 #[test]
 fn handle_url_input_delete_edits_at_cursor() {
     let mut app = test_app();
-    app.url_input = "abc".to_string();
+    app.url_input = tui_input::Input::from("abc");
     activate_url_input(&mut app);
 
     handle_input(&mut app, key(KeyCode::Home));
@@ -278,7 +285,7 @@ fn handle_url_input_delete_edits_at_cursor() {
     handle_input(&mut app, key(KeyCode::Delete));
     handle_input(&mut app, key(KeyCode::Char('X')));
 
-    assert_eq!(app.url_input, "aXc");
+    assert_eq!(app.url_input.value(), "aXc");
 }
 
 #[test]
@@ -425,6 +432,7 @@ fn mouse_wheel_uses_keyboard_selection_semantics_inside_the_list() {
 #[test]
 fn queue_move_resets_descending_sort_and_reports_direction() {
     let mut app = app_with_files(2);
+    app.file_list_state.select(Some(0));
     app.sort.key = SortKey::Percent;
     app.sort.direction = super::super::app::SortDirection::Desc;
 
@@ -441,17 +449,34 @@ fn mouse_input_is_ignored_outside_list_and_while_popup_is_open() {
     let area = Rect::new(0, 0, 40, 20);
     app.file_list_state.select(Some(0));
 
-    let changed = handle_event(
+    let outcome = handle_event(
         &mut app,
         mouse(MouseEventKind::Down(MouseButton::Left), 1, 1),
         area,
     );
-    assert!(!changed);
+    assert_eq!(outcome, InputOutcome::Ignored);
     assert_eq!(app.file_list_state.selected(), Some(0));
 
     app.popup = Popup::Config;
-    handle_event(&mut app, mouse(MouseEventKind::ScrollDown, 8, 6), area);
+    let outcome = handle_event(&mut app, mouse(MouseEventKind::ScrollDown, 8, 6), area);
+    assert_eq!(outcome, InputOutcome::Ignored);
     assert_eq!(app.file_list_state.selected(), Some(0));
+
+    let resize_outcome = handle_event(&mut app, Event::Resize(120, 40), area);
+    assert_eq!(resize_outcome, InputOutcome::RedrawOnly);
+
+    let release_outcome = handle_event(
+        &mut app,
+        Event::Key(KeyEvent {
+            code: KeyCode::Char('q'),
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Release,
+            state: crossterm::event::KeyEventState::NONE,
+        }),
+        area,
+    );
+    assert_eq!(release_outcome, InputOutcome::Ignored);
+    assert!(!app.should_quit);
 }
 
 #[test]
@@ -1438,7 +1463,7 @@ fn handle_login_input_tab_cycles() {
 fn handle_paste_appends_to_url_input() {
     let mut app = test_app();
     handle_paste(&mut app, "https://mega.nz/file/abc");
-    assert_eq!(app.url_input, "https://mega.nz/file/abc");
+    assert_eq!(app.url_input.value(), "https://mega.nz/file/abc");
     assert!(app.url_input_active);
 }
 
@@ -1446,7 +1471,7 @@ fn handle_paste_appends_to_url_input() {
 fn handle_paste_replaces_newlines() {
     let mut app = test_app();
     handle_paste(&mut app, "url1\nurl2\r\nurl3");
-    assert_eq!(app.url_input, "url1 url2  url3");
+    assert_eq!(app.url_input.value(), "url1 url2  url3");
     assert!(app.url_input_active);
 }
 
@@ -1457,6 +1482,17 @@ fn handle_paste_login_trims() {
     app.login.active_field = LoginField::Email;
     handle_paste(&mut app, "  user@example.com  ");
     assert_eq!(app.login.email(), "user@example.com");
+}
+
+#[test]
+fn handle_paste_login_utf8_cursor_does_not_panic() {
+    let mut app = test_app();
+    app.popup = Popup::Login;
+    app.login.active_field = LoginField::Email;
+    handle_paste(&mut app, "üñîçødê");
+    handle_input(&mut app, key(KeyCode::Left));
+    handle_paste(&mut app, "X");
+    assert_eq!(app.login.email(), "üñîçøXê".replace("Xê", "dXê"));
 }
 
 #[test]
@@ -1575,7 +1611,10 @@ fn retrying_url_resolution_error_requeues_url_work() {
     app.url_tx = url_tx;
     let url = "https://mega.nz/file/url-error".to_string();
 
-    app.handle_scope_error_event(url.clone(), "resolver failed".to_string());
+    app.handle_scope_error_event(
+        crate::tui::event::ErrorScope::SourceUrl(url.clone()),
+        "resolver failed".to_string(),
+    );
     app.file_list_state.select(Some(0));
 
     handle_input(&mut app, key(KeyCode::Char('r')));
@@ -1599,12 +1638,12 @@ fn handle_main_input_url_submit() {
     let mut app = test_app();
     let (url_tx, mut url_rx) = mpsc::channel(64);
     app.url_tx = url_tx;
-    app.url_input = "https://mega.nz/file/test123".to_string();
+    app.url_input = tui_input::Input::from("https://mega.nz/file/test123");
     activate_url_input(&mut app);
 
     handle_input(&mut app, key(KeyCode::Enter));
 
-    assert!(app.url_input.is_empty());
+    assert!(app.url_input.value().is_empty());
     assert!(!app.url_input_active);
     let received = url_rx.try_recv().unwrap();
     assert_eq!(
@@ -1621,7 +1660,7 @@ fn handle_main_input_normalizes_legacy_url_before_submission() {
     let mut app = test_app();
     let (url_tx, mut url_rx) = mpsc::channel(64);
     app.url_tx = url_tx;
-    app.url_input = "https://mega.nz/#!test123!secret".to_string();
+    app.url_input = tui_input::Input::from("https://mega.nz/#!test123!secret");
     activate_url_input(&mut app);
 
     handle_input(&mut app, key(KeyCode::Enter));
@@ -1638,25 +1677,39 @@ fn handle_main_input_normalizes_legacy_url_before_submission() {
 #[test]
 fn handle_main_input_empty_url_submit_sets_guidance_status() {
     let mut app = test_app();
-    app.url_input = "   ".to_string();
+    app.url_input = tui_input::Input::from("   ");
     activate_url_input(&mut app);
 
     handle_input(&mut app, key(KeyCode::Enter));
 
     assert_eq!(app.status, "Enter a URL or press Esc to cancel");
-    assert_eq!(app.url_input, "   ");
+    assert_eq!(app.url_input.value(), "   ");
     assert!(app.url_input_active);
 }
 
 #[test]
 fn handle_main_input_invalid_url_submit_sets_error_status() {
     let mut app = test_app();
-    app.url_input = "not a mega url".to_string();
+    app.url_input = tui_input::Input::from("not a mega url");
     activate_url_input(&mut app);
 
     handle_input(&mut app, key(KeyCode::Enter));
 
     assert_eq!(app.status, "No valid URLs found in input");
-    assert_eq!(app.url_input, "not a mega url");
+    assert_eq!(app.url_input.value(), "not a mega url");
     assert!(app.url_input_active);
+}
+
+#[test]
+fn move_selected_queue_item_is_noop_when_nothing_is_selected() {
+    let mut app = test_app();
+    app.sort.key = super::super::app::SortKey::Name;
+    app.sort.direction = super::super::app::SortDirection::Desc;
+    app.status = "unchanged".to_string();
+
+    handle_input(&mut app, key(KeyCode::Char('+')));
+
+    assert_eq!(app.sort.key, super::super::app::SortKey::Name);
+    assert_eq!(app.sort.direction, super::super::app::SortDirection::Desc);
+    assert_eq!(app.status, "unchanged");
 }

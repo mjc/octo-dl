@@ -1,5 +1,4 @@
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use tui_input::Input;
 use tui_input::backend::crossterm::to_input_request;
 
 use crate::tui::app::{App, ConfigField, ConfirmAction, Popup, SortField, UiAction};
@@ -94,16 +93,8 @@ fn handle_login_input(app: &mut App, key: KeyEvent) {
         | KeyCode::Backspace
         | KeyCode::Delete
         | KeyCode::Char(_) => {
-            let mut input = {
-                let (value, cursor) = app.login.active_value_and_cursor_mut();
-                Input::new(value.clone()).with_cursor(*cursor)
-            };
             if let Some(request) = to_input_request(&Event::Key(key)) {
-                input.handle(request);
-                let (value, cursor) = app.login.active_value_and_cursor_mut();
-                input.value().clone_into(value);
-                *cursor = input.cursor();
-                app.login.error = None;
+                app.login.handle_active_input_request(request);
             }
         }
         KeyCode::Esc => {

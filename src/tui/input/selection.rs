@@ -125,20 +125,21 @@ pub(super) fn toggle_selected_package(app: &mut App) {
 }
 
 pub(super) fn move_selected_queue_item(app: &mut App, delta: isize) {
-    let selected = app.selected_row();
+    let Some(selected) = app.selected_row() else {
+        return;
+    };
     if app.sort.key != crate::tui::app::SortKey::Queue {
         app.sort.key = crate::tui::app::SortKey::Queue;
         app.sort.direction = crate::tui::app::SortDirection::Asc;
-        app.sync_visible_files_preserving(selected.clone());
+        app.sync_visible_files_preserving(Some(selected.clone()));
     }
     match selected {
-        Some(TuiRow::Package(package_id)) => {
+        TuiRow::Package(package_id) => {
             app.handle_ui_action(UiAction::MovePackage { package_id, delta });
         }
-        Some(TuiRow::File { file_id, .. }) => {
+        TuiRow::File { file_id, .. } => {
             app.handle_ui_action(UiAction::MoveFile { file_id, delta });
         }
-        _ => {}
     }
     app.status = if delta < 0 {
         "Moved selection toward the start of the queue".to_string()

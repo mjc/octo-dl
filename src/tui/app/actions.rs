@@ -277,12 +277,6 @@ impl App {
             .any(|tracked_url| tracked_url == url)
     }
 
-    fn is_tracked_error_scope(&self, scope: &str) -> bool {
-        (scope == "setup" || scope == "download")
-            || self.core_state.urls.keys().any(|url| url == scope)
-            || self.overlay_files.contains_key(scope)
-    }
-
     fn handle_session_url_error(&mut self, url: &str, error: &str) {
         if self.deleted_url_tombstones.contains(url) {
             log::info!("Ignoring URL error for deleted submission: {url}");
@@ -322,30 +316,55 @@ impl App {
         self.update_download_status_message();
     }
 
-    pub(crate) fn handle_scope_error_event(&mut self, scope: String, error: String) {
+    pub(crate) fn handle_scope_error_event(
+        &mut self,
+        scope: super::super::event::ErrorScope,
+        error: String,
+    ) {
+        use super::super::event::ErrorScope;
+
         log::error!("Download error: {scope}: {error}");
-        let scope_id = FileId::from(scope.as_str());
-        if self.core_state.files.contains_key(&scope_id) && self.verification_is_inflight(&scope_id)
-        {
-            self.clear_verification_state(&scope_id);
-            self.apply_core_event(CoreEvent::FileFailed {
-                file_id: scope_id.clone(),
-                message: error,
-            });
-            self.refresh_visible_core_file(&scope_id);
-            self.recompute_totals();
-            return;
-        }
-        self.clear_verification_state(&scope_id);
-        if self.is_session_url(&scope)
-            || scope.starts_with("http://")
-            || scope.starts_with("https://")
-        {
-            self.handle_session_url_error(&scope, &error);
-        } else if self.is_tracked_error_scope(&scope) {
-            self.show_ui_error_only(&scope, &error);
-        } else {
-            log::info!("Ignoring error for untracked scope: {scope}");
+        match scope {
+            ErrorScope::Setup => {
+                self.show_ui_error_only("setup", &error);
+            }
+            ErrorScope::DownloadTask => {
+                self.show_ui_error_only("download task", &error);
+            }
+            ErrorScope::SourceUrl(url) => {
+                let scope_id = FileId::from(url.as_str());
+                self.clear_verification_state(&scope_id);
+                if self.is_session_url(&url)
+                    || url.starts_with("http://")
+                    || url.starts_with("https://")
+                {
+                    self.handle_session_url_error(&url, &error);
+                } else if self.overlay_files.contains_key(url.as_str()) {
+                    self.show_ui_error_only(&url, &error);
+                } else {
+                    log::info!("Ignoring error for untracked scope: {url}");
+                }
+            }
+            ErrorScope::File(file_id) => {
+                if self.core_state.files.contains_key(&file_id)
+                    && self.verification_is_inflight(&file_id)
+                {
+                    self.clear_verification_state(&file_id);
+                    self.apply_core_event(CoreEvent::FileFailed {
+                        file_id: file_id.clone(),
+                        message: error,
+                    });
+                    self.refresh_visible_core_file(&file_id);
+                    self.recompute_totals();
+                    return;
+                }
+                self.clear_verification_state(&file_id);
+                if self.overlay_files.contains_key(&file_id) {
+                    self.show_ui_error_only(file_id.as_str(), &error);
+                } else {
+                    log::info!("Ignoring error for untracked scope: {file_id}");
+                }
+            }
         }
         self.recompute_totals();
     }

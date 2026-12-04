@@ -143,7 +143,7 @@ impl DashboardView for App {
         DashboardMetrics {
             cpu_usage: self.cpu_usage,
             memory_rss: self.memory_rss,
-            api_port: self.api_port,
+            api_port: self.active_api_port.unwrap_or(0),
         }
     }
 
@@ -219,8 +219,7 @@ impl DashboardView for App {
                     };
                     let stats = PackageDisplayStats::new(self, *package_id);
                     let package_status = package.status();
-                    let expanded =
-                        self.expanded_packages().contains(package_id) || package_status.is_failed();
+                    let expanded = self.is_package_expanded(package_id, package_status.is_failed());
                     render(
                         row_index,
                         Some(DashboardRowView::Package(DashboardPackageView {
@@ -497,8 +496,8 @@ pub(super) fn draw_interactive_dashboard(frame: &mut Frame, app: &mut App) {
         usize::from(layout.list_inner.height),
     );
     let chrome = DashboardChrome {
-        url_input: &app.url_input,
-        url_input_cursor: app.url_input_cursor,
+        url_input: app.url_input.value(),
+        url_input_cursor: app.url_input.cursor(),
         url_input_active: app.url_input_active,
     };
     draw_dashboard_view(frame, app, &chrome, &layout, viewport);
@@ -592,15 +591,17 @@ fn draw_dashboard_view<V: DashboardView + ?Sized>(
         .border_style(Style::default().fg(border_color));
     frame.render_widget(outer, area);
 
+    let title_right_width = u16::try_from(text_width(&title_right))
+        .unwrap_or(u16::MAX)
+        .saturating_add(1);
+    let title_left_width = u16::try_from(text_width(title))
+        .unwrap_or(u16::MAX)
+        .saturating_add(1);
     let right_x = area
         .x
         .saturating_add(area.width)
-        .saturating_sub(u16::try_from(title_right.len()).unwrap_or(u16::MAX) + 1);
-    if right_x
-        > area
-            .x
-            .saturating_add(u16::try_from(text_width(title)).unwrap_or(u16::MAX) + 1)
-    {
+        .saturating_sub(title_right_width);
+    if right_x > area.x.saturating_add(title_left_width) {
         frame.render_widget(
             Paragraph::new(title_right).style(Style::default().fg(border_color)),
             Rect::new(
@@ -1035,16 +1036,16 @@ pub(super) fn render_truncated_text(
         return;
     }
 
-    let mut written = 0_usize;
-    for ch in value.chars() {
-        let mut buf = [0_u8; 4];
-        let text = ch.encode_utf8(&mut buf);
-        let character_width = text_width(text);
-        if written.saturating_add(character_width) > prefix_width {
+    let mut split_byte = 0_usize;
+    for (byte_idx, ch) in value.char_indices() {
+        let next_end = byte_idx + ch.len_utf8();
+        if text_width(&value[..next_end]) > prefix_width {
             break;
         }
-        render_text(frame, x, y, text, style);
-        written += character_width;
+        split_byte = next_end;
+    }
+    if split_byte > 0 {
+        render_text(frame, x, y, &value[..split_byte], style);
     }
     render_text(frame, x, y, "\u{2026}", style);
 }
@@ -1596,41 +1597,58 @@ pub(super) fn fit_status_segments(
     if let Some(text) = error.filter(|text| !text.is_empty()) {
         segments.push((StatusSegmentKind::Error, text));
     }
-    if segments.is_empty() || width == 0 {
-        return Vec::new();
-    }
+    loop {
+        if segments.is_empty() || width == 0 {
+            return Vec::new();
+        }
 
-    let separator_width = 3_usize.saturating_mul(segments.len().saturating_sub(1));
-    let mut remaining = width.saturating_sub(separator_width);
-    let mut budgets = vec![0; segments.len()];
-    let error_index = segments
-        .iter()
-        .position(|(kind, _)| *kind == StatusSegmentKind::Error);
-    let final_index = error_index.unwrap_or(segments.len());
+        let separator_width = 3_usize.saturating_mul(segments.len().saturating_sub(1));
+        let mut remaining = width.saturating_sub(separator_width);
+        let mut budgets = vec![0; segments.len()];
+        let error_index = segments
+            .iter()
+            .position(|(kind, _)| *kind == StatusSegmentKind::Error);
+        let final_index = error_index.unwrap_or(segments.len());
 
-    if let Some(index) = error_index {
-        budgets[index] = text_width(segments[index].1).min(remaining);
-        remaining = remaining.saturating_sub(budgets[index]);
-    }
+        if let Some(index) = error_index {
+            budgets[index] = text_width(segments[index].1).min(remaining);
+            remaining = remaining.saturating_sub(budgets[index]);
+        }
 
-    for index in 0..final_index {
-        let slots = final_index - index;
-        let budget = text_width(segments[index].1).min(remaining / slots.max(1));
-        budgets[index] = budget;
-        remaining = remaining.saturating_sub(budget);
-    }
-    if error_index.is_none() && final_index > 0 {
-        budgets[final_index - 1] = budgets[final_index - 1].saturating_add(remaining);
-    }
+        for index in 0..final_index {
+            let slots = final_index - index;
+            let budget = text_width(segments[index].1).min(remaining / slots.max(1));
+            budgets[index] = budget;
+            remaining = remaining.saturating_sub(budget);
+        }
+        if error_index.is_none() && final_index > 0 {
+            budgets[final_index - 1] = budgets[final_index - 1].saturating_add(remaining);
+        }
 
-    segments
-        .into_iter()
-        .zip(budgets)
-        .filter_map(|((kind, text), budget)| {
-            let text = truncate_end(text, budget);
-            (!text.is_empty()).then_some(StatusSegment { kind, text })
-        })
-        .collect()
+        if budgets.iter().all(|&budget| budget > 0) {
+            return segments
+                .into_iter()
+                .zip(budgets)
+                .map(|((kind, text), budget)| StatusSegment {
+                    kind,
+                    text: truncate_end(text, budget),
+                })
+                .filter(|segment| !segment.text.is_empty())
+                .collect();
+        }
+
+        if budgets.iter().any(|&budget| budget > 0) {
+            let mut next = Vec::with_capacity(segments.len());
+            for (segment, budget) in segments.into_iter().zip(budgets) {
+                if budget > 0 {
+                    next.push(segment);
+                }
+            }
+            segments = next;
+        } else {
+            segments.remove(0);
+        }
+    }
 }
 
 pub(super) fn status_spans(segments: Vec<StatusSegment>) -> Vec<Span<'static>> {
@@ -2036,6 +2054,72 @@ mod tests {
             .sum::<usize>();
 
         assert!(width <= 40);
+    }
+
+    #[test]
+    fn fit_status_segments_does_not_deduct_separators_for_dropped_segments() {
+        let segments = super::fit_status_segments(
+            Some("Logged in"),
+            Some("Downloading"),
+            Some("Connection reset"),
+            10,
+        );
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].kind, super::StatusSegmentKind::Error);
+        assert_eq!(text_width(&segments[0].text), 10);
+    }
+
+    #[test]
+    fn collapsed_failed_package_renders_plus_and_serializes_collapsed() {
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
+        let mut app = crate::tui::App::new(9723, tx, true);
+        let pkg_id = crate::test_support::package_id("failed", "https://mega.nz/folder/failed");
+        app.apply_core_event(crate::core::CoreEvent::PackageResolved {
+            package: crate::core::ResolvedPackage {
+                id: pkg_id,
+                source_url: "https://mega.nz/folder/failed".to_string(),
+                key: crate::core::PackageKey::new("https://mega.nz/folder/failed".to_string()),
+                display_name: "Failed".to_string(),
+                files: vec![
+                    crate::core::ResolvedFile {
+                        file_id: "file1.bin".into(),
+                        path: "file1.bin".to_string(),
+                        size: 100,
+                    },
+                    crate::core::ResolvedFile {
+                        file_id: "file2.bin".into(),
+                        path: "file2.bin".to_string(),
+                        size: 100,
+                    },
+                ],
+                collision: None,
+            },
+        });
+        app.apply_core_event(crate::core::CoreEvent::FileFailed {
+            file_id: "file1.bin".into(),
+            message: "boom".to_string(),
+        });
+        app.toggle_package_expanded(pkg_id);
+        app.sync_visible_files();
+
+        let state = app.dashboard_state(DashboardUiMode::Tui, false);
+        assert!(!state.packages[0].expanded);
+
+        let backend = ratatui::backend::TestBackend::new(80, 12);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| super::super::draw(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                text.push_str(buffer[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        assert!(text.contains(" + \u{2717} Failed") || text.contains(" + ! Failed"));
+        assert!(!text.contains(" - "));
     }
 
     #[test]

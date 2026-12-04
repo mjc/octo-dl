@@ -589,7 +589,7 @@ pub(super) async fn run_download(channels: DownloadChannels, config: DownloadCon
     // Receive the pre-authenticated client from the login task
     let Some(rx) = client_rx else {
         let _ = tx.send(DownloadEvent::ScopeError {
-            scope: "setup".to_string(),
+            scope: super::event::ErrorScope::Setup,
             error: "No client channel available".to_string(),
         });
         return;
@@ -600,7 +600,7 @@ pub(super) async fn run_download(channels: DownloadChannels, config: DownloadCon
     };
     let Ok(authenticated_client) = client_result else {
         let _ = tx.send(DownloadEvent::ScopeError {
-            scope: "setup".to_string(),
+            scope: super::event::ErrorScope::Setup,
             error: "Login task dropped before sending client".to_string(),
         });
         return;
@@ -955,7 +955,7 @@ where
                 Ok(nodes) => Some(nodes),
                 Err(error) => {
                     let _ = tx.send(DownloadEvent::ScopeError {
-                        scope: source.source_url.clone(),
+                        scope: super::event::ErrorScope::SourceUrl(source.source_url.clone()),
                         error,
                     });
                     None
@@ -1002,7 +1002,7 @@ async fn resolve_dlc_urls(
         Ok(path) => path,
         Err(error) => {
             let _ = tx.send(DownloadEvent::ScopeError {
-                scope: url.to_string(),
+                scope: super::event::ErrorScope::SourceUrl(url.to_string()),
                 error,
             });
             return Vec::new();
@@ -1022,7 +1022,7 @@ async fn resolve_dlc_urls(
         }
         Err(e) => {
             let _ = tx.send(DownloadEvent::ScopeError {
-                scope: url.to_string(),
+                scope: super::event::ErrorScope::SourceUrl(url.to_string()),
                 error: format!("DLC parse error: {e}"),
             });
             Vec::new()
@@ -1058,7 +1058,7 @@ async fn collect_verification_items(
             Ok(nodes) => nodes,
             Err(error) => {
                 let _ = tx.send(DownloadEvent::ScopeError {
-                    scope: source.source_url,
+                    scope: super::event::ErrorScope::SourceUrl(source.source_url),
                     error,
                 });
                 continue;
@@ -1161,7 +1161,7 @@ async fn verify_completed_files(
                         });
                     } else {
                         let _ = tx.send(DownloadEvent::ScopeError {
-                            scope: item.path,
+                            scope: super::event::ErrorScope::File(id),
                             error: format!("Final verification failed: {error}"),
                         });
                     }
@@ -1260,7 +1260,7 @@ async fn reverify_resume_files(
                             });
                         } else {
                             let _ = tx.send(DownloadEvent::ScopeError {
-                                scope: item.path,
+                                scope: super::event::ErrorScope::File(id),
                                 error: format!("Reverify failed: {error}"),
                             });
                         }
@@ -1326,7 +1326,7 @@ fn handle_download_join_result(
                 });
             }
             let _ = tx.send(DownloadEvent::ScopeError {
-                scope: "download".to_string(),
+                scope: super::event::ErrorScope::DownloadTask,
                 error: format!("Download task panicked: {error}"),
             });
         }

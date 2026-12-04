@@ -10,8 +10,8 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::{Position, Rect};
+use tui_input::InputRequest;
 use tui_input::backend::crossterm::to_input_request;
-use tui_input::{Input, InputRequest};
 
 use crate::{extract_urls, url::DownloadSource};
 
@@ -24,6 +24,13 @@ use self::selection::{
 use super::app::{App, Popup, UiAction};
 use super::dashboard::dashboard_layout;
 use super::visible::TuiRow;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InputOutcome {
+    Ignored,
+    RedrawOnly,
+    StateChanged,
+}
 
 pub fn handle_input(app: &mut App, key: KeyEvent) {
     if key.kind == KeyEventKind::Release {
@@ -43,18 +50,28 @@ pub fn handle_input(app: &mut App, key: KeyEvent) {
     handle_main_input(app, key);
 }
 
-pub(super) fn handle_event(app: &mut App, event: Event, terminal_area: Rect) -> bool {
+pub(super) fn handle_event(app: &mut App, event: Event, terminal_area: Rect) -> InputOutcome {
     match event {
         Event::Key(key) => {
+            if key.kind == KeyEventKind::Release {
+                return InputOutcome::Ignored;
+            }
             handle_input(app, key);
-            true
+            InputOutcome::StateChanged
         }
         Event::Paste(text) => {
             handle_paste(app, &text);
-            true
+            InputOutcome::StateChanged
         }
-        Event::Mouse(mouse) => handle_mouse(app, mouse, terminal_area),
-        _ => false,
+        Event::Mouse(mouse) => {
+            if handle_mouse(app, mouse, terminal_area) {
+                InputOutcome::StateChanged
+            } else {
+                InputOutcome::Ignored
+            }
+        }
+        Event::Resize(_, _) => InputOutcome::RedrawOnly,
+        Event::FocusGained | Event::FocusLost => InputOutcome::Ignored,
     }
 }
 
@@ -139,6 +156,9 @@ pub(super) const fn decode_download_key(
     code: KeyCode,
     modifiers: KeyModifiers,
 ) -> Option<DownloadKeyCommand> {
+    if modifiers.contains(KeyModifiers::CONTROL) {
+        return None;
+    }
     match (code, modifiers.contains(KeyModifiers::ALT)) {
         (KeyCode::Char('r' | 'R'), true) => Some(DownloadKeyCommand::Reverify),
         (KeyCode::Char('r'), false) => Some(DownloadKeyCommand::Retry),
@@ -172,7 +192,7 @@ fn handle_main_input(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Char('a' | 'i') => {
             app.url_input_active = true;
-            app.url_input_cursor = app.url_input.chars().count();
+            app.url_input.handle(InputRequest::GoToEnd);
         }
         KeyCode::Char('p') => {
             app.handle_ui_action(UiAction::TogglePause);
@@ -209,7 +229,7 @@ fn handle_main_input(app: &mut App, key: KeyEvent) {
 fn handle_url_input(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Enter => {
-            let trimmed = app.url_input.trim();
+            let trimmed = app.url_input.value().trim();
             let extracted = extract_urls(trimmed)
                 .into_iter()
                 .filter_map(|candidate| {
@@ -220,8 +240,7 @@ fn handle_url_input(app: &mut App, key: KeyEvent) {
                 .collect::<Vec<_>>();
             if !extracted.is_empty() {
                 app.handle_ui_action(UiAction::AddLocalUrls(extracted));
-                app.url_input.clear();
-                app.url_input_cursor = 0;
+                app.url_input.reset();
                 app.url_input_active = false;
             } else if trimmed.is_empty() {
                 app.status = "Enter a URL or press Esc to cancel".to_string();
@@ -230,8 +249,7 @@ fn handle_url_input(app: &mut App, key: KeyEvent) {
             }
         }
         KeyCode::Esc => {
-            app.url_input.clear();
-            app.url_input_cursor = 0;
+            app.url_input.reset();
             app.url_input_active = false;
         }
         _ => handle_url_edit_key(app, key),
@@ -242,32 +260,25 @@ pub fn handle_paste(app: &mut App, text: &str) {
     match app.popup {
         Popup::Login => {
             if !app.login.logging_in {
-                let text = text.trim().replace(['\n', '\r'], " ");
-                let (value, cursor) = app.login.active_value_and_cursor_mut();
-                value.insert_str(*cursor, &text);
-                *cursor += text.chars().count();
-                app.login.error = None;
+                app.login.paste_into_active(text);
             }
         }
         Popup::Config | Popup::Confirm(_) | Popup::Sort | Popup::Help | Popup::ErrorDetail => {}
         Popup::None => {
             // Append pasted text to URL input, replacing newlines with spaces
             if !app.url_input_active {
-                app.url_input_cursor = app.url_input.chars().count();
+                app.url_input.handle(InputRequest::GoToEnd);
             }
             app.url_input_active = true;
-            let mut input = url_input_state(app);
             let text = text.replace(['\n', '\r'], " ");
             for c in text.chars() {
-                input.handle(InputRequest::InsertChar(c));
+                app.url_input.handle(InputRequest::InsertChar(c));
             }
-            sync_url_input(app, &input);
         }
     }
 }
 
 fn handle_url_edit_key(app: &mut App, key: KeyEvent) {
-    let mut input = url_input_state(app);
     let request = match (key.code, key.modifiers) {
         (KeyCode::Left, modifiers) if modifiers.contains(KeyModifiers::ALT) => {
             Some(InputRequest::GoToPrevWord)
@@ -278,16 +289,6 @@ fn handle_url_edit_key(app: &mut App, key: KeyEvent) {
         _ => to_input_request(&Event::Key(key)),
     };
     if let Some(request) = request {
-        input.handle(request);
-        sync_url_input(app, &input);
+        app.url_input.handle(request);
     }
-}
-
-fn url_input_state(app: &App) -> Input {
-    Input::new(app.url_input.clone()).with_cursor(app.url_input_cursor)
-}
-
-fn sync_url_input(app: &mut App, input: &Input) {
-    app.url_input = input.value().to_string();
-    app.url_input_cursor = input.cursor();
 }

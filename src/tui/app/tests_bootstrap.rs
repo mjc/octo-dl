@@ -392,3 +392,26 @@ fn implicit_cwd_template_falls_back_to_state_config_credentials() {
         Some(cwd_config_path.as_path())
     );
 }
+
+#[test]
+fn persisting_login_preserves_configured_api_port_when_active_api_is_disabled() {
+    let dir = tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        "[credentials]\nemail = \"\"\npassword = \"\"\n[api]\nhost = \"127.0.0.1\"\nport = 4321\n",
+    )
+    .unwrap();
+
+    let (tx, _rx) = mpsc::channel(64);
+    let (mut app, _host, port) =
+        App::new_with_optional_service_config(tx, true, Some(&config_path), 9723).unwrap();
+    assert_eq!(port, 4321);
+    app.active_api_port = None;
+    app.login
+        .set_credentials("user@example.com".into(), "secret".into(), String::new());
+    app.persist_login_credentials_to_config().unwrap();
+
+    let saved = crate::ServiceConfig::load(&config_path).unwrap();
+    assert_eq!(saved.api.port, 4321);
+}

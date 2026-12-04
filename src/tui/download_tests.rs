@@ -1602,7 +1602,7 @@ fn url_level_error_replaces_placeholder_in_overlay() {
 
     app.handle_download_event(DownloadEvent::UrlQueued { url: url.clone() });
     app.handle_download_event(DownloadEvent::ScopeError {
-        scope: url.clone(),
+        scope: crate::tui::event::ErrorScope::SourceUrl(url.clone()),
         error: "bad folder".to_string(),
     });
 

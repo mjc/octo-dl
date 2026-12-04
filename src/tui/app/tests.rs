@@ -242,7 +242,7 @@ fn app_initial_state() {
     assert_eq!(app.popup, Popup::None);
     assert!(!app.should_quit);
     assert!(!app.authenticated);
-    assert!(app.url_input.is_empty());
+    assert!(app.url_input.value().is_empty());
     assert!(!app.url_input_active);
     assert!(!app.has_visible_files());
     assert_eq!(app.files_completed, 0);
@@ -254,22 +254,34 @@ fn login_state_tracks_each_field_cursor() {
     let mut login = LoginState::new();
 
     login.active_field = LoginField::Email;
-    let (value, cursor) = login.active_value_and_cursor_mut();
-    value.push_str("test@example.com");
-    *cursor = value.chars().count();
+    login.paste_into_active("test@example.com");
     assert_eq!(login.email(), "test@example.com");
+    assert_eq!(login.active_cursor(), "test@example.com".chars().count());
 
     login.active_field = LoginField::Password;
-    let (value, cursor) = login.active_value_and_cursor_mut();
-    value.push_str("password123");
-    *cursor = value.chars().count();
+    login.paste_into_active("password123");
     assert_eq!(login.password(), "password123");
+    assert_eq!(login.active_cursor(), "password123".chars().count());
 
     login.active_field = LoginField::Mfa;
-    let (value, cursor) = login.active_value_and_cursor_mut();
-    value.push_str("123456");
-    *cursor = value.chars().count();
+    login.paste_into_active("123456");
     assert_eq!(login.mfa(), "123456");
+    assert_eq!(login.active_cursor(), 6);
+}
+
+#[test]
+fn sort_field_previous_visits_all_fields_in_reverse() {
+    let mut field = SortField::Key(SortKey::Queue);
+    field = field.previous();
+    assert_eq!(field, SortField::Direction);
+    field = field.previous();
+    assert_eq!(field, SortField::Key(SortKey::Percent));
+    field = field.previous();
+    assert_eq!(field, SortField::Key(SortKey::Name));
+    field = field.previous();
+    assert_eq!(field, SortField::Key(SortKey::Status));
+    field = field.previous();
+    assert_eq!(field, SortField::Key(SortKey::Queue));
 }
 
 #[test]
@@ -1484,7 +1496,10 @@ fn queued_file_from_url_retry_establishes_its_first_file_attempt() {
     let mut app = test_app();
     let url = "https://mega.nz/file/retry-discovered";
     app.install_session(&session_snapshot(vec![(url, UrlFixtureStatus::Pending)]));
-    app.handle_scope_error_event(url.to_string(), "initial resolution failed".to_string());
+    app.handle_scope_error_event(
+        super::super::event::ErrorScope::SourceUrl(url.to_string()),
+        "initial resolution failed".to_string(),
+    );
 
     app.handle_file_queued_event(QueuedFile {
         id: "newly-discovered.bin".into(),
@@ -2107,7 +2122,7 @@ fn deleting_url_level_error_stays_deleted_after_shutdown_sync() {
 
     app.submit_url(url.clone());
     app.handle_download_event(crate::tui::event::DownloadEvent::ScopeError {
-        scope: url.clone(),
+        scope: crate::tui::event::ErrorScope::SourceUrl(url.clone()),
         error: "bad folder".to_string(),
     });
     app.handle_ui_action(UiAction::DeleteFile(url.into()));
@@ -2501,7 +2516,7 @@ fn url_level_error_survives_later_core_persist() {
 
     app.submit_url(errored_url.clone());
     app.handle_download_event(crate::tui::event::DownloadEvent::ScopeError {
-        scope: errored_url.clone(),
+        scope: crate::tui::event::ErrorScope::SourceUrl(errored_url.clone()),
         error: "bad folder".to_string(),
     });
 
@@ -3223,7 +3238,10 @@ fn file_scoped_verification_failure_becomes_visible_retryable_failure() {
     );
     let file_id = mark_verification_inflight(&mut app, "verify.bin");
 
-    app.handle_scope_error_event("verify.bin".to_string(), "invalid resume data".to_string());
+    app.handle_scope_error_event(
+        super::super::event::ErrorScope::File(file_id.clone()),
+        "invalid resume data".to_string(),
+    );
 
     assert!(matches!(
         app.core_state.files[&file_id].lifecycle,
@@ -3281,7 +3299,7 @@ fn overlay_error_remains_visible_alongside_core_package_rows() {
     app.submit_url("https://mega.nz/folder/bad".to_string());
 
     app.handle_download_event(crate::tui::event::DownloadEvent::ScopeError {
-        scope: "https://mega.nz/folder/bad".to_string(),
+        scope: crate::tui::event::ErrorScope::SourceUrl("https://mega.nz/folder/bad".to_string()),
         error: "bad folder".to_string(),
     });
 
@@ -3305,7 +3323,7 @@ fn url_level_overlay_error_does_not_also_render_empty_package_row() {
     app.apply_core_event(CoreEvent::UrlSubmitted { url: url.clone() });
 
     app.handle_download_event(crate::tui::event::DownloadEvent::ScopeError {
-        scope: url.clone(),
+        scope: crate::tui::event::ErrorScope::SourceUrl(url.clone()),
         error: "bad folder".to_string(),
     });
 
@@ -3330,7 +3348,7 @@ fn deleting_url_level_error_removes_session_url_and_ignores_late_events() {
     )]));
 
     app.handle_download_event(crate::tui::event::DownloadEvent::ScopeError {
-        scope: url.clone(),
+        scope: crate::tui::event::ErrorScope::SourceUrl(url.clone()),
         error: "bad folder".to_string(),
     });
     app.handle_ui_action(UiAction::DeleteFile(url.clone().into()));
@@ -3348,7 +3366,7 @@ fn deleting_url_level_error_removes_session_url_and_ignores_late_events() {
     app.handle_download_event(crate::tui::event::DownloadEvent::UrlResolved { url: url.clone() });
     app.handle_download_event(crate::tui::event::DownloadEvent::UrlQueued { url: url.clone() });
     app.handle_download_event(crate::tui::event::DownloadEvent::ScopeError {
-        scope: url.clone(),
+        scope: crate::tui::event::ErrorScope::SourceUrl(url.clone()),
         error: "late folder error".to_string(),
     });
 

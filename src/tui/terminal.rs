@@ -11,7 +11,7 @@ use super::app::{App, NoCredentialsFallback, UiAction};
 use super::dashboard::SharedDashboardSnapshot;
 use super::draw::draw;
 use super::event::DownloadEvent;
-use super::input::{handle_event, request_quit};
+use super::input::{InputOutcome, handle_event, request_quit};
 use super::terminal_support::{
     TerminalGuard, TerminalInputError, TerminalPanicHookGuard, finish_terminal_lifecycle,
     terminal_input_channel,
@@ -28,13 +28,12 @@ fn handle_terminal_input(
     app: &mut App,
     event: crossterm::event::Event,
     area: ratatui::layout::Rect,
-) -> bool {
-    if handle_event(app, event, area) {
+) -> InputOutcome {
+    let outcome = handle_event(app, event, area);
+    if outcome == InputOutcome::StateChanged {
         app.note_user_activity();
-        true
-    } else {
-        false
     }
+    outcome
 }
 
 fn finish_interactive_shutdown_if_ready(app: &mut App, shutting_down: &mut bool) -> bool {
@@ -170,14 +169,20 @@ async fn run_interactive_tui_loop(
                 input = input_rx.recv_result() => {
                     let event = input.map_err(TerminalInputError::into_io_error)?;
                     let size = terminal.size()?;
-                    if handle_terminal_input(
+                    match handle_terminal_input(
                         app,
                         event,
                         ratatui::layout::Rect::new(0, 0, size.width, size.height),
                     ) {
-                        needs_draw = true;
-                        dashboard_dirty = true;
-                        publish_dashboard_now = true;
+                        InputOutcome::Ignored => {}
+                        InputOutcome::RedrawOnly => {
+                            needs_draw = true;
+                        }
+                        InputOutcome::StateChanged => {
+                            needs_draw = true;
+                            dashboard_dirty = true;
+                            publish_dashboard_now = true;
+                        }
                     }
                 }
                 Some(event) = download_rx.recv() => {

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
+use tui_input::{Input, InputRequest};
 
 use crate::DownloadConfig;
 use crate::core::{FileId, PackageId};
@@ -34,10 +35,7 @@ pub enum NoCredentialsFallback {
 }
 
 pub struct LoginState {
-    email: String,
-    password: String,
-    mfa: String,
-    cursors: [usize; 3],
+    fields: [Input; 3],
     pub active_field: LoginField,
     pub error: Option<String>,
     pub logging_in: bool,
@@ -79,12 +77,9 @@ impl LoginField {
 }
 
 impl LoginState {
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
-            email: String::new(),
-            password: String::new(),
-            mfa: String::new(),
-            cursors: [0; 3],
+            fields: std::array::from_fn(|_| Input::default()),
             active_field: LoginField::Email,
             error: None,
             logging_in: false,
@@ -95,58 +90,66 @@ impl LoginState {
         if email.is_empty() || password.is_empty() {
             return false;
         }
-        self.email = email;
-        self.password = password;
-        self.mfa = mfa;
+        self.fields[0] = Input::from(email);
+        self.fields[1] = Input::from(password);
+        self.fields[2] = Input::from(mfa);
         true
     }
 
     pub fn set_credentials_if_missing(&mut self, email: &str, password: &str, mfa: &str) {
-        if self.email.is_empty() && !email.is_empty() {
-            email.clone_into(&mut self.email);
+        if self.fields[0].value().is_empty() && !email.is_empty() {
+            self.fields[0] = Input::from(email);
         }
-        if self.password.is_empty() && !password.is_empty() {
-            password.clone_into(&mut self.password);
+        if self.fields[1].value().is_empty() && !password.is_empty() {
+            self.fields[1] = Input::from(password);
         }
-        if self.mfa.is_empty() && !mfa.is_empty() {
-            mfa.clone_into(&mut self.mfa);
+        if self.fields[2].value().is_empty() && !mfa.is_empty() {
+            self.fields[2] = Input::from(mfa);
         }
     }
 
-    pub const fn has_credentials(&self) -> bool {
-        !self.email.is_empty() && !self.password.is_empty()
+    pub fn has_credentials(&self) -> bool {
+        !self.email().is_empty() && !self.password().is_empty()
     }
 
     pub fn email(&self) -> &str {
-        &self.email
+        self.fields[0].value()
     }
 
     pub fn password(&self) -> &str {
-        &self.password
+        self.fields[1].value()
     }
 
     pub fn mfa(&self) -> &str {
-        &self.mfa
+        self.fields[2].value()
     }
 
     pub fn mfa_option(&self) -> Option<&str> {
-        if self.mfa.is_empty() {
-            None
-        } else {
-            Some(&self.mfa)
-        }
+        let mfa = self.mfa();
+        if mfa.is_empty() { None } else { Some(mfa) }
     }
 
-    pub const fn active_cursor(&self) -> usize {
-        self.cursors[self.active_field.index()]
+    pub fn active_cursor(&self) -> usize {
+        self.fields[self.active_field.index()].cursor()
     }
 
-    pub const fn active_value_and_cursor_mut(&mut self) -> (&mut String, &mut usize) {
-        match self.active_field {
-            LoginField::Email => (&mut self.email, &mut self.cursors[0]),
-            LoginField::Password => (&mut self.password, &mut self.cursors[1]),
-            LoginField::Mfa => (&mut self.mfa, &mut self.cursors[2]),
+    pub fn handle_active_input_request(&mut self, request: InputRequest) -> bool {
+        let changed = self.fields[self.active_field.index()]
+            .handle(request)
+            .is_some();
+        if changed {
+            self.error = None;
         }
+        changed
+    }
+
+    pub fn paste_into_active(&mut self, text: &str) {
+        let cleaned = text.trim().replace(['\n', '\r'], " ");
+        let input = &mut self.fields[self.active_field.index()];
+        for ch in cleaned.chars() {
+            input.handle(InputRequest::InsertChar(ch));
+        }
+        self.error = None;
     }
 }
 
@@ -258,10 +261,11 @@ impl SortField {
 
     pub const fn previous(self) -> Self {
         match self {
-            Self::Key(SortKey::Queue) | Self::Direction => Self::Key(SortKey::Percent),
+            Self::Key(SortKey::Queue) => Self::Direction,
             Self::Key(SortKey::Status) => Self::Key(SortKey::Queue),
             Self::Key(SortKey::Name) => Self::Key(SortKey::Status),
             Self::Key(SortKey::Percent) => Self::Key(SortKey::Name),
+            Self::Direction => Self::Key(SortKey::Percent),
         }
     }
 }
