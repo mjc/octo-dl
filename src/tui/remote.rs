@@ -205,6 +205,7 @@ fn draw_attached_dashboard(
                         url_input_cursor: input.cursor(),
                         url_input_active: true,
                         status_override: alert,
+                        ..DashboardChrome::browsing()
                     },
                     AttachedMode::Browsing | AttachedMode::Confirming(_) => DashboardChrome {
                         status_override: alert,

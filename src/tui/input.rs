@@ -19,10 +19,10 @@ use self::popup::handle_popup_input;
 use self::selection::{
     delete_selected, delete_selected_immediately, move_file_selection, move_selected_queue_item,
     reset_selected, retry_selected, reverify_selected, select_first_file, select_last_file,
-    select_next_file, select_previous_file, toggle_selected_package,
+    select_next_file, select_previous_file, set_selected_package_expanded, toggle_selected_package,
 };
 use super::app::{App, Popup, UiAction};
-use super::dashboard::dashboard_layout;
+use super::dashboard::{FilterTab, dashboard_layout, tab_hitboxes};
 use super::visible::TuiRow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +96,15 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent, terminal_area: Rect) -> bool {
             true
         }
         MouseEventKind::Down(MouseButton::Left) => {
+            if layout.tabs.contains(pointer) {
+                let counts = app.filter_counts();
+                for (tab, rect) in tab_hitboxes(layout.tabs, counts, layout.narrow) {
+                    if rect.contains(pointer) {
+                        select_filter_tab(app, tab);
+                        return true;
+                    }
+                }
+            }
             if let Some(row) = layout.list_row_at(
                 mouse.column,
                 mouse.row,
@@ -104,7 +113,8 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent, terminal_area: Rect) -> bool {
             ) {
                 app.file_list_state.select(Some(row));
                 let is_package =
-                    mouse.column == list_area.x.saturating_add(1)
+                    mouse.column >= list_area.x.saturating_add(1)
+                        && mouse.column <= list_area.x.saturating_add(3)
                         && app.visible_rows_snapshot().as_ref().get(row).is_some_and(
                             |row| match row {
                                 TuiRow::Package(_) => true,
@@ -120,6 +130,14 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent, terminal_area: Rect) -> bool {
             }
         }
         _ => false,
+    }
+}
+
+fn select_filter_tab(app: &mut App, tab: FilterTab) {
+    if app.filter.tab != tab {
+        app.filter.tab = tab;
+        app.filter.mark_dirty();
+        app.sync_visible_files();
     }
 }
 
@@ -156,6 +174,10 @@ fn handle_main_input(app: &mut App, key: KeyEvent) {
         handle_url_input(app, key);
         return;
     }
+    if app.filter.editing {
+        handle_filter_input(app, key);
+        return;
+    }
 
     if let Some(command) = decode_download_key(key.code, key.modifiers) {
         match command {
@@ -174,11 +196,26 @@ fn handle_main_input(app: &mut App, key: KeyEvent) {
     }
 
     match key.code {
-        KeyCode::Char('a' | 'i') => {
+        KeyCode::Char('a') => {
             app.url_input_active = true;
             app.url_input.handle(InputRequest::GoToEnd);
         }
-        KeyCode::Char('p') => {
+        KeyCode::Char('/') => {
+            app.filter.editing = true;
+            app.filter.input.handle(InputRequest::GoToEnd);
+        }
+        KeyCode::Char(digit @ '1'..='5') => {
+            if let Some(tab) = FilterTab::from_digit(digit) {
+                select_filter_tab(app, tab);
+            }
+        }
+        KeyCode::Esc if app.filter.is_active() => {
+            app.filter.tab = FilterTab::All;
+            app.filter.input.reset();
+            app.filter.mark_dirty();
+            app.sync_visible_files();
+        }
+        KeyCode::Char('p' | ' ') => {
             app.handle_ui_action(UiAction::TogglePause);
         }
         KeyCode::Char('D') => delete_selected_immediately(app),
@@ -191,7 +228,9 @@ fn handle_main_input(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('+' | '=') => move_selected_queue_item(app, -1),
         KeyCode::Char('-') => move_selected_queue_item(app, 1),
-        KeyCode::Enter | KeyCode::Char(' ') => toggle_selected_package(app),
+        KeyCode::Enter => toggle_selected_package(app),
+        KeyCode::Right => set_selected_package_expanded(app, true),
+        KeyCode::Left => set_selected_package_expanded(app, false),
         KeyCode::Up | KeyCode::Char('k') => select_previous_file(app),
         KeyCode::Down | KeyCode::Char('j') => select_next_file(app),
         KeyCode::PageUp => move_file_selection(app, -10),
@@ -206,6 +245,31 @@ fn handle_main_input(app: &mut App, key: KeyEvent) {
             }
         }
         _ => {}
+    }
+}
+
+fn handle_filter_input(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Enter => {
+            app.filter.editing = false;
+        }
+        KeyCode::Esc => {
+            let had_query = !app.filter.input.value().is_empty();
+            app.filter.input.reset();
+            app.filter.editing = false;
+            if had_query {
+                app.filter.mark_dirty();
+                app.sync_visible_files();
+            }
+        }
+        _ => {
+            if let Some(request) = text_edit_request(key)
+                && app.filter.input.handle(request).is_some()
+            {
+                app.filter.mark_dirty();
+                app.sync_visible_files();
+            }
+        }
     }
 }
 
@@ -255,6 +319,12 @@ pub fn handle_paste(app: &mut App, text: &str) {
         }
         Popup::Config | Popup::Confirm(_) | Popup::Sort | Popup::Help | Popup::ErrorDetail(_) => {}
         Popup::None => {
+            if app.filter.editing {
+                paste_single_line(&mut app.filter.input, text);
+                app.filter.mark_dirty();
+                app.sync_visible_files();
+                return;
+            }
             // Append pasted text to URL input, replacing newlines with spaces
             if !app.url_input_active {
                 app.url_input.handle(InputRequest::GoToEnd);
@@ -265,8 +335,8 @@ pub fn handle_paste(app: &mut App, text: &str) {
     }
 }
 
-fn handle_url_edit_key(app: &mut App, key: KeyEvent) {
-    let request = match (key.code, key.modifiers) {
+fn text_edit_request(key: KeyEvent) -> Option<InputRequest> {
+    match (key.code, key.modifiers) {
         (KeyCode::Left, modifiers) if modifiers.contains(KeyModifiers::ALT) => {
             Some(InputRequest::GoToPrevWord)
         }
@@ -274,8 +344,11 @@ fn handle_url_edit_key(app: &mut App, key: KeyEvent) {
             Some(InputRequest::GoToNextWord)
         }
         _ => to_input_request(&Event::Key(key)),
-    };
-    if let Some(request) = request {
+    }
+}
+
+fn handle_url_edit_key(app: &mut App, key: KeyEvent) {
+    if let Some(request) = text_edit_request(key) {
         app.url_input.handle(request);
     }
 }

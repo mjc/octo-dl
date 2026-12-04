@@ -5,7 +5,7 @@ use crate::format::percent;
 use crate::tui::app::{App, Popup};
 use crate::tui::dashboard::{
     DashboardFileStatus, DashboardMetrics, DashboardRow, DashboardUiMode, DownloadDashboardState,
-    package_label_for_file_ref,
+    SourceKind, package_label_for_file_ref,
 };
 use crate::tui::package_stats::PackageDisplayStats;
 use crate::tui::visible::TuiRow;
@@ -62,6 +62,8 @@ pub(in crate::tui::draw) struct DashboardFileView<'a> {
     pub(super) downloaded: u64,
     pub(super) speed: u64,
     pub(super) status: DashboardFileStatusView<'a>,
+    pub(super) source_kind: SourceKind,
+    pub(super) indented: bool,
     pub(super) include_package: bool,
     pub(super) package_label: Option<&'a str>,
 }
@@ -69,13 +71,16 @@ pub(in crate::tui::draw) struct DashboardFileView<'a> {
 pub(in crate::tui::draw) struct DashboardPackageView<'a> {
     pub(super) display_name: &'a str,
     pub(super) folder_label: Option<&'a str>,
+    pub(super) source_kind: SourceKind,
     pub(super) status: PackageStatus,
     pub(super) active: bool,
+    pub(super) verifying: bool,
     pub(super) present_files: usize,
     pub(super) completed_files: usize,
     pub(super) downloaded_bytes: u64,
     pub(super) total_bytes: u64,
     pub(super) percent: u64,
+    pub(super) speed: u64,
     pub(super) expanded: bool,
     pub(super) speed_label: &'a str,
 }
@@ -101,6 +106,7 @@ pub(in crate::tui::draw) trait DashboardView {
     fn ui_mode(&self) -> DashboardUiMode;
     fn popup(&self) -> &Popup;
     fn sort_label(&self) -> Option<&str>;
+    fn sort_inline(&self) -> Option<(&str, &str)>;
     fn status(&self) -> &str;
     fn metrics(&self) -> DashboardMetrics;
     fn totals(&self) -> DashboardTotalsView;
@@ -138,6 +144,10 @@ impl DashboardView for App {
 
     fn sort_label(&self) -> Option<&str> {
         Some(self.sort.key.label())
+    }
+
+    fn sort_inline(&self) -> Option<(&str, &str)> {
+        Some((self.sort.key.short_label(), self.sort.direction.arrow()))
     }
 
     fn status(&self) -> &str {
@@ -251,13 +261,16 @@ impl App {
         Some(DashboardRowView::Package(DashboardPackageView {
             display_name: &package.display_name,
             folder_label: stats.folder_label(),
+            source_kind: SourceKind::Mega,
             status: package_status,
             active: stats.active(),
+            verifying: stats.verifying,
             present_files: stats.present_files,
             completed_files: stats.completed_files,
             downloaded_bytes: stats.downloaded_bytes,
             total_bytes: stats.total_bytes,
             percent: percent(stats.downloaded_bytes, stats.total_bytes),
+            speed: stats.speed,
             expanded,
             speed_label: stats.activity_label(package_status),
         }))
@@ -284,6 +297,8 @@ impl App {
             downloaded: file.downloaded(),
             speed: self.file_speed(file_id),
             status,
+            source_kind: SourceKind::Mega,
+            indented: package_id.is_some(),
             include_package,
             package_label,
         }))
@@ -312,6 +327,10 @@ impl DashboardView for DownloadDashboardState {
     }
 
     fn sort_label(&self) -> Option<&str> {
+        None
+    }
+
+    fn sort_inline(&self) -> Option<(&str, &str)> {
         None
     }
 
@@ -402,6 +421,19 @@ impl DashboardView for DownloadDashboardState {
                             .get(file_id.as_str())
                             .is_some_and(|file| file.status.is_verifying())
                     });
+                    let package_speed = package.file_ids.iter().fold(0_u64, |acc, file_id| {
+                        let speed = files_by_id
+                            .get(file_id.as_str())
+                            .filter(|file| match file.status {
+                                DashboardFileStatus::Downloading => true,
+                                DashboardFileStatus::Queued
+                                | DashboardFileStatus::Verifying
+                                | DashboardFileStatus::Complete
+                                | DashboardFileStatus::Error { .. } => false,
+                            })
+                            .map_or(0, |file| file.speed);
+                        acc.saturating_add(speed)
+                    });
                     let speed_label = if verifying {
                         "verify"
                     } else if package.status.is_downloading() {
@@ -414,13 +446,16 @@ impl DashboardView for DownloadDashboardState {
                         Some(DashboardRowView::Package(DashboardPackageView {
                             display_name: &package.display_name,
                             folder_label: package.folder_label.as_deref(),
+                            source_kind: package.source_kind,
                             status: package.status,
                             active: package.status.is_downloading() || verifying,
+                            verifying,
                             present_files: package.present_files,
                             completed_files: package.completed_files,
                             downloaded_bytes: package.downloaded_bytes,
                             total_bytes: package.total_bytes,
                             percent: package.percent,
+                            speed: package_speed,
                             expanded: package.expanded,
                             speed_label,
                         })),
@@ -443,6 +478,8 @@ impl DashboardView for DownloadDashboardState {
                             downloaded: file.downloaded,
                             speed: file.speed,
                             status: DashboardFileStatusView::from_snapshot(&file.status),
+                            source_kind: file.source_kind,
+                            indented: package_id.is_some(),
                             include_package,
                             package_label: file.package_label.as_deref(),
                         })),
@@ -473,20 +510,6 @@ impl<'a> DashboardFileStatusView<'a> {
             DashboardFileStatus::Verifying => Self::Verifying,
             DashboardFileStatus::Complete => Self::Complete,
             DashboardFileStatus::Error { message } => Self::Error(message),
-        }
-    }
-
-    pub(super) const fn is_verifying(self) -> bool {
-        match self {
-            Self::Verifying => true,
-            Self::Queued | Self::Downloading | Self::Complete | Self::Error(_) => false,
-        }
-    }
-
-    pub(super) const fn is_downloading(self) -> bool {
-        match self {
-            Self::Downloading => true,
-            Self::Queued | Self::Verifying | Self::Complete | Self::Error(_) => false,
         }
     }
 }

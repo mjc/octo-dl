@@ -10,9 +10,8 @@ pub use self::dashboard::draw_dashboard;
 use self::dashboard::truncate_end;
 #[cfg(test)]
 use self::dashboard::{
-    ActiveDetailSuffix, FileDetail, PackageDetail, RowSlots, byte_label_width,
-    dashboard_status_line_view, render_app_file_row, render_byte_label, render_package_name,
-    render_truncated_text, text_width,
+    TableColumns, TableLayoutMode, byte_label_width, dashboard_status_line_view,
+    render_app_file_row, render_byte_label, render_package_name, render_truncated_text, text_width,
 };
 pub(super) use self::popup::draw_confirm_dialog;
 use super::app::{App, Popup};
@@ -216,18 +215,6 @@ mod tests {
         })
     }
 
-    fn render_package_detail_text(detail: &PackageDetail<'_>, width: usize) -> String {
-        render_single_line(width as u16, |frame, x| {
-            detail.render(frame, x, 0, width, Style::default());
-        })
-    }
-
-    fn render_file_detail_text(detail: &FileDetail<'_>, width: usize) -> String {
-        render_single_line(width as u16, |frame, x| {
-            detail.render(frame, x, 0, width, Style::default());
-        })
-    }
-
     fn render_package_name_text(name: &PackageName<'_>, width: usize) -> String {
         render_single_line(width as u16, |frame, x| {
             render_package_name(frame, name, x, 0, width, Style::default());
@@ -382,96 +369,23 @@ mod tests {
     }
 
     #[test]
-    fn file_detail_renders_active_verify_speed_and_complete_states() {
-        let active = FileDetail::Active {
-            downloaded: 40,
-            size: 100,
-            pct: 40,
-            suffix: ActiveDetailSuffix::Active,
-        };
-        let verifying = FileDetail::Active {
-            downloaded: 40,
-            size: 100,
-            pct: 40,
-            suffix: ActiveDetailSuffix::Verify,
-        };
-        let speed = FileDetail::Active {
-            downloaded: 40,
-            size: 100,
-            pct: 40,
-            suffix: ActiveDetailSuffix::Speed {
-                bytes_per_sec: 1536,
-            },
-        };
-        let complete = FileDetail::Complete { size: 1536 };
+    fn table_columns_adapt_between_wide_compact_and_tiny_widths() {
+        let wide = TableColumns::for_width(104, false);
+        assert!(wide.mode == TableLayoutMode::Wide);
+        assert_eq!(wide.src_width, 4);
+        assert_eq!(wide.size_width, 11);
+        assert!(wide.item_width >= 40);
 
-        assert_eq!(
-            render_file_detail_text(&active, active.width()),
-            "[████░░░░░░] 40%  active"
-        );
-        assert_eq!(
-            render_file_detail_text(&verifying, verifying.width()),
-            "[████░░░░░░] 40%  verify"
-        );
-        assert_eq!(
-            render_file_detail_text(&speed, speed.width()),
-            "[████░░░░░░] 40%  1.50 KB/s"
-        );
-        assert_eq!(
-            render_file_detail_text(&complete, complete.width()),
-            "1.50 KB  done"
-        );
-    }
+        let compact = TableColumns::for_width(80, true);
+        assert!(compact.mode == TableLayoutMode::Compact);
+        assert_eq!(compact.src_width, 1);
+        assert_eq!(compact.size_width, 0);
+        assert!(compact.item_width >= 40);
 
-    #[test]
-    fn file_detail_clips_active_detail_to_available_width() {
-        let active = FileDetail::Active {
-            downloaded: 40,
-            size: 100,
-            pct: 40,
-            suffix: ActiveDetailSuffix::Active,
-        };
-
-        let rendered = render_file_detail_text(&active, 12);
-
-        assert_eq!(rendered, "[████░░░░░░\u{2026}");
-    }
-
-    #[test]
-    fn package_detail_renders_full_and_compact_forms() {
-        let detail = PackageDetail {
-            completed: 1,
-            present: 2,
-            downloaded: 1536,
-            total_bytes: 2048,
-            percent: 75,
-            speed_label: "active",
-        };
-
-        assert_eq!(
-            render_package_detail_text(&detail, detail.full_width()),
-            "1/2 files  1.50 KB / 2.00 KB   75%  active"
-        );
-        assert_eq!(
-            render_package_detail_text(&detail, detail.compact_width()),
-            "1/2  2.00 KB   75%  active"
-        );
-    }
-
-    #[test]
-    fn package_detail_clips_compact_form_when_width_is_tiny() {
-        let detail = PackageDetail {
-            completed: 12,
-            present: 345,
-            downloaded: 1536,
-            total_bytes: 2048,
-            percent: 99,
-            speed_label: "verify",
-        };
-
-        let rendered = render_package_detail_text(&detail, 10);
-
-        assert_eq!(rendered, "12/345  2.");
+        let tiny = TableColumns::for_width(24, true);
+        assert!(tiny.mode == TableLayoutMode::Tiny);
+        assert_eq!(tiny.src_width, 0);
+        assert_eq!(tiny.bar_width, 0);
     }
 
     #[test]
@@ -507,24 +421,6 @@ mod tests {
         let rendered = render_package_name_text(&name, 8);
 
         assert_eq!(rendered, "Folder \u{2026}");
-    }
-
-    #[test]
-    fn row_slots_allocate_name_detail_and_filler_widths() {
-        let slots = RowSlots::new(40, 5, 12, 80);
-
-        assert_eq!(slots.detail_width, 12);
-        assert_eq!(slots.name_width, 22);
-        assert_eq!(slots.filler_width, 1);
-    }
-
-    #[test]
-    fn row_slots_saturate_when_content_is_too_narrow() {
-        let slots = RowSlots::new(8, 5, 12, 80);
-
-        assert_eq!(slots.detail_width, 3);
-        assert_eq!(slots.name_width, 0);
-        assert_eq!(slots.filler_width, 0);
     }
 
     #[test]
@@ -627,7 +523,7 @@ mod tests {
         assert!(!rendered.contains("Add URL(s):"));
         assert!(rendered.contains("0%"));
         assert!(rendered.contains("a:add"));
-        assert!(rendered.contains("up/down:select"));
+        assert!(rendered.contains("/:filter"));
         assert!(rendered.contains("queued.bin"));
         assert!(!rendered.contains("enter:add"));
     }
@@ -974,12 +870,12 @@ mod tests {
 
         let rendered = render_text(&mut app);
 
-        assert!(rendered.contains("◑ Merged Package"));
+        assert!(rendered.contains("● Merged Package"));
         assert!(rendered.contains(" 25%"));
     }
 
     #[test]
-    fn draw_main_colors_active_file_progress_yellow() {
+    fn draw_main_colors_active_file_progress_cyan() {
         let (tx, _rx) = DownloadEventSender::channel();
         let mut app = App::new(9723, tx, true);
         app.insert_test_file(FileEntry {
@@ -991,29 +887,14 @@ mod tests {
         });
 
         let buffer = render_buffer(&mut app, 100, 24);
-        let area = buffer.area;
-        let mut saw_yellow_progress = false;
-        for y in area.y..area.y + area.height {
-            for x in area.x..area.x + area.width {
-                let cell = buffer.cell((x, y)).expect("cell should exist");
-                if cell.symbol() == "4" && cell.fg == Color::Yellow {
-                    saw_yellow_progress = true;
-                    break;
-                }
-            }
-            if saw_yellow_progress {
-                break;
-            }
-        }
-
         assert!(
-            saw_yellow_progress,
-            "active file progress should render in yellow"
+            buffer_contains_text_with_color(&buffer, "active.bin", Color::Cyan),
+            "active downloading file should render in cyan"
         );
     }
 
     #[test]
-    fn draw_main_colors_verification_progress_blue() {
+    fn draw_main_colors_verification_progress_yellow() {
         let (tx, _rx) = DownloadEventSender::channel();
         let mut app = App::new(9723, tx, true);
         let file_id: crate::core::FileId = "verify.bin".to_string().into();
@@ -1033,24 +914,9 @@ mod tests {
         );
 
         let buffer = render_buffer(&mut app, 100, 24);
-        let area = buffer.area;
-        let mut saw_blue_progress = false;
-        for y in area.y..area.y + area.height {
-            for x in area.x..area.x + area.width {
-                let cell = buffer.cell((x, y)).expect("cell should exist");
-                if cell.symbol() == "4" && cell.fg == Color::Blue {
-                    saw_blue_progress = true;
-                    break;
-                }
-            }
-            if saw_blue_progress {
-                break;
-            }
-        }
-
         assert!(
-            saw_blue_progress,
-            "verification progress should render in blue"
+            buffer_contains_text_with_color(&buffer, "verify", Color::Yellow),
+            "verification progress should render in yellow"
         );
     }
 
@@ -1077,7 +943,7 @@ mod tests {
     }
 
     #[test]
-    fn draw_main_colors_active_package_blue_while_downloading() {
+    fn draw_main_colors_active_package_cyan_while_downloading() {
         let mut app = test_app();
         app.apply_core_event(CoreEvent::PackageResolved {
             package: ResolvedPackage {
@@ -1100,13 +966,13 @@ mod tests {
         let buffer = render_buffer(&mut app, 100, 24);
 
         assert!(
-            buffer_contains_text_with_color(&buffer, "Mega Package", Color::Blue),
-            "downloading package row should render in blue"
+            buffer_contains_text_with_color(&buffer, "Mega Package", Color::Cyan),
+            "downloading package row should render in cyan"
         );
     }
 
     #[test]
-    fn draw_main_colors_active_package_blue_while_verifying() {
+    fn draw_main_colors_active_package_yellow_while_verifying() {
         let mut app = test_app();
         let file_id: crate::core::FileId = "verify.bin".to_string().into();
         app.apply_core_event(CoreEvent::PackageResolved {
@@ -1136,8 +1002,8 @@ mod tests {
         let buffer = render_buffer(&mut app, 100, 24);
 
         assert!(
-            buffer_contains_text_with_color(&buffer, "Mega Package", Color::Blue),
-            "verifying package row should render in blue"
+            buffer_contains_text_with_color(&buffer, "Mega Package", Color::Yellow),
+            "verifying package row should render in yellow"
         );
     }
 
@@ -1403,7 +1269,7 @@ mod tests {
         assert!(buffer_contains_text_with_style(
             &buffer,
             "verify",
-            Color::Blue,
+            Color::Yellow,
             Color::DarkGray,
         ));
     }

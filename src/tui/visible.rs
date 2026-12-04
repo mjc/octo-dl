@@ -37,5 +37,24 @@ pub(super) fn visible_rows(app: &App) -> Vec<TuiRow> {
         &app.overlay_files,
         app.expansion_overrides(),
         &app.sort,
+        rows::VisibleFilter {
+            tab: app.filter.tab,
+            query: app.filter.input.value(),
+        },
     )
+}
+
+pub(super) fn unfiltered_visible_rows(app: &App) -> Vec<TuiRow> {
+    rows::visible_rows_for(
+        &app.file_ui,
+        &app.core_state,
+        &app.overlay_files,
+        app.expansion_overrides(),
+        &app.sort,
+        rows::VisibleFilter::ALL,
+    )
+}
+
+pub(super) fn filter_counts(app: &App) -> super::dashboard::FilterCounts {
+    rows::filter_counts_for(&app.core_state, &app.overlay_files)
 }

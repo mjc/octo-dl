@@ -4,8 +4,10 @@ use ratatui::widgets::ListState;
 use crate::core::{DownloadState, FileId};
 
 use super::TuiRow;
-use super::rows::{build_file_sort_key, cached_file_sort_key_matches, visible_rows_for};
-use crate::tui::app::{FileUiMap, PackageExpansionOverrides, SortState, TransientRow};
+use super::rows::{
+    VisibleFilter, build_file_sort_key, cached_file_sort_key_matches, visible_rows_for,
+};
+use crate::tui::app::{FileUiMap, FilterState, PackageExpansionOverrides, SortState, TransientRow};
 
 fn apply_file_ui_sync(state: &mut crate::tui::app::FileUiState, name: &str, is_downloading: bool) {
     if !state
@@ -28,6 +30,10 @@ fn sync_file_ui_entry(file_ui: &mut FileUiMap, id: &FileId, name: &str, is_downl
     apply_file_ui_sync(file_ui.entry(id.clone()).or_default(), name, is_downloading);
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Syncing visible rows needs state, overrides, sort, and filter inputs"
+)]
 pub(in crate::tui) fn sync_visible_files(
     overlay_files: &mut IndexMap<FileId, TransientRow>,
     file_ui: &mut FileUiMap,
@@ -35,6 +41,7 @@ pub(in crate::tui) fn sync_visible_files(
     core_state: &DownloadState,
     expansion_overrides: &PackageExpansionOverrides,
     sort: &SortState,
+    filter: &FilterState,
     selected_row_identity: Option<TuiRow>,
 ) -> Vec<TuiRow> {
     let selected_row = file_list_state.selected().unwrap_or(0);
@@ -62,6 +69,10 @@ pub(in crate::tui) fn sync_visible_files(
         overlay_files,
         expansion_overrides,
         sort,
+        VisibleFilter {
+            tab: filter.tab,
+            query: filter.input.value(),
+        },
     );
     if let Some(selected_row_identity) = selected_row_identity {
         if let Some(display_row) = visible_rows

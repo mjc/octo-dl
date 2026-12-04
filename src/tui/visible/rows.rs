@@ -13,6 +13,27 @@ use crate::tui::app::{
     ExpansionOverride, FileStatus, FileUiMap, PackageExpansionOverrides, SortDirection, SortKey,
     SortState, TransientRow, VisibleFileRef,
 };
+use crate::tui::dashboard::{FilterCounts, FilterTab, ItemFilterFlags, contains_ignore_ascii_case};
+
+#[derive(Clone, Copy)]
+pub(super) struct VisibleFilter<'a> {
+    pub(super) tab: FilterTab,
+    pub(super) query: &'a str,
+}
+
+impl VisibleFilter<'_> {
+    pub(super) const ALL: Self = VisibleFilter {
+        tab: FilterTab::All,
+        query: "",
+    };
+
+    const fn is_active(self) -> bool {
+        match self.tab {
+            FilterTab::All => !self.query.is_empty(),
+            FilterTab::Active | FilterTab::Queued | FilterTab::Done | FilterTab::Failed => true,
+        }
+    }
+}
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -360,21 +381,196 @@ fn visible_overlay_files<'a>(
         .map(|(_, overlay)| VisibleFileRef::Overlay(overlay))
 }
 
+const fn core_file_filter_flags(file: &FileState) -> ItemFilterFlags {
+    ItemFilterFlags::for_file(
+        file.lifecycle.is_downloading() || file.lifecycle.is_verifying(),
+        file.lifecycle.is_complete(),
+        file.lifecycle.is_failed(),
+    )
+}
+
+const fn visible_file_filter_flags(file: VisibleFileRef<'_>) -> ItemFilterFlags {
+    match file {
+        VisibleFileRef::Core(core_file) => core_file_filter_flags(core_file),
+        VisibleFileRef::Overlay(overlay) => {
+            let status = &overlay.file().status;
+            ItemFilterFlags::for_file(
+                status.is_downloading(),
+                match status {
+                    FileStatus::Complete => true,
+                    FileStatus::Queued | FileStatus::Downloading | FileStatus::Error(_) => false,
+                },
+                status.is_error(),
+            )
+        }
+    }
+}
+
+fn package_filter_flags(package: &PackageState, files: &[&FileState]) -> ItemFilterFlags {
+    let present_files = files.len();
+    let completed_files = files.iter().filter(|f| f.lifecycle.is_complete()).count();
+    let active = files
+        .iter()
+        .any(|f| f.lifecycle.is_downloading() || f.lifecycle.is_verifying())
+        || package.status().is_downloading();
+    let any_file_failed = files.iter().any(|f| f.lifecycle.is_failed());
+    ItemFilterFlags::for_package(
+        package.status(),
+        active,
+        present_files,
+        completed_files,
+        any_file_failed,
+    )
+}
+
+pub(super) fn filter_counts_for(
+    core_state: &DownloadState,
+    overlay_files: &IndexMap<FileId, TransientRow>,
+) -> FilterCounts {
+    let mut counts = FilterCounts::default();
+    if core_state.packages().is_empty() {
+        for file in core_state.files().values() {
+            counts.record(core_file_filter_flags(file));
+        }
+    } else {
+        let mut files_by_package: IndexMap<PackageId, Vec<&FileState>> = IndexMap::new();
+        for file in core_state.files().values() {
+            files_by_package
+                .entry(file.package_id)
+                .or_default()
+                .push(file);
+        }
+        for package in core_state.packages().values() {
+            let files = files_by_package
+                .get(&package.id)
+                .map_or(&[][..], Vec::as_slice);
+            counts.record(package_filter_flags(package, files));
+        }
+    }
+    for overlay in visible_overlay_files(core_state, overlay_files) {
+        counts.record(visible_file_filter_flags(overlay));
+    }
+    counts
+}
+
+fn file_matches_standalone_filter(file: VisibleFileRef<'_>, filter: VisibleFilter<'_>) -> bool {
+    visible_file_filter_flags(file).matches_tab(filter.tab)
+        && contains_ignore_ascii_case(file.name(), filter.query)
+}
+
+fn sort_package_projections(packages: &mut [PackageProjection<'_>], sort: &SortState) {
+    if sort.key == SortKey::Queue {
+        if sort.direction == SortDirection::Desc {
+            packages.reverse();
+        }
+        return;
+    }
+    packages.sort_by(|left, right| {
+        let ordering = match sort.key {
+            SortKey::Queue => Ordering::Equal,
+            SortKey::Status => package_status_rank(left.package.status())
+                .cmp(&package_status_rank(right.package.status())),
+            SortKey::Name => left.package.display_name.cmp(&right.package.display_name),
+            SortKey::Percent => left.percent.cmp(&right.percent),
+        }
+        .then_with(|| left.package.display_name.cmp(&right.package.display_name))
+        .then_with(|| left.package.id.cmp(&right.package.id));
+
+        match sort.direction {
+            SortDirection::Asc => ordering,
+            SortDirection::Desc => ordering.reverse(),
+        }
+    });
+}
+
+fn append_filtered_package_rows(
+    rows: &mut Vec<TuiRow>,
+    projection: &PackageProjection<'_>,
+    file_ui: &FileUiMap,
+    expansion_overrides: &PackageExpansionOverrides,
+    sort: &SortState,
+    filter: VisibleFilter<'_>,
+) {
+    let package_id = projection.package.id;
+    let pkg_flags = package_filter_flags(projection.package, &projection.files);
+    let pkg_name_matches =
+        contains_ignore_ascii_case(&projection.package.display_name, filter.query);
+    let pkg_tab_matches = pkg_flags.matches_tab(filter.tab);
+    let matching_file = |file: &&FileState| {
+        let file_tab_matches = core_file_filter_flags(file).matches_tab(filter.tab);
+        let file_query_matches =
+            pkg_name_matches || contains_ignore_ascii_case(&file.path, filter.query);
+        (pkg_tab_matches || file_tab_matches) && file_query_matches
+    };
+    if filter.is_active() {
+        let package_matches = if filter.query.is_empty() {
+            pkg_tab_matches
+        } else {
+            (pkg_tab_matches && pkg_name_matches) || projection.files.iter().any(matching_file)
+        };
+        if !package_matches {
+            return;
+        }
+    }
+    rows.push(TuiRow::Package(package_id));
+    if !is_package_expanded(
+        expansion_overrides,
+        &package_id,
+        projection.package.status().is_failed(),
+    ) {
+        return;
+    }
+
+    let any_child_matches_tab = projection
+        .files
+        .iter()
+        .any(|candidate| core_file_filter_flags(candidate).matches_tab(filter.tab));
+    let filtered_files = projection
+        .files
+        .iter()
+        .copied()
+        .filter(|file| {
+            if !filter.is_active() {
+                return true;
+            }
+            let file_tab_matches = core_file_filter_flags(file).matches_tab(filter.tab);
+            if filter.query.is_empty() {
+                file_tab_matches || (pkg_tab_matches && !any_child_matches_tab)
+            } else {
+                (pkg_tab_matches || file_tab_matches)
+                    && (pkg_name_matches || contains_ignore_ascii_case(&file.path, filter.query))
+            }
+        })
+        .map(VisibleFileRef::Core);
+    let sorted_files = sort_file_entries(filtered_files, file_ui, sort);
+    rows.extend(sorted_files.into_iter().map(|file| TuiRow::File {
+        package_id: Some(package_id),
+        file_id: file.id().clone(),
+    }));
+}
+
 pub(super) fn visible_rows_for(
     file_ui: &FileUiMap,
     core_state: &DownloadState,
     overlay_files: &IndexMap<FileId, TransientRow>,
     expansion_overrides: &PackageExpansionOverrides,
     sort: &SortState,
+    filter: VisibleFilter<'_>,
 ) -> Vec<TuiRow> {
     #[cfg(test)]
     VISIBLE_ROWS_FOR_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+    let query = filter.query.trim();
+    let filter = VisibleFilter {
+        tab: filter.tab,
+        query,
+    };
     if core_state.packages().is_empty() {
         let visible_files = core_state
             .files()
             .values()
             .map(VisibleFileRef::Core)
-            .chain(visible_overlay_files(core_state, overlay_files));
+            .chain(visible_overlay_files(core_state, overlay_files))
+            .filter(|file| !filter.is_active() || file_matches_standalone_filter(*file, filter));
         return sort_file_entries(visible_files, file_ui, sort)
             .into_iter()
             .map(|file| TuiRow::File {
@@ -385,53 +581,25 @@ pub(super) fn visible_rows_for(
     }
 
     let mut packages = package_projections(core_state, sort.key == SortKey::Percent);
-    if sort.key == SortKey::Queue {
-        if sort.direction == SortDirection::Desc {
-            packages.reverse();
-        }
-    } else {
-        packages.sort_by(|left, right| {
-            let ordering = match sort.key {
-                SortKey::Queue => Ordering::Equal,
-                SortKey::Status => package_status_rank(left.package.status())
-                    .cmp(&package_status_rank(right.package.status())),
-                SortKey::Name => left.package.display_name.cmp(&right.package.display_name),
-                SortKey::Percent => left.percent.cmp(&right.percent),
-            }
-            .then_with(|| left.package.display_name.cmp(&right.package.display_name))
-            .then_with(|| left.package.id.cmp(&right.package.id));
-
-            match sort.direction {
-                SortDirection::Asc => ordering,
-                SortDirection::Desc => ordering.reverse(),
-            }
-        });
-    }
+    sort_package_projections(&mut packages, sort);
 
     let mut rows = Vec::with_capacity(packages.len());
-    for projection in packages {
-        let package_id = projection.package.id;
-        rows.push(TuiRow::Package(package_id));
-        if is_package_expanded(
+    for projection in &packages {
+        append_filtered_package_rows(
+            &mut rows,
+            projection,
+            file_ui,
             expansion_overrides,
-            &package_id,
-            projection.package.status().is_failed(),
-        ) {
-            let sorted_files = sort_file_entries(
-                projection.files.iter().copied().map(VisibleFileRef::Core),
-                file_ui,
-                sort,
-            );
-            rows.extend(sorted_files.into_iter().map(|file| TuiRow::File {
-                package_id: Some(package_id),
-                file_id: file.id().clone(),
-            }));
-        }
+            sort,
+            filter,
+        );
     }
 
     rows.extend(
         sort_file_entries(
-            visible_overlay_files(core_state, overlay_files),
+            visible_overlay_files(core_state, overlay_files).filter(|file| {
+                !filter.is_active() || file_matches_standalone_filter(*file, filter)
+            }),
             file_ui,
             sort,
         )
@@ -563,6 +731,7 @@ mod tests {
                 direction: SortDirection::Asc,
                 active_field: crate::tui::app::SortField::Key(SortKey::Queue),
             },
+            VisibleFilter::ALL,
         );
         let descending = visible_rows_for(
             &file_ui,
@@ -574,6 +743,7 @@ mod tests {
                 direction: SortDirection::Desc,
                 active_field: crate::tui::app::SortField::Key(SortKey::Queue),
             },
+            VisibleFilter::ALL,
         );
 
         assert_eq!(file_ids(&ascending), vec!["a", "z"]);
@@ -621,6 +791,7 @@ mod tests {
                 direction: SortDirection::Asc,
                 active_field: crate::tui::app::SortField::Key(SortKey::Queue),
             },
+            VisibleFilter::ALL,
         );
 
         assert_eq!(file_ids(&rows), vec!["complete", "queued"]);
@@ -669,6 +840,7 @@ mod tests {
                 direction: SortDirection::Asc,
                 active_field: crate::tui::app::SortField::Key(SortKey::Queue),
             },
+            VisibleFilter::ALL,
         );
         assert_eq!(file_ids(&by_name), vec!["f2", "f02", "f10"]);
 
@@ -682,7 +854,75 @@ mod tests {
                 direction: SortDirection::Desc,
                 active_field: crate::tui::app::SortField::Key(SortKey::Queue),
             },
+            VisibleFilter::ALL,
         );
         assert_eq!(file_ids(&by_queue_desc), vec!["f02", "f2", "f10"]);
+    }
+
+    #[test]
+    fn visible_rows_filter_tabs_and_query_narrow_packages_and_children() {
+        let active_pkg = crate::test_support::package_id("act", "https://example.test/act");
+        let done_pkg = crate::test_support::package_id("done", "https://example.test/done");
+        let mut core = DownloadState::default();
+        for (id, name, path, lifecycle) in [
+            (
+                active_pkg,
+                "Ubuntu ISO",
+                "ubuntu-24.04.iso",
+                FileLifecycle::Downloading,
+            ),
+            (
+                done_pkg,
+                "Debian ISO",
+                "debian-12.iso",
+                FileLifecycle::Complete,
+            ),
+        ] {
+            core.insert_package_for_test(crate::core::PackageState {
+                id,
+                key: crate::core::PackageKey::new(format!("https://example.test/{name}")),
+                display_name: name.to_string(),
+                progress: crate::core::model::PackageProgressState::default(),
+                error: None,
+            });
+            core.insert_file_for_test(core_file_for_test(id, name, path, 100, lifecycle));
+        }
+        core.insert_file_for_test(core_file_for_test(
+            active_pkg,
+            "checksum",
+            "SHA256SUMS",
+            10,
+            FileLifecycle::Queued,
+        ));
+        let counts = filter_counts_for(&core, &IndexMap::new());
+        assert_eq!(counts.all, 2);
+        assert_eq!(counts.active, 1);
+        assert_eq!(counts.done, 1);
+
+        let mut expanded = PackageExpansionOverrides::default();
+        expanded.insert(active_pkg, ExpansionOverride::Expanded);
+        expanded.insert(done_pkg, ExpansionOverride::Expanded);
+
+        let active_rows = visible_rows_for(
+            &FileUiMap::default(),
+            &core,
+            &IndexMap::new(),
+            &expanded,
+            &SortState::new(),
+            VisibleFilter {
+                tab: FilterTab::Active,
+                query: "24.04",
+            },
+        );
+        assert_eq!(
+            active_rows,
+            vec![
+                TuiRow::Package(active_pkg),
+                TuiRow::File {
+                    package_id: Some(active_pkg),
+                    file_id: "Ubuntu ISO".into(),
+                }
+            ]
+        );
     }
 }

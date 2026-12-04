@@ -87,6 +87,31 @@ pub(super) fn toggle_selected_package(app: &mut App) {
     }
 }
 
+pub(super) fn set_selected_package_expanded(app: &mut App, expand: bool) {
+    match app.selected_row() {
+        Some(TuiRow::Package(package_id)) => {
+            let is_failed = app
+                .core_state
+                .packages()
+                .get(&package_id)
+                .is_some_and(|package| package.status().is_failed());
+            let currently_expanded = app.is_package_expanded(&package_id, is_failed);
+            if currently_expanded != expand {
+                app.toggle_package_expanded(package_id);
+                app.sync_visible_files();
+            }
+        }
+        Some(TuiRow::File {
+            package_id: Some(package_id),
+            ..
+        }) if !expand => {
+            app.toggle_package_expanded(package_id);
+            app.sync_visible_files_preserving(Some(TuiRow::Package(package_id)));
+        }
+        Some(TuiRow::File { .. }) | None => {}
+    }
+}
+
 pub(super) fn move_selected_queue_item(app: &mut App, delta: isize) {
     let Some(selected) = app.selected_row() else {
         return;

@@ -1742,3 +1742,100 @@ fn move_selected_queue_item_is_noop_when_nothing_is_selected() {
     assert_eq!(app.sort.direction, super::super::app::SortDirection::Desc);
     assert_eq!(app.status(), "unchanged");
 }
+
+#[test]
+fn filter_tabs_slash_search_and_mouse_clicks_narrow_visible_rows() {
+    let mut app = test_app();
+    app.replace_test_files(vec![
+        FileEntry {
+            id: "active.bin".into(),
+            name: "ubuntu-24.04.iso".to_string(),
+            size: 100,
+            downloaded: 50,
+            status: FileStatus::Downloading,
+        },
+        FileEntry {
+            id: "queued.bin".into(),
+            name: "debian-12.iso".to_string(),
+            size: 100,
+            downloaded: 0,
+            status: FileStatus::Queued,
+        },
+    ]);
+    assert_eq!(app.visible_row_count(), 2);
+
+    handle_input(&mut app, key(KeyCode::Char('2')));
+    assert_eq!(app.filter.tab, super::super::dashboard::FilterTab::Active);
+    assert_eq!(app.visible_row_count(), 1);
+
+    let area = Rect::new(0, 0, 104, 30);
+    let layout = super::super::dashboard::dashboard_layout(area);
+    let counts = app.filter_counts();
+    let (_, all_rect) =
+        super::super::dashboard::tab_hitboxes(layout.tabs, counts, layout.narrow)[0];
+    assert_eq!(
+        handle_event(
+            &mut app,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                all_rect.x,
+                all_rect.y
+            ),
+            area
+        ),
+        super::InputOutcome::StateChanged
+    );
+    assert_eq!(app.filter.tab, super::super::dashboard::FilterTab::All);
+    assert_eq!(app.visible_row_count(), 2);
+
+    handle_input(&mut app, key(KeyCode::Char('/')));
+    assert!(app.filter.editing);
+    for ch in "debian".chars() {
+        handle_input(&mut app, key(KeyCode::Char(ch)));
+    }
+    assert_eq!(app.visible_row_count(), 1);
+    handle_input(&mut app, key(KeyCode::Enter));
+    assert!(!app.filter.editing);
+    assert_eq!(app.visible_row_count(), 1);
+
+    handle_input(&mut app, key(KeyCode::Esc));
+    assert_eq!(app.filter.input.value(), "");
+    assert_eq!(app.visible_row_count(), 2);
+}
+
+#[test]
+fn space_toggles_pause_and_left_right_manage_package_expansion() {
+    let mut app = test_app();
+    let pkg_id = crate::test_support::package_id("pkg", "https://mega.nz/folder/pkg");
+    app.apply_core_event(CoreEvent::PackageResolved {
+        package: crate::core::ResolvedPackage {
+            id: pkg_id,
+            source_url: "https://mega.nz/folder/pkg".to_string(),
+            key: crate::core::PackageKey::new("https://mega.nz/folder/pkg".to_string()),
+            display_name: "Pkg".to_string(),
+            files: vec![
+                crate::core::ResolvedFile {
+                    file_id: "a.bin".into(),
+                    path: "a.bin".to_string(),
+                    size: 10,
+                },
+                crate::core::ResolvedFile {
+                    file_id: "b.bin".into(),
+                    path: "b.bin".to_string(),
+                    size: 10,
+                },
+            ],
+        },
+    });
+    app.sync_visible_files();
+    assert!(!app.paused);
+
+    handle_input(&mut app, key(KeyCode::Char(' ')));
+    assert!(app.paused);
+
+    handle_input(&mut app, key(KeyCode::Right));
+    assert_eq!(app.visible_row_count(), 3);
+
+    handle_input(&mut app, key(KeyCode::Left));
+    assert_eq!(app.visible_row_count(), 1);
+}

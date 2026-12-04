@@ -16,6 +16,7 @@ pub(super) struct PackageDisplayStats<'a> {
     pub(super) completed_files: usize,
     pub(super) downloaded_bytes: u64,
     pub(super) total_bytes: u64,
+    pub(super) speed: u64,
     pub(super) downloading: bool,
     pub(super) verifying: bool,
     pub(super) common_folder: CommonFolder<'a>,
@@ -29,6 +30,7 @@ impl<'a> PackageDisplayStats<'a> {
             completed_files: 0,
             downloaded_bytes: 0,
             total_bytes: 0,
+            speed: 0,
             downloading: false,
             verifying: false,
             common_folder: CommonFolder::Unset,
@@ -94,6 +96,9 @@ impl<'a> PackageDisplayStats<'a> {
         } else {
             crate::core::visible_completed_bytes_for_display(file)
         };
+        if file.lifecycle.is_downloading() {
+            self.speed = self.speed.saturating_add(app.file_speed(&file.id));
+        }
         self.present_files += 1;
         self.completed_files += usize::from(complete);
         self.downloaded_bytes = self.downloaded_bytes.saturating_add(visible);

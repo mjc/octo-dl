@@ -1,3 +1,4 @@
+mod filter;
 mod snapshot;
 #[cfg(test)]
 mod tests;
@@ -15,6 +16,10 @@ use crate::core::{FileId, PackageId, PackageStatus};
 
 use super::app::{ExpansionOverride, FileStatus, Popup, QueueTarget, StatusBanner};
 
+pub(in crate::tui) use filter::{
+    FilterCounts, FilterTab, ItemFilterFlags, contains_ignore_ascii_case, tab_hitboxes,
+    tab_label_text,
+};
 pub(in crate::tui) use snapshot::package_label_for_file_ref;
 #[cfg(test)]
 pub(in crate::tui) use snapshot::record_package_stats_call;
@@ -28,7 +33,12 @@ pub(super) struct DashboardLayout {
     pub(super) header: Rect,
     pub(super) header_rule: Rect,
     pub(super) progress: Rect,
+    pub(super) tabs: Rect,
+    pub(super) tabs_rule: Rect,
+    pub(super) table_header: Rect,
     pub(super) list: Rect,
+    pub(super) inspector_rule: Rect,
+    pub(super) inspector: Rect,
     pub(super) footer_rule: Rect,
     pub(super) status: Rect,
     pub(super) controls: Rect,
@@ -57,20 +67,34 @@ impl DashboardLayout {
 }
 
 pub(super) fn dashboard_layout(area: Rect) -> DashboardLayout {
-    dashboard_layout_with_prompt(area, false)
+    dashboard_layout_with_options(area, false, false)
 }
 
 pub(super) fn dashboard_layout_with_prompt(area: Rect, url_prompt_active: bool) -> DashboardLayout {
+    dashboard_layout_with_options(area, url_prompt_active, false)
+}
+
+pub(super) fn dashboard_layout_with_options(
+    area: Rect,
+    url_prompt_active: bool,
+    inspector_open: bool,
+) -> DashboardLayout {
+    let narrow = area.width <= NARROW_WIDTH_THRESHOLD;
     if area.width == 0 || area.height == 0 {
         return DashboardLayout {
             header: Rect::default(),
             header_rule: Rect::default(),
             progress: Rect::default(),
+            tabs: Rect::default(),
+            tabs_rule: Rect::default(),
+            table_header: Rect::default(),
             list: Rect::default(),
+            inspector_rule: Rect::default(),
+            inspector: Rect::default(),
             footer_rule: Rect::default(),
             status: Rect::default(),
             controls: Rect::default(),
-            narrow: area.width <= NARROW_WIDTH_THRESHOLD,
+            narrow,
         };
     }
 
@@ -80,6 +104,12 @@ pub(super) fn dashboard_layout_with_prompt(area: Rect, url_prompt_active: bool) 
         u16::from(area.height >= 4)
     };
     let header_rule_height = u16::from(area.height >= 7);
+    let tabs_height = u16::from(!url_prompt_active && area.height >= 9);
+    let tabs_rule_height = u16::from(!url_prompt_active && area.height >= 11);
+    let table_header_height = u16::from(area.height >= 12);
+    let show_inspector_drawer = inspector_open && !narrow && area.height >= 18;
+    let inspector_rule_height = u16::from(show_inspector_drawer);
+    let inspector_height = if show_inspector_drawer { 4 } else { 0 };
     let footer_rule_height = u16::from(area.height >= 8);
     let status_height = u16::from(area.height >= 5);
     let panels = Layout::default()
@@ -88,7 +118,12 @@ pub(super) fn dashboard_layout_with_prompt(area: Rect, url_prompt_active: bool) 
             Constraint::Length(1),
             Constraint::Length(header_rule_height),
             Constraint::Length(progress_height),
+            Constraint::Length(tabs_height),
+            Constraint::Length(tabs_rule_height),
+            Constraint::Length(table_header_height),
             Constraint::Min(1),
+            Constraint::Length(inspector_rule_height),
+            Constraint::Length(inspector_height),
             Constraint::Length(footer_rule_height),
             Constraint::Length(status_height),
             Constraint::Length(1),
@@ -98,11 +133,16 @@ pub(super) fn dashboard_layout_with_prompt(area: Rect, url_prompt_active: bool) 
         header: panels[0],
         header_rule: panels[1],
         progress: panels[2],
-        list: panels[3],
-        footer_rule: panels[4],
-        status: panels[5],
-        controls: panels[6],
-        narrow: area.width <= NARROW_WIDTH_THRESHOLD,
+        tabs: panels[3],
+        tabs_rule: panels[4],
+        table_header: panels[5],
+        list: panels[6],
+        inspector_rule: panels[7],
+        inspector: panels[8],
+        footer_rule: panels[9],
+        status: panels[10],
+        controls: panels[11],
+        narrow,
     }
 }
 
@@ -114,7 +154,6 @@ pub enum SourceKind {
 }
 
 impl SourceKind {
-    #[expect(dead_code, reason = "Rendered in queue table columns")]
     #[must_use]
     pub const fn badge(self) -> &'static str {
         match self {
@@ -122,7 +161,6 @@ impl SourceKind {
         }
     }
 
-    #[expect(dead_code, reason = "Rendered in compact narrow queue columns")]
     #[must_use]
     pub const fn compact_badge(self) -> &'static str {
         match self {
@@ -437,6 +475,11 @@ pub struct DashboardChrome<'a> {
     pub url_input_cursor: usize,
     pub url_input_active: bool,
     pub status_override: Option<&'a str>,
+    pub filter_tab: FilterTab,
+    pub filter_counts: FilterCounts,
+    pub filter_query: &'a str,
+    pub filter_editing: bool,
+    pub filter_cursor: usize,
 }
 
 impl DashboardChrome<'_> {
@@ -447,6 +490,17 @@ impl DashboardChrome<'_> {
             url_input_cursor: 0,
             url_input_active: false,
             status_override: None,
+            filter_tab: FilterTab::All,
+            filter_counts: FilterCounts {
+                all: 0,
+                active: 0,
+                queued: 0,
+                done: 0,
+                failed: 0,
+            },
+            filter_query: "",
+            filter_editing: false,
+            filter_cursor: 0,
         }
     }
 }

@@ -129,6 +129,7 @@ impl App {
             last_user_activity: Instant::now(),
             url_input: tui_input::Input::default(),
             url_input_active: false,
+            filter: super::FilterState::new(),
             cached_visible_rows: Vec::new(),
             cached_visible_rows_key: None,
             visible_rows_revision: 0,
@@ -297,7 +298,11 @@ impl App {
         let AuthState::Deferred { fallback, deadline } = self.auth else {
             return false;
         };
-        if Instant::now() < deadline || self.url_input_active || self.popup != Popup::None {
+        if Instant::now() < deadline
+            || self.url_input_active
+            || self.filter.editing
+            || self.popup != Popup::None
+        {
             return false;
         }
         self.auth = AuthState::Unauthenticated;

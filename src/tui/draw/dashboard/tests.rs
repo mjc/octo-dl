@@ -144,8 +144,8 @@ fn collapsed_failed_package_renders_plus_and_serializes_collapsed() {
         }
         text.push('\n');
     }
-    assert!(text.contains(" + \u{2717} Failed") || text.contains(" + ! Failed"));
-    assert!(!text.contains(" - "));
+    assert!(text.contains("\u{25b8} \u{2717} Failed") || text.contains("\u{25b8} ! Failed"));
+    assert!(!text.contains("\u{25be} "));
 }
 
 #[test]
@@ -311,4 +311,84 @@ fn verifying_package_rows_render_verify_instead_of_active() {
 
     assert!(rendered.contains("verify"));
     assert!(!rendered.contains("active"));
+}
+
+#[test]
+fn wide_and_narrow_dashboards_render_tabs_headers_and_source_badges() {
+    let mut state = DownloadDashboardState {
+        packages: vec![DashboardPackageRow {
+            id: "pkg".to_string(),
+            source_url: "https://mega.nz/folder/demo".to_string(),
+            display_name: "Demo".to_string(),
+            status: PackageStatus::Downloading,
+            file_ids: vec!["f1".to_string()],
+            present_files: 1,
+            total_bytes: 1_000_000,
+            downloaded_bytes: 500_000,
+            percent: 50,
+            ..Default::default()
+        }],
+        files: vec![DashboardFileRow {
+            id: "f1".to_string(),
+            package_id: Some("pkg".to_string()),
+            name: "f1.bin".to_string(),
+            size: 1_000_000,
+            downloaded: 500_000,
+            speed: 100_000,
+            status: DashboardFileStatus::Downloading,
+            ..Default::default()
+        }],
+        rows: vec![DashboardRow::Package {
+            package_id: "pkg".to_string(),
+        }],
+        ..DownloadDashboardState::empty(DashboardUiMode::Tui, "", Some(9723))
+    };
+    state.totals.files_total = 1;
+
+    let chrome = crate::tui::dashboard::DashboardChrome {
+        filter_counts: crate::tui::dashboard::FilterCounts {
+            all: 1,
+            active: 1,
+            queued: 0,
+            done: 0,
+            failed: 0,
+        },
+        ..crate::tui::dashboard::DashboardChrome::browsing()
+    };
+
+    let render_at = |width: u16, height: u16| {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).expect("terminal should initialize");
+        let mut list_state = ListState::default();
+        list_state.select(Some(0));
+        terminal
+            .draw(|frame| {
+                super::super::draw_dashboard(frame, &state, &chrome, &mut list_state);
+            })
+            .expect("dashboard should draw");
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>()
+    };
+
+    let wide = render_at(104, 30);
+    assert!(wide.contains("[1 All 1]"));
+    assert!(wide.contains("ITEM"));
+    assert!(wide.contains("SRC"));
+    assert!(wide.contains("PROGRESS"));
+    assert!(wide.contains("SIZE"));
+    assert!(wide.contains("RATE / STATE"));
+    assert!(wide.contains("MEGA"));
+
+    let narrow = render_at(80, 24);
+    assert!(narrow.contains("[1 All 1]"));
+    assert!(narrow.contains("2 Act 1"));
+    assert!(narrow.contains("PROG"));
+    assert!(!narrow.contains("PROGRESS"));
+    assert!(!narrow.contains("SIZE"));
+    assert!(narrow.contains(" M "));
 }

@@ -1,5 +1,6 @@
 use std::fmt;
 
+#[cfg(test)]
 use unicode_width::UnicodeWidthStr;
 
 pub(super) enum PackageName<'a> {
@@ -33,6 +34,7 @@ impl<'a> PackageName<'a> {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn width(&self) -> usize {
         let (prefix, value) = self.parts();
         UnicodeWidthStr::width(prefix) + UnicodeWidthStr::width(value)

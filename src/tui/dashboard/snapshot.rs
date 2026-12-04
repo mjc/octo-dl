@@ -154,7 +154,7 @@ impl App {
             });
         }
         let rows = self
-            .visible_rows_snapshot()
+            .unfiltered_visible_rows_snapshot()
             .iter()
             .map(|row| match row {
                 TuiRow::Package(package_id) => DashboardRow::Package {

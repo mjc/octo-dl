@@ -492,6 +492,15 @@ impl SortKey {
             Self::Percent => "Percent downloaded",
         }
     }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Queue => "queue",
+            Self::Status => "status",
+            Self::Name => "name",
+            Self::Percent => "pct",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -508,10 +517,49 @@ impl SortDirection {
         }
     }
 
+    pub const fn arrow(self) -> &'static str {
+        match self {
+            Self::Asc => "\u{25b2}",
+            Self::Desc => "\u{25bc}",
+        }
+    }
+
     pub const fn toggled(self) -> Self {
         match self {
             Self::Asc => Self::Desc,
             Self::Desc => Self::Asc,
+        }
+    }
+}
+
+pub struct FilterState {
+    pub tab: crate::tui::dashboard::FilterTab,
+    pub input: tui_input::Input,
+    pub editing: bool,
+    pub revision: u64,
+}
+
+impl FilterState {
+    pub fn new() -> Self {
+        Self {
+            tab: crate::tui::dashboard::FilterTab::All,
+            input: tui_input::Input::default(),
+            editing: false,
+            revision: 0,
+        }
+    }
+
+    pub const fn mark_dirty(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub fn is_active(&self) -> bool {
+        match self.tab {
+            crate::tui::dashboard::FilterTab::All => !self.input.value().is_empty(),
+            crate::tui::dashboard::FilterTab::Active
+            | crate::tui::dashboard::FilterTab::Queued
+            | crate::tui::dashboard::FilterTab::Done
+            | crate::tui::dashboard::FilterTab::Failed => true,
         }
     }
 }

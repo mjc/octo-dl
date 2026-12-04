@@ -47,8 +47,8 @@ pub use self::types::{
     SharedStateChannels, TransientRow, VisibleFileContext,
 };
 pub use self::types::{
-    ConfigField, ConfigState, ConfirmAction, ExpansionOverride, FileEntry, FileStatus, LoginField,
-    LoginState, NoCredentialsFallback, Popup, QueueTarget, QuitPolicy, SharedAppState,
+    ConfigField, ConfigState, ConfirmAction, ExpansionOverride, FileEntry, FileStatus, FilterState,
+    LoginField, LoginState, NoCredentialsFallback, Popup, QueueTarget, QuitPolicy, SharedAppState,
     SortDirection, SortField, SortKey, SortState, StatusBanner, UiAction,
 };
 
@@ -71,6 +71,7 @@ struct VisibleRowsCacheKey {
     revision: u64,
     sort_key: SortKey,
     sort_direction: SortDirection,
+    filter_revision: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,6 +105,8 @@ pub(super) struct App {
     // URL input (top bar)
     pub(super) url_input: tui_input::Input,
     pub(super) url_input_active: bool,
+    // Filter tabs + search query
+    pub(super) filter: FilterState,
     // File queue (main content)
     cached_visible_rows: Vec<visible::TuiRow>,
     cached_visible_rows_key: Option<VisibleRowsCacheKey>,
@@ -280,7 +283,24 @@ impl App {
             revision: self.visible_rows_revision,
             sort_key: self.sort.key,
             sort_direction: self.sort.direction,
+            filter_revision: self.filter.revision,
         }
+    }
+
+    pub(crate) fn unfiltered_visible_rows_snapshot(
+        &self,
+    ) -> std::borrow::Cow<'_, [visible::TuiRow]> {
+        if !self.filter.is_active()
+            && self.cached_visible_rows_key == Some(self.visible_rows_cache_key())
+        {
+            std::borrow::Cow::Borrowed(&self.cached_visible_rows)
+        } else {
+            std::borrow::Cow::Owned(visible::unfiltered_visible_rows(self))
+        }
+    }
+
+    pub(crate) fn filter_counts(&self) -> crate::tui::dashboard::FilterCounts {
+        visible::filter_counts(self)
     }
 
     #[cfg(test)]
@@ -405,6 +425,7 @@ impl App {
             &self.core_state,
             &self.expansion_overrides,
             &self.sort,
+            &self.filter,
             selected_row_identity,
         );
         #[cfg(test)]

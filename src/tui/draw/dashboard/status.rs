@@ -351,6 +351,12 @@ pub(super) fn controls_label_view<V: DashboardView + ?Sized>(
         } else {
             "esc"
         }
+    } else if chrome.filter_editing {
+        if width >= 36 {
+            "type:filter  enter:done  esc:clear"
+        } else {
+            "enter:done  esc:clear"
+        }
     } else if *view.popup() != Popup::None {
         "esc:close"
     } else if view.ui_mode() == DashboardUiMode::Attached {
@@ -364,13 +370,13 @@ pub(super) fn controls_label_view<V: DashboardView + ?Sized>(
             "p:pause  q:quit"
         }
     } else if width >= 100 {
-        "a:add  up/down:select  enter:open  s:sort  d:del  r:retry  alt-r:verify  R:reset  c:cfg  ?:help  q:quit"
+        "a:add  /:filter  1-5:tabs  enter:open  space/p:pause  s:sort  d:del  r:retry  c:cfg  ?:help  q:quit"
     } else if width >= 86 {
-        "a:add  up/down:select  enter:open  p:pause  d:del  r:retry  alt-r:verify  R:reset  ?:help  q:quit"
+        "a:add  /:filter  1-5:tabs  enter:open  space:pause  s:sort  d:del  ?:help  q:quit"
     } else if width >= 58 {
-        "a:add  enter:open  s:sort  p:pause  d:del  r:retry  ?:help  q:quit"
+        "a:add  /:filter  1-5:tabs  space:pause  d:del  ?:help  q:quit"
     } else if width >= 40 {
-        "a:add  enter:open  p:pause  d:del  ?:help  q:quit"
+        "a:add  /:filter  space:pause  ?:help  q:quit"
     } else if width >= 18 {
         "a:add  q:quit"
     } else {
@@ -430,25 +436,13 @@ fn is_processing_status(status: &str) -> bool {
 
 pub(super) const fn package_status_style(
     status: PackageStatus,
-    percent: u64,
+    _percent: u64,
 ) -> (&'static str, Color) {
     match status {
-        PackageStatus::Downloading | PackageStatus::Partial => {
-            (package_progress_icon(percent), Color::Yellow)
-        }
+        PackageStatus::Downloading | PackageStatus::Partial => ("\u{25cf}", Color::Cyan),
         PackageStatus::Failed => ("\u{2717}", Color::Red),
         PackageStatus::Complete => ("\u{2713}", Color::Green),
-        PackageStatus::Queued | PackageStatus::Pending => ("\u{25cb}", Color::DarkGray),
-    }
-}
-
-const fn package_progress_icon(percent: u64) -> &'static str {
-    match percent {
-        0 => "\u{25cb}",
-        1..=24 => "\u{25d4}",
-        25..=74 => "\u{25d1}",
-        75..=99 => "\u{25d5}",
-        _ => "\u{25cf}",
+        PackageStatus::Queued | PackageStatus::Pending => ("\u{00b7}", Color::DarkGray),
     }
 }
 
