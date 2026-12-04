@@ -41,10 +41,7 @@ use crate::tui::event::{DownloadEventSender, LoginOutcome};
 const AUTO_LOGIN_IDLE_DELAY: Duration = Duration::from_millis(750);
 
 fn path_io_error(action: &str, path: &Path, error: io::Error) -> io::Error {
-    io::Error::new(
-        error.kind(),
-        format!("{action} {}: {error}", path.display()),
-    )
+    crate::fs::contextualize_io_error(action, path, error)
 }
 
 fn decrypt_service_credentials(
@@ -81,7 +78,7 @@ fn distinct_fallback_service_config_path(primary: &Path) -> Option<PathBuf> {
     (fallback != primary).then_some(fallback)
 }
 
-pub fn api_host_requires_api_key(host: &str) -> bool {
+fn api_host_requires_api_key(host: &str) -> bool {
     if host.eq_ignore_ascii_case("localhost") {
         return false;
     }

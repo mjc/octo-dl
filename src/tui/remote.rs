@@ -353,7 +353,7 @@ async fn dashboard_reader_session(
     let (mut socket, _) = tokio::select! {
         () = cancel.cancelled() => return Ok(()),
         result = connect_async(request) => result
-            .map_err(|error| dashboard_connection_error(&error, config.api_key.is_some()))?,
+            .map_err(|error| dashboard_connection_error(error, config.api_key.is_some()))?,
     };
     let _ = tx.send(DashboardReaderMessage::Status("Connected".to_string()));
 
@@ -364,7 +364,7 @@ async fn dashboard_reader_session(
         }) else {
             break;
         };
-        let message = message.map_err(|error| io::Error::other(error.to_string()))?;
+        let message = message.map_err(io::Error::other)?;
         let Some(mut state) = dashboard_state_from_message(message)? else {
             continue;
         };
@@ -431,9 +431,7 @@ fn handle_attached_input_result(
 }
 
 fn dashboard_request(ws_url: &str, config: &AttachConfig) -> io::Result<Request<()>> {
-    let mut request = ws_url
-        .into_client_request()
-        .map_err(|error| io::Error::other(error.to_string()))?;
+    let mut request = ws_url.into_client_request().map_err(io::Error::other)?;
     if let Some(api_key) = config.api_key.as_ref() {
         let header = HeaderValue::from_str(api_key.expose_secret()).map_err(|error| {
             io::Error::new(
@@ -446,7 +444,7 @@ fn dashboard_request(ws_url: &str, config: &AttachConfig) -> io::Result<Request<
     Ok(request)
 }
 
-fn dashboard_connection_error(error: &WebSocketError, api_key_supplied: bool) -> io::Error {
+fn dashboard_connection_error(error: WebSocketError, api_key_supplied: bool) -> io::Error {
     if let WebSocketError::Http(response) = &error
         && (response.status().as_u16() == 401 || response.status().as_u16() == 403)
     {
@@ -457,17 +455,17 @@ fn dashboard_connection_error(error: &WebSocketError, api_key_supplied: bool) ->
         };
         return io::Error::new(io::ErrorKind::PermissionDenied, message);
     }
-    io::Error::other(error.to_string())
+    io::Error::other(error)
 }
 
 fn dashboard_state_from_message(message: Message) -> io::Result<Option<DownloadDashboardState>> {
     match message {
         Message::Text(text) => serde_json::from_str(text.as_str())
             .map(Some)
-            .map_err(|error| io::Error::other(error.to_string())),
+            .map_err(io::Error::other),
         Message::Binary(bytes) => super::dashboard::dashboard_state_from_postcard(&bytes)
             .map(Some)
-            .map_err(|error| io::Error::other(error.to_string())),
+            .map_err(io::Error::other),
         Message::Close(_) => Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "dashboard websocket closed",
@@ -850,7 +848,7 @@ fn api_headers(api_key: Option<&ApiKey>) -> io::Result<HeaderMap> {
     let mut headers = HeaderMap::new();
     if let Some(api_key) = api_key {
         let value = HeaderValue::from_str(api_key.expose_secret())
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         headers.insert("x-api-key", value);
     }
     Ok(headers)

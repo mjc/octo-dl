@@ -6,6 +6,46 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+#[derive(Debug)]
+struct IoContext {
+    action: String,
+    path: PathBuf,
+    source: std::io::Error,
+}
+
+impl std::fmt::Display for IoContext {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} {}: {}",
+            self.action,
+            self.path.display(),
+            self.source
+        )
+    }
+}
+
+impl std::error::Error for IoContext {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+pub(crate) fn contextualize_io_error(
+    action: &str,
+    path: &Path,
+    error: std::io::Error,
+) -> std::io::Error {
+    std::io::Error::new(
+        error.kind(),
+        IoContext {
+            action: action.to_string(),
+            path: path.to_path_buf(),
+            source: error,
+        },
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DurableTempFileMode {
     CreateNew,
@@ -35,41 +75,21 @@ pub(crate) fn write_durable_temp_file(
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(path).map_err(|error| {
-        std::io::Error::new(
-            error.kind(),
-            format!("write {description} {}: {error}", path.display()),
-        )
-    })?;
-    file.write_all(contents).map_err(|error| {
-        std::io::Error::new(
-            error.kind(),
-            format!("write {description} {}: {error}", path.display()),
-        )
-    })?;
-    file.flush().map_err(|error| {
-        std::io::Error::new(
-            error.kind(),
-            format!("flush {description} {}: {error}", path.display()),
-        )
-    })?;
-    file.sync_all().map_err(|error| {
-        std::io::Error::new(
-            error.kind(),
-            format!("sync {description} {}: {error}", path.display()),
-        )
-    })?;
+    let mut file = options
+        .open(path)
+        .map_err(|error| contextualize_io_error(&format!("create {description}"), path, error))?;
+    file.write_all(contents)
+        .map_err(|error| contextualize_io_error(&format!("write {description}"), path, error))?;
+    file.flush()
+        .map_err(|error| contextualize_io_error(&format!("flush {description}"), path, error))?;
+    file.sync_all()
+        .map_err(|error| contextualize_io_error(&format!("sync {description}"), path, error))?;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(
-            |error| {
-                std::io::Error::new(
-                    error.kind(),
-                    format!("set {description} permissions {}: {error}", path.display()),
-                )
-            },
+            |error| contextualize_io_error(&format!("set {description} permissions"), path, error),
         )?;
     }
 
@@ -524,6 +544,30 @@ mod tests {
     use super::*;
     use std::io::Write;
     use tempfile::TempDir;
+
+    #[test]
+    fn durable_temp_file_error_keeps_the_underlying_io_source() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("missing").join("state.tmp");
+
+        let error = write_durable_temp_file(
+            &path,
+            b"state",
+            "state file",
+            DurableTempFileMode::CreateNew,
+        )
+        .unwrap_err();
+
+        let context = error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<IoContext>())
+            .expect("the displayed I/O error should retain its context");
+        assert_eq!(context.action, "create state file");
+        let source = std::error::Error::source(context)
+            .and_then(|source| source.downcast_ref::<std::io::Error>())
+            .expect("the context should retain the original I/O failure");
+        assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+    }
 
     #[cfg(not(unix))]
     #[test]

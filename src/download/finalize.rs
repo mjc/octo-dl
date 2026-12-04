@@ -95,21 +95,17 @@ impl<F: FileSystem> Downloader<F> {
             .sync_directory(output_parent)
             .await
             .map_err(|error| {
-                Error::Io(io::Error::new(
-                    error.kind(),
-                    format!(
-                        "output rename completed but durability acknowledgement failed for {}: {error}",
-                        ctx.path
-                    ),
+                Error::Io(crate::fs::contextualize_io_error(
+                    &format!("acknowledge output rename durability for {}", ctx.path),
+                    output_parent,
+                    error,
                 ))
             })?;
         delete_sidecar(ctx.sidecar_path).await.map_err(|error| {
-            Error::Io(io::Error::new(
-                error.kind(),
-                format!(
-                    "output {} is durable, but resume sidecar cleanup failed: {error}",
-                    ctx.path
-                ),
+            Error::Io(crate::fs::contextualize_io_error(
+                &format!("remove resume sidecar after output {} is durable", ctx.path),
+                ctx.sidecar_path,
+                error,
             ))
         })?;
 

@@ -601,13 +601,13 @@ impl ServiceConfig {
     /// Returns an error if the file cannot be read or parsed.
     pub fn load(path: &Path) -> std::io::Result<Self> {
         let contents = std::fs::read_to_string(path)
-            .map_err(|error| path_io_error("read config file", path, &error))?;
+            .map_err(|error| path_io_error("read config file", path, error))?;
         let mut config: Self = toml::from_str(&contents)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let key_path = credential_key_path(path);
         if key_path.exists() {
             let key = std::fs::read_to_string(&key_path)
-                .map_err(|error| path_io_error("read credential key", &key_path, &error))?;
+                .map_err(|error| path_io_error("read credential key", &key_path, error))?;
             let decoded_key = CredentialKey::decode(key.trim()).ok_or_else(|| {
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -632,7 +632,7 @@ impl ServiceConfig {
         // Ensure parent directory exists
         let parent = config_parent(path);
         std::fs::create_dir_all(parent)
-            .map_err(|error| path_io_error("create config directory", parent, &error))?;
+            .map_err(|error| path_io_error("create config directory", parent, error))?;
 
         let template = Self {
             credentials: ServiceCredentials {
@@ -752,15 +752,14 @@ impl ServiceConfig {
         ));
         let had_key = key_path.exists();
         if had_key {
-            std::fs::copy(&key_path, &key_backup_path).map_err(|error| {
-                path_io_error("backup credential key", &key_backup_path, &error)
-            })?;
+            std::fs::copy(&key_path, &key_backup_path)
+                .map_err(|error| path_io_error("backup credential key", &key_backup_path, error))?;
         }
         if let Err(error) = std::fs::rename(&key_temporary_path, &key_path) {
             let _ = std::fs::remove_file(&temporary_path);
             let _ = std::fs::remove_file(&key_temporary_path);
             let _ = std::fs::remove_file(&key_backup_path);
-            return Err(path_io_error("replace credential key", &key_path, &error));
+            return Err(path_io_error("replace credential key", &key_path, error));
         }
         if let Err(error) = std::fs::rename(&temporary_path, path) {
             let _ = std::fs::remove_file(&temporary_path);
@@ -771,7 +770,7 @@ impl ServiceConfig {
                 std::fs::remove_file(&key_path)
             };
             return Err(match restore_result {
-                Ok(()) => path_io_error("replace config file", path, &error),
+                Ok(()) => path_io_error("replace config file", path, error),
                 Err(restore_error) => std::io::Error::new(
                     error.kind(),
                     format!(
@@ -822,7 +821,7 @@ pub(crate) fn write_durable_temp_file(
 
 fn replace_config_file(temporary_path: &Path, path: &Path, parent: &Path) -> std::io::Result<()> {
     std::fs::rename(temporary_path, path)
-        .map_err(|error| path_io_error("replace config file", path, &error))?;
+        .map_err(|error| path_io_error("replace config file", path, error))?;
     sync_directory(parent)
 }
 
@@ -834,11 +833,8 @@ fn credential_key_path(path: &Path) -> std::path::PathBuf {
     std::path::PathBuf::from(format!("{}.key", path.display()))
 }
 
-fn path_io_error(action: &str, path: &Path, error: &std::io::Error) -> std::io::Error {
-    std::io::Error::new(
-        error.kind(),
-        format!("{action} {}: {error}", path.display()),
-    )
+fn path_io_error(action: &str, path: &Path, error: std::io::Error) -> std::io::Error {
+    crate::fs::contextualize_io_error(action, path, error)
 }
 
 #[cfg(test)]
