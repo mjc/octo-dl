@@ -28,6 +28,13 @@ impl StatusBanner {
         }
     }
 
+    pub const fn alert_deadline(&self) -> Option<std::time::Instant> {
+        match self {
+            Self::Alert { expires_at, .. } => Some(*expires_at),
+            Self::Persistent(_) => None,
+        }
+    }
+
     pub fn active_alert_at(&self, now: std::time::Instant) -> Option<&str> {
         match self {
             Self::Alert {

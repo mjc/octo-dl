@@ -394,3 +394,12 @@ fn persisting_login_preserves_configured_api_port_when_active_api_is_disabled() 
     let saved = crate::ServiceConfig::load(&config_path).unwrap();
     assert_eq!(saved.api.port, 4321);
 }
+
+#[test]
+fn empty_or_invalid_api_port_env_override_does_not_clobber_configured_port() {
+    assert_eq!(parse_api_port_override(None), None);
+    assert_eq!(parse_api_port_override(Some("")), None);
+    assert_eq!(parse_api_port_override(Some("   ")), None);
+    assert_eq!(parse_api_port_override(Some("not-a-port")), None);
+    assert_eq!(parse_api_port_override(Some(" 8443 ")), Some(8443));
+}

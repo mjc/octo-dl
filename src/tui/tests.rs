@@ -44,6 +44,32 @@ fn attach_api_key_reads_explicit_service_config_without_creating_state() {
     );
 }
 
+#[test]
+fn attach_api_key_falls_back_to_app_state_config_and_ignores_empty_key_file() {
+    let cwd = tempdir().unwrap();
+    let state_dir = tempdir().unwrap();
+    let _cwd_guard = CurrentDirGuard::set(cwd.path());
+    let _state_guard = StateDirectoryGuard::set(state_dir.path());
+
+    let state_config_path = state_dir.path().join("config.toml");
+    std::fs::write(
+        &state_config_path,
+        "[credentials]\nemail = \"\"\npassword = \"\"\n\n[api]\napi_key = \"state-secret\"\n",
+    )
+    .unwrap();
+
+    let resolved = attach_api_key_from_env(
+        None,
+        Some(std::ffi::OsStr::new("")),
+        Some(std::ffi::OsStr::new("")),
+    )
+    .expect("empty env vars should fall back to state_dir/config.toml");
+    assert_eq!(
+        resolved.as_ref().map(crate::config::ApiKey::expose_secret),
+        Some("state-secret")
+    );
+}
+
 fn resolve_active_test_file(app: &mut App, source_url: &str, file_id: &str, path: String) {
     app.apply_core_event(CoreEvent::PackageResolved {
         package: ResolvedPackage {

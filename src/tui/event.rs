@@ -93,9 +93,13 @@ pub struct DownloadEventSender {
 }
 
 struct PendingProgress {
-    values: Mutex<HashMap<(FileId, DownloadAttemptId), crate::core::ProgressDelta>>,
+    state: Mutex<PendingProgressState>,
     capacity: usize,
-    wakeup_pending: std::sync::atomic::AtomicBool,
+}
+
+struct PendingProgressState {
+    values: HashMap<(FileId, DownloadAttemptId), crate::core::ProgressDelta>,
+    wakeup_pending: bool,
 }
 
 struct PendingLifecycle {
@@ -147,9 +151,11 @@ impl DownloadEventSender {
             Self {
                 tx,
                 progress: Arc::new(PendingProgress {
-                    values: Mutex::new(HashMap::new()),
+                    state: Mutex::new(PendingProgressState {
+                        values: HashMap::new(),
+                        wakeup_pending: false,
+                    }),
                     capacity: capacity.max(1),
-                    wakeup_pending: std::sync::atomic::AtomicBool::new(false),
                 }),
                 lifecycle: Arc::new(PendingLifecycle {
                     events: Mutex::new(PendingLifecycleState {
@@ -208,9 +214,9 @@ impl DownloadEventSender {
         // Seal accumulated progress before the lifecycle boundary. Holding
         // both locks prevents a later delta from overtaking its start, or an
         // earlier delta from arriving after completion/cancellation/failure.
-        let mut values = self
+        let mut progress = self
             .progress
-            .values
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut lifecycle = self
@@ -218,7 +224,7 @@ impl DownloadEventSender {
             .events
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for ((id, attempt_id), delta) in values.drain() {
+        for ((id, attempt_id), delta) in progress.values.drain() {
             self.send_ordered_event_locked(
                 DownloadEvent::Progress {
                     id,
@@ -228,7 +234,7 @@ impl DownloadEventSender {
                 &mut lifecycle,
             )?;
         }
-        drop(values);
+        drop(progress);
         self.send_ordered_event_locked(event, &mut lifecycle)
     }
 
@@ -343,51 +349,44 @@ impl DownloadEventSender {
             delta,
             attempt_id,
         };
-        let mut values = self
+        let mut progress = self
             .progress
-            .values
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let key = (id.clone(), attempt_id);
-        if !values.contains_key(&key) && values.len() >= self.progress.capacity {
+        if !progress.values.contains_key(&key) && progress.values.len() >= self.progress.capacity {
             return Err(mpsc::error::TrySendError::Full(event()));
         }
 
         let lifecycle_pending = self.has_pending_lifecycle_events();
         if lifecycle_pending {
-            let pending = values.entry(key).or_default();
+            let pending = progress.values.entry(key).or_default();
             *pending = pending.saturating_add(delta);
-            drop(values);
+            drop(progress);
             return Ok(());
         }
 
-        if !self
-            .progress
-            .wakeup_pending
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if !progress.wakeup_pending {
             match self.tx.try_send(DownloadEvent::ProgressWakeup) {
-                Ok(()) => {}
+                Ok(()) => {
+                    progress.wakeup_pending = true;
+                }
                 Err(mpsc::error::TrySendError::Full(_)) => {
-                    let pending = values.entry(key).or_default();
-                    *pending = pending.saturating_add(delta);
-                    drop(values);
-                    return Err(mpsc::error::TrySendError::Full(event()));
+                    // The channel already holds unread events that will wake the
+                    // receiver, so accept and coalesce this delta into the map
+                    // without reporting `Full` after mutating state.
                 }
                 Err(mpsc::error::TrySendError::Closed(_)) => {
-                    values.clear();
-                    drop(values);
+                    progress.values.clear();
                     return Err(mpsc::error::TrySendError::Closed(event()));
                 }
             }
-            self.progress
-                .wakeup_pending
-                .store(true, std::sync::atomic::Ordering::Release);
         }
 
-        let pending = values.entry(key).or_default();
+        let pending = progress.values.entry(key).or_default();
         *pending = pending.saturating_add(delta);
-        drop(values);
+        drop(progress);
         Ok(())
     }
 
@@ -395,9 +394,9 @@ impl DownloadEventSender {
         &self,
         receiver: &mpsc::Receiver<DownloadEvent>,
     ) -> Vec<(FileId, crate::core::ProgressDelta, DownloadAttemptId)> {
-        let mut values = self
+        let mut progress = self
             .progress
-            .values
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let lifecycle = self
@@ -410,15 +409,14 @@ impl DownloadEventSender {
         if !lifecycle.events.is_empty() || !receiver.is_empty() {
             return Vec::new();
         }
-        let pending = values
+        let pending = progress
+            .values
             .drain()
             .map(|((id, attempt_id), delta)| (id, delta, attempt_id))
             .collect();
         drop(lifecycle);
-        self.progress
-            .wakeup_pending
-            .store(false, std::sync::atomic::Ordering::Release);
-        drop(values);
+        progress.wakeup_pending = false;
+        drop(progress);
         pending
     }
 }
@@ -430,9 +428,11 @@ impl From<mpsc::Sender<DownloadEvent>> for DownloadEventSender {
         Self {
             tx,
             progress: Arc::new(PendingProgress {
-                values: Mutex::new(HashMap::new()),
+                state: Mutex::new(PendingProgressState {
+                    values: HashMap::new(),
+                    wakeup_pending: false,
+                }),
                 capacity,
-                wakeup_pending: std::sync::atomic::AtomicBool::new(false),
             }),
             lifecycle: Arc::new(PendingLifecycle {
                 events: Mutex::new(PendingLifecycleState {
@@ -1107,16 +1107,12 @@ mod tests {
         tx.send(DownloadEvent::StatusMessage("occupy queue".to_string()))
             .expect("status should occupy the queue");
 
-        assert!(matches!(
-            tx.send(DownloadEvent::Progress {
-                id: id.clone(),
-                delta: ProgressDelta::from_parts(3, 2),
-                attempt_id: crate::tui::event::DownloadAttemptId::new(7),
-            }),
-            Err(mpsc::error::TrySendError::Full(
-                DownloadEvent::Progress { .. }
-            ))
-        ));
+        tx.send(DownloadEvent::Progress {
+            id: id.clone(),
+            delta: ProgressDelta::from_parts(3, 2),
+            attempt_id: crate::tui::event::DownloadAttemptId::new(7),
+        })
+        .expect("coalesced progress should be accepted while channel has pending wakeup work");
 
         assert!(matches!(
             rx.blocking_recv().expect("status should remain queued"),
@@ -1126,6 +1122,56 @@ mod tests {
             tx.take_pending_progress(&rx),
             vec![(
                 id,
+                ProgressDelta::from_parts(3, 2),
+                crate::tui::event::DownloadAttemptId::new(7),
+            )]
+        );
+    }
+
+    #[test]
+    fn full_progress_does_not_mutate_state_or_double_count_on_retry() {
+        let (tx, mut rx) = DownloadEventSender::channel_with_capacity(1);
+        let first_id = FileId::from("first-progress");
+        let second_id = FileId::from("second-progress");
+
+        tx.send(DownloadEvent::Progress {
+            id: first_id.clone(),
+            delta: ProgressDelta::from_parts(1, 1),
+            attempt_id: crate::tui::event::DownloadAttemptId::new(7),
+        })
+        .expect("first progress identity should fit");
+
+        let Err(mpsc::error::TrySendError::Full(unsent)) = tx.send(DownloadEvent::Progress {
+            id: second_id.clone(),
+            delta: ProgressDelta::from_parts(3, 2),
+            attempt_id: crate::tui::event::DownloadAttemptId::new(7),
+        }) else {
+            panic!("distinct second progress identity should report Full when map is at capacity");
+        };
+
+        assert!(matches!(
+            rx.blocking_recv().expect("wakeup should be queued"),
+            DownloadEvent::ProgressWakeup
+        ));
+        assert_eq!(
+            tx.take_pending_progress(&rx),
+            vec![(
+                first_id,
+                ProgressDelta::from_parts(1, 1),
+                crate::tui::event::DownloadAttemptId::new(7),
+            )]
+        );
+
+        tx.send(unsent)
+            .expect("retrying unsent progress after draining should succeed");
+        assert!(matches!(
+            rx.blocking_recv().expect("wakeup should be queued"),
+            DownloadEvent::ProgressWakeup
+        ));
+        assert_eq!(
+            tx.take_pending_progress(&rx),
+            vec![(
+                second_id,
                 ProgressDelta::from_parts(3, 2),
                 crate::tui::event::DownloadAttemptId::new(7),
             )]

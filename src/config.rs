@@ -785,12 +785,18 @@ impl ApiKey {
     ///
     /// # Errors
     ///
-    /// Returns [`ApiKeyError::Empty`] when the supplied value is empty or only
-    /// whitespace.
+    /// Returns [`ApiKeyError`] when the supplied value is empty, has leading
+    /// or trailing whitespace, or contains non-printable / non-ASCII bytes.
     pub fn new(value: impl Into<String>) -> Result<Self, ApiKeyError> {
         let value = value.into();
         if value.trim().is_empty() {
             return Err(ApiKeyError::Empty);
+        }
+        if value != value.trim() {
+            return Err(ApiKeyError::OuterWhitespace);
+        }
+        if !value.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
+            return Err(ApiKeyError::InvalidCharacters);
         }
         Ok(Self(value))
     }
@@ -840,6 +846,10 @@ impl TryFrom<&str> for ApiKey {
 pub enum ApiKeyError {
     #[error("API key must not be empty")]
     Empty,
+    #[error("API key must not have leading or trailing whitespace")]
+    OuterWhitespace,
+    #[error("API key must contain only printable ASCII characters")]
+    InvalidCharacters,
 }
 
 fn deserialize_optional_api_key<'de, D>(deserializer: D) -> Result<Option<ApiKey>, D::Error>
@@ -1193,9 +1203,18 @@ mod service_config_tests {
     use proptest::{prelude::*, string::string_regex};
 
     #[test]
-    fn api_key_rejects_empty_values_and_redacts_debug() {
-        assert!(ApiKey::new("").is_err());
-        assert!(ApiKey::new("   ").is_err());
+    fn api_key_rejects_empty_outer_whitespace_and_invalid_header_bytes() {
+        assert_eq!(ApiKey::new(""), Err(ApiKeyError::Empty));
+        assert_eq!(ApiKey::new("   "), Err(ApiKeyError::Empty));
+        assert_eq!(ApiKey::new(" secret"), Err(ApiKeyError::OuterWhitespace));
+        assert_eq!(ApiKey::new("secret\t"), Err(ApiKeyError::OuterWhitespace));
+        assert_eq!(ApiKey::new("sec\nret"), Err(ApiKeyError::InvalidCharacters));
+        assert_eq!(ApiKey::new("sec\0ret"), Err(ApiKeyError::InvalidCharacters));
+        assert_eq!(
+            ApiKey::new("sec\x7fret"),
+            Err(ApiKeyError::InvalidCharacters)
+        );
+        assert_eq!(ApiKey::new("secrèt"), Err(ApiKeyError::InvalidCharacters));
         assert!(toml::from_str::<ApiKey>(r#""""#).is_err());
 
         let key = ApiKey::new("secret").expect("test API key should be valid");
@@ -1203,6 +1222,22 @@ mod service_config_tests {
         assert!(debug.contains("redacted"));
         assert!(!debug.contains("secret"));
         assert_eq!(key.expose_secret(), "secret");
+        assert!(axum::http::HeaderValue::from_str(key.expose_secret()).is_ok());
+    }
+
+    proptest! {
+        #[test]
+        fn valid_api_keys_always_produce_valid_http_header_values(
+            raw in "[ -~]{1,64}"
+        ) {
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty() {
+                prop_assert_eq!(ApiKey::new(raw), Err(ApiKeyError::Empty));
+            } else {
+                let key = ApiKey::new(trimmed).expect("trimmed printable ASCII must be valid");
+                prop_assert!(axum::http::HeaderValue::from_str(key.expose_secret()).is_ok());
+            }
+        }
     }
 
     #[test]

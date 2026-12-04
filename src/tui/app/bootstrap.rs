@@ -64,6 +64,12 @@ async fn finalize_background_auth(
     }));
 }
 
+fn parse_api_port_override(raw: Option<&str>) -> Option<u16> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(|value| value.parse::<u16>().ok())
+}
+
 fn state_dir_service_config_path() -> PathBuf {
     SessionSnapshot::app_state_dir().join("config.toml")
 }
@@ -204,13 +210,11 @@ impl App {
             return Ok((app, host, port));
         }
 
-        let env_api_port = env::var("OCTO_API_PORT")
-            .ok()
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(default_api_port);
+        let env_api_port = parse_api_port_override(env::var("OCTO_API_PORT").ok().as_deref());
+        let fallback_api_port = env_api_port.unwrap_or(default_api_port);
         let config_path = default_service_config_path();
         let fallback_config_path = distinct_fallback_service_config_path(&config_path);
-        let mut app = Self::new(env_api_port, event_tx, quit_enabled);
+        let mut app = Self::new(fallback_api_port, event_tx, quit_enabled);
         app.persist_config_path = Some(config_path.clone());
 
         if config_path.exists() {
@@ -220,8 +224,8 @@ impl App {
             {
                 app.load_missing_credentials_from_config(fallback)?;
             }
-            if env::var_os("OCTO_API_PORT").is_some() {
-                port = env_api_port;
+            if let Some(env_port) = env_api_port {
+                port = env_port;
             }
             app.api = ApiMode::from_configured_port(port);
             return Ok((app, host, port));
@@ -232,14 +236,14 @@ impl App {
         {
             app.persist_config_path = Some(fallback.clone());
             let (host, mut port) = app.apply_service_config(&fallback)?;
-            if env::var_os("OCTO_API_PORT").is_some() {
-                port = env_api_port;
+            if let Some(env_port) = env_api_port {
+                port = env_port;
             }
             app.api = ApiMode::from_configured_port(port);
             return Ok((app, host, port));
         }
 
-        Ok((app, "127.0.0.1".to_string(), env_api_port))
+        Ok((app, "127.0.0.1".to_string(), fallback_api_port))
     }
 
     pub(crate) fn require_credentials(&self, config_path: &Path) -> io::Result<()> {

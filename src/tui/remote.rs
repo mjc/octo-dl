@@ -96,8 +96,16 @@ async fn run_attached_dashboard_loop(addr: SocketAddr, config: AttachConfig) -> 
         draw_attached_dashboard(&mut terminal, &mut app, addr)?;
 
         loop {
+            let status_expiry = app.status.alert_deadline();
             tokio::select! {
                 () = &mut shutdown => app.should_quit = true,
+                () = async {
+                    if let Some(deadline) = status_expiry {
+                        tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                    }
+                }, if status_expiry.is_some() => {
+                    clear_expired_attached_status(&mut app, std::time::Instant::now());
+                }
                 input_result = input.recv_result() => {
                     if let Err(error) = handle_attached_input_result(
                         &mut app,
@@ -534,7 +542,7 @@ fn handle_attached_input(
             }
         }
         Event::Mouse(mouse) => {
-            if !attached_read_only(app) && !app.mode.is_confirming() {
+            if !app.mode.is_confirming() {
                 handle_attached_mouse(app, *mouse, app.terminal_area);
             }
         }
@@ -574,20 +582,18 @@ fn handle_attached_key(
         return;
     }
     let read_only = attached_read_only(app);
-    let is_quit = *code == KeyCode::Char('q') || *code == KeyCode::Esc;
-    if read_only && !is_quit {
-        return;
-    }
     if let Some(command) = super::input::decode_download_key(*code, *modifiers) {
-        match command {
-            super::input::DownloadKeyCommand::Retry => {
-                spawn_remote_action(remote_actions, "retry", selected_id(app), app);
-            }
-            super::input::DownloadKeyCommand::Reset => {
-                open_attached_confirmation(app, AttachedConfirmationKind::Reset);
-            }
-            super::input::DownloadKeyCommand::Reverify => {
-                spawn_remote_action(remote_actions, "reverify", selected_id(app), app);
+        if !read_only {
+            match command {
+                super::input::DownloadKeyCommand::Retry => {
+                    spawn_remote_action(remote_actions, "retry", selected_id(app), app);
+                }
+                super::input::DownloadKeyCommand::Reset => {
+                    open_attached_confirmation(app, AttachedConfirmationKind::Reset);
+                }
+                super::input::DownloadKeyCommand::Reverify => {
+                    spawn_remote_action(remote_actions, "reverify", selected_id(app), app);
+                }
             }
         }
         return;
@@ -598,6 +604,7 @@ fn handle_attached_key(
     match code {
         KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
         KeyCode::Enter | KeyCode::Char(' ') => app.toggle_selected_package(),
+        KeyCode::Char('p' | 'a' | 'c' | 'd') | KeyCode::Delete if read_only => {}
         KeyCode::Char('p') => spawn_remote_action(remote_actions, "pause", None, app),
         KeyCode::Char('a') => {
             let mut input = tui_input::Input::default();
@@ -703,7 +710,8 @@ fn handle_attached_mouse(
     let Some(state) = &app.state else {
         return;
     };
-    let Some(row) = super::dashboard::dashboard_layout(terminal_area).list_row_at(
+    let layout = super::dashboard::dashboard_layout(terminal_area);
+    let Some(row) = layout.list_row_at(
         mouse.column,
         mouse.row,
         app.list_state.offset(),
@@ -711,9 +719,17 @@ fn handle_attached_mouse(
     ) else {
         return;
     };
+    let is_package_disclosure = mouse.column == layout.list_inner.x.saturating_add(1)
+        && state.rows.get(row).is_some_and(|entry| match entry {
+            super::dashboard::DashboardRow::Package { .. } => true,
+            super::dashboard::DashboardRow::File { .. } => false,
+        });
     match mouse.kind {
         crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
             app.list_state.select(Some(row));
+            if is_package_disclosure {
+                app.toggle_selected_package();
+            }
         }
         crossterm::event::MouseEventKind::ScrollUp => app.select_delta(-1),
         crossterm::event::MouseEventKind::ScrollDown => app.select_delta(1),
@@ -833,6 +849,17 @@ fn spawn_remote_action(
         move |_response| async move { format!("{action} accepted") },
         app,
     );
+}
+
+fn clear_expired_attached_status(app: &mut AttachedDashboard, now: std::time::Instant) -> bool {
+    if app.state.is_some()
+        && app.status.alert_deadline().is_some()
+        && app.status.active_alert_at(now).is_none()
+    {
+        app.status.clear();
+        return true;
+    }
+    false
 }
 
 fn set_attached_status(app: &mut AttachedDashboard, status: String) {
@@ -1078,8 +1105,91 @@ mod tests {
         dashboard.state.as_mut().expect("dashboard state").read_only = true;
         press(&mut dashboard, KeyCode::Char('d'));
         press(&mut dashboard, KeyCode::Char('p'));
+        press(&mut dashboard, KeyCode::Char('a'));
+        press(&mut dashboard, KeyCode::Char('c'));
+        press(&mut dashboard, KeyCode::Char('r'));
+        press(&mut dashboard, KeyCode::Char('R'));
         assert!(dashboard.mode.is_browsing());
         assert_eq!(dashboard.status, initial_status);
+    }
+
+    #[test]
+    fn attached_read_only_allows_navigation_scrolling_and_package_toggle() {
+        let mut dashboard = collapsed_package_dashboard();
+        dashboard.state.as_mut().expect("dashboard state").read_only = true;
+        dashboard.terminal_area = ratatui::layout::Rect::new(0, 0, 80, 24);
+        let list = super::super::dashboard::dashboard_layout(dashboard.terminal_area).list_inner;
+
+        // Expand package with Enter while read-only.
+        press(&mut dashboard, KeyCode::Enter);
+        assert!(dashboard.state.as_ref().unwrap().packages[0].expanded);
+        assert_eq!(dashboard.state.as_ref().unwrap().rows.len(), 3);
+
+        // Navigate with j/k/G/g.
+        press(&mut dashboard, KeyCode::Char('j'));
+        assert_eq!(dashboard.list_state.selected(), Some(1));
+        press(&mut dashboard, KeyCode::Char('G'));
+        assert_eq!(dashboard.list_state.selected(), Some(2));
+        press(&mut dashboard, KeyCode::Char('g'));
+        assert_eq!(dashboard.list_state.selected(), Some(0));
+
+        // Mouse wheel and click selection work while read-only.
+        let (status_tx, _status_rx) = tokio::sync::mpsc::unbounded_channel();
+        let address = "127.0.0.1:9723".parse().expect("test address should parse");
+        let mut remote_actions = RemoteActionTarget::new(address, None, status_tx);
+        let scroll_down = Event::Mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::ScrollDown,
+            column: list.x,
+            row: list.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        handle_attached_input(&mut dashboard, &scroll_down, &mut remote_actions);
+        assert_eq!(dashboard.list_state.selected(), Some(1));
+
+        // Disclosure click on row 0 collapses package while read-only.
+        let disclosure_click = Event::Mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: list.x + 1,
+            row: list.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        handle_attached_input(&mut dashboard, &disclosure_click, &mut remote_actions);
+        assert_eq!(dashboard.list_state.selected(), Some(0));
+        assert!(!dashboard.state.as_ref().unwrap().packages[0].expanded);
+    }
+
+    #[test]
+    fn expired_attached_status_clears_after_deadline() {
+        let mut dashboard = collapsed_package_dashboard();
+        let now = std::time::Instant::now();
+        dashboard.status = super::super::app::StatusBanner::Alert {
+            message: "pause accepted".to_string(),
+            expires_at: now + Duration::from_secs(4),
+        };
+
+        assert!(!clear_expired_attached_status(&mut dashboard, now));
+        assert_eq!(dashboard.status.as_str(), "pause accepted");
+
+        assert!(clear_expired_attached_status(
+            &mut dashboard,
+            now + Duration::from_secs(4),
+        ));
+        assert_eq!(dashboard.status.as_str(), "");
+    }
+
+    #[test]
+    fn attached_confirmation_dialog_clamps_to_small_terminal_areas() {
+        let backend = ratatui::backend::TestBackend::new(20, 4);
+        let mut terminal = Terminal::new(backend).expect("test terminal should initialize");
+        let confirmation = AttachedConfirmation {
+            kind: AttachedConfirmationKind::Delete,
+            target_id: "pkg".to_string(),
+            target_label: "VeryLongPackageName".to_string(),
+        };
+
+        terminal
+            .draw(|frame| draw_attached_confirmation(frame, &confirmation))
+            .expect("confirm dialog must clamp without panicking on tiny terminals");
     }
 
     #[test]

@@ -182,16 +182,18 @@ pub async fn run(
 
     app.prepare_interactive_startup();
 
-    run_with_api_server(
-        api_server,
-        terminal::run_interactive_tui(
+    run_with_api_server(api_server, async move {
+        let result = terminal::run_interactive_tui(
             &mut app,
             &mut download_rx,
             &mut action_rx,
             &state_tx,
             api_enabled,
-        ),
-    )
+        )
+        .await;
+        drop(state_tx);
+        result
+    })
     .await
 }
 
@@ -244,6 +246,7 @@ pub async fn run_api_only(
             terminal::wait_for_shutdown_signal(),
         )
         .await;
+        drop(state_tx);
         Ok(())
     })
     .await;
@@ -269,7 +272,19 @@ pub async fn run_attach(addr: SocketAddr, config: AttachConfig) -> io::Result<()
 /// Returns an error when a configured credential source cannot be read or
 /// contains an invalid API key.
 pub fn attach_api_key(config_path: Option<&Path>) -> io::Result<Option<ApiKey>> {
-    if let Some(key) = std::env::var_os("OCTO_API_KEY").and_then(|value| {
+    attach_api_key_from_env(
+        config_path,
+        std::env::var_os("OCTO_API_KEY").as_deref(),
+        std::env::var_os("OCTO_API_KEY_FILE").as_deref(),
+    )
+}
+
+fn attach_api_key_from_env(
+    config_path: Option<&Path>,
+    env_key: Option<&std::ffi::OsStr>,
+    env_key_file: Option<&std::ffi::OsStr>,
+) -> io::Result<Option<ApiKey>> {
+    if let Some(key) = env_key.and_then(|value| {
         let value = value.to_string_lossy().trim().to_string();
         (!value.is_empty()).then_some(value)
     }) {
@@ -278,8 +293,8 @@ pub fn attach_api_key(config_path: Option<&Path>) -> io::Result<Option<ApiKey>> 
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error));
     }
 
-    if let Some(path) = std::env::var_os("OCTO_API_KEY_FILE") {
-        let key = std::fs::read_to_string(&path)?.trim().to_string();
+    if let Some(path) = env_key_file.filter(|value| !value.to_string_lossy().trim().is_empty()) {
+        let key = std::fs::read_to_string(path)?.trim().to_string();
         return (!key.is_empty())
             .then(|| ApiKey::new(key))
             .transpose()
@@ -287,8 +302,12 @@ pub fn attach_api_key(config_path: Option<&Path>) -> io::Result<Option<ApiKey>> 
     }
 
     let path = config_path.map(PathBuf::from).or_else(|| {
-        let path = PathBuf::from("config.toml");
-        path.exists().then_some(path)
+        let local = PathBuf::from("config.toml");
+        if local.exists() {
+            return Some(local);
+        }
+        let state = crate::core::SessionSnapshot::app_state_dir().join("config.toml");
+        state.exists().then_some(state)
     });
     path.map_or(Ok(None), |path| {
         ServiceConfig::load(&path).map(|config| config.api.api_key)
