@@ -29,11 +29,11 @@ use self::event::DownloadEventSender;
 pub use self::remote::AttachConfig;
 use crate::config::ApiKey;
 
-async fn run_with_api_server<F>(mut server: Option<ApiServerHandle>, run: F) -> io::Result<()>
+async fn run_with_api_server<F>(server: Option<ApiServerHandle>, run: F) -> io::Result<()>
 where
     F: Future<Output = io::Result<()>>,
 {
-    let Some(mut server_handle) = server.take() else {
+    let Some(mut server_handle) = server else {
         return run.await;
     };
 
@@ -313,12 +313,7 @@ fn attach_api_key_from_env(
     })
 }
 
-/// # Errors
-///
-/// Returns an error when the value is not a loopback socket address.
-pub fn parse_loopback_addr(value: &str) -> Result<SocketAddr, String> {
-    remote::parse_loopback_addr(value)
-}
+pub use crate::config::parse_loopback_addr;
 
 #[cfg(test)]
 mod tests;

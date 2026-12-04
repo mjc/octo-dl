@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use serde::Serialize;
 use serde::ser::{SerializeSeq, SerializeStruct, SerializeStructVariant};
 
@@ -5,9 +7,9 @@ use serde::ser::{SerializeSeq, SerializeStruct, SerializeStructVariant};
 use super::DownloadDashboardState;
 use super::{DashboardMetrics, DashboardTotals, DashboardUiMode, TargetIndex};
 use crate::DownloadConfig;
-use crate::core::{FileId, FileState, PackageId, PackageStatus};
+use crate::core::{FileState, PackageId, PackageStatus};
 use crate::format::percent;
-use crate::tui::app::{App, Popup, VisibleFileRef, VisibleFileStatusRef, VisibleRowsSnapshot};
+use crate::tui::app::{App, Popup, VisibleFileRef, VisibleFileStatusRef};
 use crate::tui::package_stats::PackageDisplayStats;
 use crate::tui::visible::TuiRow;
 
@@ -38,7 +40,7 @@ struct DashboardPackagesRef<'a>(&'a App);
 struct DashboardFilesRef<'a>(&'a App);
 
 struct DashboardRowsRef<'a> {
-    rows: VisibleRowsSnapshot<'a>,
+    rows: Cow<'a, [crate::tui::visible::TuiRow]>,
 }
 
 struct DashboardFileRowRef<'a> {
@@ -149,7 +151,7 @@ impl Serialize for DashboardRowsRef<'_> {
     where
         S: serde::Serializer,
     {
-        let rows = self.rows.as_slice();
+        let rows = self.rows.as_ref();
         let mut seq = serializer.serialize_seq(Some(rows.len()))?;
         for row in rows {
             seq.serialize_element(&DashboardRowRef(row))?;
@@ -212,21 +214,14 @@ impl Serialize for DashboardFileRowRef<'_> {
         S: serde::Serializer,
     {
         let file = self.file;
-        let package_id = self
-            .app
-            .core_state
-            .files()
-            .get(file.id())
-            .map(|core_file| PackageIdRef::Core(core_file.package_id))
-            .or_else(|| {
-                self.app
-                    .overlay_files
-                    .get(file.id())
-                    .and_then(|overlay| overlay.source_url().map(PackageIdRef::Overlay))
-            })
-            .unwrap_or(PackageIdRef::None);
+        let package_id = match file {
+            VisibleFileRef::Core(core_file) => PackageIdRef::Core(core_file.package_id),
+            VisibleFileRef::Overlay(overlay) => overlay
+                .source_url()
+                .map_or(PackageIdRef::None, PackageIdRef::Overlay),
+        };
         let status = file_status_ref(self.app, file);
-        let package_label = package_label_for_file_ref(self.app, file.id());
+        let package_label = package_label_for_file_ref(self.app, file);
         let mut row = serializer.serialize_struct("DashboardFileRow", 8)?;
         row.serialize_field("id", file.id().as_str())?;
         row.serialize_field("package_id", &package_id)?;
@@ -361,27 +356,27 @@ fn core_package_rows(app: &App) -> Vec<CorePackageRowRef<'_>> {
 
 pub(in crate::tui) fn package_label_for_file_ref<'a>(
     app: &'a App,
-    file_id: &FileId,
+    file: VisibleFileRef<'a>,
 ) -> Option<&'a str> {
-    if let Some(core_file) = app.core_state.files().get(file_id) {
-        let configured = app
-            .core_state
-            .packages()
-            .get(&core_file.package_id)
-            .map(|package| package.display_name.as_str());
-        if configured
-            .is_some_and(|label| !label.starts_with("http://") && !label.starts_with("https://"))
-        {
-            return configured;
+    match file {
+        VisibleFileRef::Core(core_file) => {
+            let configured = app
+                .core_state
+                .packages()
+                .get(&core_file.package_id)
+                .map(|package| package.display_name.as_str());
+            if configured.is_some_and(|label| {
+                !label.starts_with("http://") && !label.starts_with("https://")
+            }) {
+                return configured;
+            }
+            Some(folder_label_from_path_ref(&core_file.path))
         }
-        return Some(folder_label_from_path_ref(&core_file.path));
-    }
-
-    app.overlay_files.get(file_id).and_then(|file| {
-        file.source_url()
+        VisibleFileRef::Overlay(row) => row
+            .source_url()
             .filter(|label| !label.starts_with("http://") && !label.starts_with("https://"))
-            .or_else(|| Some(folder_label_from_path_ref(&file.file().name)))
-    })
+            .or_else(|| Some(folder_label_from_path_ref(&row.file().name))),
+    }
 }
 
 fn folder_label_from_path_ref(path: &str) -> &str {

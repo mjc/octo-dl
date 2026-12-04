@@ -1,7 +1,10 @@
 //! Download event types and TUI progress adapter.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+
+use rustc_hash::FxHashSet;
 
 use crate::{
     DownloadProgress, FileStats,
@@ -134,8 +137,8 @@ impl std::fmt::Display for DownloadEventDeliveryFailure {
 const MAX_TRACKED_FILE_IDS: usize = 4096;
 
 struct TrackedFileIds {
-    by_name: HashMap<String, FileId>,
-    order: VecDeque<String>,
+    by_name: FxHashSet<FileId>,
+    order: VecDeque<FileId>,
 }
 
 impl DownloadEventSender {
@@ -193,10 +196,7 @@ impl DownloadEventSender {
         // URL submissions are API commands, not worker lifecycle state. They
         // must preserve the caller's immediate backpressure result instead of
         // being accepted into the durable worker-event backlog.
-        if let DownloadEvent::StatusMessage(_) = &event {
-            return self.tx.try_send(event);
-        }
-        if let DownloadEvent::UrlsReceived { .. } = &event {
+        if let DownloadEvent::StatusMessage(_) | DownloadEvent::UrlsReceived { .. } = &event {
             return self.tx.try_send(event);
         }
 
@@ -349,50 +349,66 @@ impl DownloadEventSender {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = (id, attempt_id);
-        if !progress.values.contains_key(&key) && progress.values.len() >= self.progress.capacity {
-            let (id, attempt_id) = key;
-            return Err(mpsc::error::TrySendError::Full(DownloadEvent::Progress {
-                id,
-                delta,
-                attempt_id,
-            }));
-        }
-
         let lifecycle_pending = self.has_pending_lifecycle_events();
-        if lifecycle_pending {
-            let pending = progress.values.entry(key).or_default();
-            *pending = pending.saturating_add(delta);
-            drop(progress);
-            return Ok(());
-        }
-
-        if !progress.wakeup_pending {
-            match self.tx.try_send(DownloadEvent::ProgressWakeup) {
-                Ok(()) => {
-                    progress.wakeup_pending = true;
+        let state = &mut *progress;
+        let at_capacity = state.values.len() >= self.progress.capacity;
+        match state.values.entry((id, attempt_id)) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                if !lifecycle_pending && !state.wakeup_pending {
+                    match self.tx.try_send(DownloadEvent::ProgressWakeup) {
+                        Ok(()) => state.wakeup_pending = true,
+                        Err(mpsc::error::TrySendError::Full(_)) => {}
+                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                            let ((id, attempt_id), _) = entry.remove_entry();
+                            state.values.clear();
+                            drop(progress);
+                            return Err(mpsc::error::TrySendError::Closed(
+                                DownloadEvent::Progress {
+                                    id,
+                                    delta,
+                                    attempt_id,
+                                },
+                            ));
+                        }
+                    }
                 }
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    // The channel already holds unread events that will wake the
-                    // receiver, so accept and coalesce this delta into the map
-                    // without reporting `Full` after mutating state.
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    progress.values.clear();
-                    let (id, attempt_id) = key;
-                    return Err(mpsc::error::TrySendError::Closed(DownloadEvent::Progress {
+                let pending = entry.get_mut();
+                *pending = pending.saturating_add(delta);
+                drop(progress);
+                Ok(())
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                if at_capacity {
+                    let (id, attempt_id) = entry.into_key();
+                    return Err(mpsc::error::TrySendError::Full(DownloadEvent::Progress {
                         id,
                         delta,
                         attempt_id,
                     }));
                 }
+                if !lifecycle_pending && !state.wakeup_pending {
+                    match self.tx.try_send(DownloadEvent::ProgressWakeup) {
+                        Ok(()) => state.wakeup_pending = true,
+                        Err(mpsc::error::TrySendError::Full(_)) => {}
+                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                            let (id, attempt_id) = entry.into_key();
+                            state.values.clear();
+                            drop(progress);
+                            return Err(mpsc::error::TrySendError::Closed(
+                                DownloadEvent::Progress {
+                                    id,
+                                    delta,
+                                    attempt_id,
+                                },
+                            ));
+                        }
+                    }
+                }
+                entry.insert(delta);
+                drop(progress);
+                Ok(())
             }
         }
-
-        let pending = progress.values.entry(key).or_default();
-        *pending = pending.saturating_add(delta);
-        drop(progress);
-        Ok(())
     }
 
     pub(crate) fn take_pending_progress(
@@ -513,7 +529,7 @@ pub enum LoginOutcome {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VerificationTarget {
     Resume,
     Completed,
@@ -667,14 +683,14 @@ pub struct TuiProgress {
 
 pub(super) struct FileEventTarget<'a> {
     pub(super) tx: &'a DownloadEventSender,
-    pub(super) id: FileId,
+    pub(super) id: Cow<'a, FileId>,
     pub(super) attempt_id: DownloadAttemptId,
 }
 
 impl DownloadProgress for FileEventTarget<'_> {
     fn on_file_start(&self, _name: &str, size: u64) {
         let _ = self.tx.send(DownloadEvent::FileStart {
-            id: self.id.clone(),
+            id: self.id.as_ref().clone(),
             size,
             attempt_id: self.attempt_id,
         });
@@ -682,14 +698,14 @@ impl DownloadProgress for FileEventTarget<'_> {
 
     fn on_resume_validation_start(&self, _name: &str) {
         let _ = self.tx.send(DownloadEvent::ResumeValidationStarted {
-            id: self.id.clone(),
+            id: self.id.as_ref().clone(),
             attempt_id: self.attempt_id,
         });
     }
 
     fn on_resume_validation_chunk(&self, _name: &str, bytes_delta: u64) {
         let _ = self.tx.send(DownloadEvent::ResumeValidationChunk {
-            id: self.id.clone(),
+            id: self.id.as_ref().clone(),
             attempt_id: self.attempt_id,
             bytes_delta,
         });
@@ -697,7 +713,7 @@ impl DownloadProgress for FileEventTarget<'_> {
 
     fn on_progress(&self, _name: &str, delta: ProgressDelta) {
         let _ = self.tx.send(DownloadEvent::Progress {
-            id: self.id.clone(),
+            id: self.id.as_ref().clone(),
             delta,
             attempt_id: self.attempt_id,
         });
@@ -705,7 +721,7 @@ impl DownloadProgress for FileEventTarget<'_> {
 
     fn on_resume_reused(&self, _name: &str, chunks: usize, bytes: u64) {
         let _ = self.tx.send(DownloadEvent::ResumeReused {
-            id: self.id.clone(),
+            id: self.id.as_ref().clone(),
             chunks,
             bytes,
             attempt_id: self.attempt_id,
@@ -714,14 +730,14 @@ impl DownloadProgress for FileEventTarget<'_> {
 
     fn on_file_complete(&self, _name: &str, _stats: &FileStats) {
         let _ = self.tx.send(DownloadEvent::FileComplete {
-            id: self.id.clone(),
+            id: self.id.as_ref().clone(),
             attempt_id: self.attempt_id,
         });
     }
 
     fn on_error(&self, _name: &str, error: &str) {
         let _ = self.tx.send(DownloadEvent::FileError {
-            id: self.id.clone(),
+            id: self.id.as_ref().clone(),
             error: error.to_string(),
             attempt_id: self.attempt_id,
         });
@@ -761,7 +777,7 @@ impl TuiProgress {
         Self {
             tx: tx.into(),
             ids: Mutex::new(TrackedFileIds {
-                by_name: HashMap::new(),
+                by_name: FxHashSet::default(),
                 order: VecDeque::new(),
             }),
             explicit_ids,
@@ -787,8 +803,8 @@ impl TuiProgress {
         {
             ids.by_name.remove(&oldest);
         }
-        ids.by_name.insert(name.to_string(), id.clone());
-        ids.order.push_back(name.to_string());
+        ids.by_name.insert(id.clone());
+        ids.order.push_back(id.clone());
         id
     }
 
@@ -804,7 +820,7 @@ impl TuiProgress {
         let attempt_id = self.attempt_id(&id);
         FileEventTarget {
             tx: &self.tx,
-            id,
+            id: Cow::Owned(id),
             attempt_id,
         }
     }

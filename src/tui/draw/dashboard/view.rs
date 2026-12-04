@@ -275,15 +275,13 @@ impl App {
     ) -> Option<DashboardRowView<'a>> {
         let file = self.visible_file_ref(file_id)?;
         let status = DashboardFileStatusView::for_app_file(self, file);
-        let has_package = self.core_state.files().contains_key(file_id)
-            || self
-                .overlay_files
-                .get(file_id)
-                .and_then(|overlay| overlay.source_url())
-                .is_some();
+        let has_package = match file {
+            crate::tui::app::VisibleFileRef::Core(_) => true,
+            crate::tui::app::VisibleFileRef::Overlay(overlay) => overlay.source_url().is_some(),
+        };
         let include_package = package_id.is_none() && has_package;
         let package_label = include_package
-            .then(|| package_label_for_file_ref(self, file_id))
+            .then(|| package_label_for_file_ref(self, file))
             .flatten();
         Some(DashboardRowView::File(DashboardFileView {
             name: file.name(),
@@ -331,7 +329,7 @@ impl DashboardView for DownloadDashboardState {
     }
 
     fn metrics(&self) -> DashboardMetrics {
-        self.metrics.clone()
+        self.metrics
     }
 
     fn totals(&self) -> DashboardTotalsView {

@@ -198,14 +198,13 @@ fn handle_confirm_input(app: &mut App, key: KeyEvent) {
     }
 }
 
-fn handle_sort_input(app: &mut App, key: KeyEvent) {
-    let mut selected_row_identity = None;
-    let mut apply_sort = |app: &mut App, update: &mut dyn FnMut(&mut App)| {
-        selected_row_identity = app.selected_row();
-        update(app);
-        app.sync_visible_files_preserving(selected_row_identity.take());
-    };
+fn apply_sort_change(app: &mut App, update: impl FnOnce(&mut App)) {
+    let selected_row_identity = app.selected_row();
+    update(app);
+    app.sync_visible_files_preserving(selected_row_identity);
+}
 
+fn handle_sort_input(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
             app.sort.active_field = app.sort.active_field.previous();
@@ -214,20 +213,20 @@ fn handle_sort_input(app: &mut App, key: KeyEvent) {
             app.sort.active_field = app.sort.active_field.next();
         }
         KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
-            apply_sort(app, &mut |app| match app.sort.active_field {
+            apply_sort_change(app, |app| match app.sort.active_field {
                 SortField::Direction => app.sort.direction = app.sort.direction.toggled(),
                 SortField::Key(key) => app.sort.key = key,
             });
         }
         KeyCode::Enter if app.sort.active_field == SortField::Direction => {
-            apply_sort(app, &mut |app| {
+            apply_sort_change(app, |app| {
                 app.sort.direction = app.sort.direction.toggled();
             });
             app.popup = Popup::None;
         }
         KeyCode::Enter => {
             if let SortField::Key(key) = app.sort.active_field {
-                apply_sort(app, &mut |app| {
+                apply_sort_change(app, |app| {
                     app.sort.key = key;
                 });
             }

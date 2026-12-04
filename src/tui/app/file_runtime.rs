@@ -82,11 +82,13 @@ pub(in crate::tui) struct FileRuntimeState {
 }
 
 impl FileRuntimeState {
+    #[cfg(test)]
     pub(in crate::tui) const fn is_verifying(&self) -> bool {
         self.verification.is_inflight() || matches_pending_reverify(self.pending_start)
     }
 }
 
+#[cfg(test)]
 const fn matches_pending_reverify(mode: PendingStartMode) -> bool {
     match mode {
         PendingStartMode::Reverify => true,
@@ -191,6 +193,7 @@ impl App {
             .any(|state| state.cancellation_token.is_some())
     }
 
+    #[cfg(test)]
     pub(crate) fn is_verifying<Q>(&self, id: &Q) -> bool
     where
         FileId: Borrow<Q>,

@@ -45,6 +45,15 @@ impl StatusBanner {
         }
     }
 
+    pub fn clear_expired_alert_at(&mut self, now: std::time::Instant) -> Option<&str> {
+        if let Self::Alert { expires_at, .. } = self
+            && now >= *expires_at
+        {
+            self.clear();
+        }
+        self.active_alert_at(now)
+    }
+
     pub fn expire_alert(&mut self, now: std::time::Instant) -> bool {
         if let Self::Alert { expires_at, .. } = self
             && now < *expires_at

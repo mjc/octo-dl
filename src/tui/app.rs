@@ -68,11 +68,11 @@ pub type FileIdMap<V> = FxHashMap<FileId, V>;
 pub(super) use self::file_runtime::VerificationState;
 pub(super) use self::file_runtime::{FileRuntimeState, VerificationOwner};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct VisibleRowsCacheKey {
     revision: u64,
-    sort_key: u8,
-    sort_direction: u8,
+    sort_key: SortKey,
+    sort_direction: SortDirection,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -206,12 +206,8 @@ impl App {
             .expect("download token sender should still be pending")
     }
 
-    fn url_has_remaining_work(&self, url: &str) -> bool {
-        self.core_state.url_has_remaining_work(url)
-    }
-
     pub(crate) fn has_tracked_url(&self, url: &str) -> bool {
-        self.core_state.urls().contains_key(url) && self.url_has_remaining_work(url)
+        self.core_state.urls().contains_key(url) && self.core_state.url_has_remaining_work(url)
     }
 
     #[cfg(test)]
@@ -219,7 +215,7 @@ impl App {
         self.core_state
             .urls()
             .keys()
-            .filter(|url| self.url_has_remaining_work(url))
+            .filter(|url| self.core_state.url_has_remaining_work(url))
             .cloned()
             .collect()
     }
@@ -264,11 +260,7 @@ impl App {
     }
 
     pub(crate) fn is_package_expanded(&self, package_id: &PackageId, is_failed: bool) -> bool {
-        match self.expansion_overrides.get(package_id) {
-            Some(ExpansionOverride::Expanded) => true,
-            Some(ExpansionOverride::Collapsed) => false,
-            None => is_failed,
-        }
+        visible::is_package_expanded(&self.expansion_overrides, package_id, is_failed)
     }
 
     #[cfg(test)]
@@ -305,37 +297,29 @@ impl App {
     const fn visible_rows_cache_key(&self) -> VisibleRowsCacheKey {
         VisibleRowsCacheKey {
             revision: self.visible_rows_revision,
-            sort_key: match self.sort.key {
-                SortKey::Queue => 0,
-                SortKey::Status => 1,
-                SortKey::Name => 2,
-                SortKey::Percent => 3,
-            },
-            sort_direction: match self.sort.direction {
-                SortDirection::Asc => 0,
-                SortDirection::Desc => 1,
-            },
+            sort_key: self.sort.key,
+            sort_direction: self.sort.direction,
         }
     }
 
     #[cfg(test)]
     pub(crate) fn visible_rows(&self) -> Vec<visible::TuiRow> {
-        self.visible_rows_snapshot().as_slice().to_vec()
+        self.visible_rows_snapshot().into_owned()
     }
 
     pub(crate) fn visible_row_count(&self) -> usize {
-        self.visible_rows_snapshot().as_slice().len()
+        self.visible_rows_snapshot().len()
     }
 
     pub(crate) fn cached_visible_rows(&self) -> &[visible::TuiRow] {
         &self.cached_visible_rows
     }
 
-    pub(crate) fn visible_rows_snapshot(&self) -> VisibleRowsSnapshot<'_> {
+    pub(crate) fn visible_rows_snapshot(&self) -> std::borrow::Cow<'_, [visible::TuiRow]> {
         if self.cached_visible_rows_key == Some(self.visible_rows_cache_key()) {
-            VisibleRowsSnapshot::Borrowed(&self.cached_visible_rows)
+            std::borrow::Cow::Borrowed(&self.cached_visible_rows)
         } else {
-            VisibleRowsSnapshot::Owned(visible::visible_rows(self))
+            std::borrow::Cow::Owned(visible::visible_rows(self))
         }
     }
 
@@ -352,7 +336,7 @@ impl App {
         if self.cached_visible_rows_key == Some(self.visible_rows_cache_key()) {
             return self.cached_visible_rows.get(selected).cloned();
         }
-        visible::visible_rows(self).get(selected).cloned()
+        visible::visible_rows(self).into_iter().nth(selected)
     }
 
     fn selected_row_from_last_sync(&self) -> Option<visible::TuiRow> {
@@ -589,19 +573,5 @@ impl App {
         self.file_runtime
             .get(id)
             .is_some_and(|run| run.verification.is_inflight())
-    }
-}
-
-pub enum VisibleRowsSnapshot<'a> {
-    Borrowed(&'a [visible::TuiRow]),
-    Owned(Vec<visible::TuiRow>),
-}
-
-impl VisibleRowsSnapshot<'_> {
-    pub(crate) fn as_slice(&self) -> &[visible::TuiRow] {
-        match self {
-            Self::Borrowed(rows) => rows,
-            Self::Owned(rows) => rows,
-        }
     }
 }

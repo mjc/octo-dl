@@ -34,11 +34,12 @@ use tokio_util::sync::CancellationToken;
 use tower_http::cors::{Any, CorsLayer};
 
 use self::helpers::{infer_host, infer_origin_for_host, require_api_key, send_ui_action};
-use self::selection::{ActionTarget, resolve_action_target};
+use self::selection::resolve_action_target;
 use super::app::{SharedAppState, UiAction};
 use super::bookmarklet;
 use super::event::DownloadEventSender;
 use crate::config::ApiKey;
+use crate::tui::dashboard::TargetMatch;
 pub const DEFAULT_API_PORT: u16 = 9723;
 const API_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -51,10 +52,9 @@ impl ApiServerHandle {
     pub(crate) async fn shutdown(mut self) -> io::Result<()> {
         self.shutdown.cancel();
 
-        let Some(task) = self.task.take() else {
+        let Some(mut task) = self.task.take() else {
             return Ok(());
         };
-        let mut task = task;
         match timeout(API_SHUTDOWN_TIMEOUT, &mut task).await {
             Ok(Ok(result)) => result,
             Ok(Err(error)) => Err(io::Error::other(format!(
@@ -115,8 +115,8 @@ struct ParseRequest {
 }
 
 #[derive(Serialize)]
-struct UrlResponse {
-    added: Vec<String>,
+struct UrlResponse<'a> {
+    added: &'a [String],
     count: usize,
 }
 
@@ -151,16 +151,16 @@ enum TargetAction {
 }
 
 impl TargetAction {
-    fn into_ui_action(self, target: ActionTarget) -> UiAction {
+    fn into_ui_action(self, target: TargetMatch) -> UiAction {
         match (self, target) {
-            (Self::Delete, ActionTarget::Package(id)) => UiAction::DeletePackage(id),
-            (Self::Delete, ActionTarget::File(id)) => UiAction::DeleteFile(id),
-            (Self::Retry, ActionTarget::Package(id)) => UiAction::RetryPackage(id),
-            (Self::Retry, ActionTarget::File(id)) => UiAction::RetryFile(id),
-            (Self::Reset, ActionTarget::Package(id)) => UiAction::ResetPackage(id),
-            (Self::Reset, ActionTarget::File(id)) => UiAction::ResetFile(id),
-            (Self::Reverify, ActionTarget::Package(id)) => UiAction::ReverifyPackage(id),
-            (Self::Reverify, ActionTarget::File(id)) => UiAction::ReverifyFile(id),
+            (Self::Delete, TargetMatch::Package(id)) => UiAction::DeletePackage(id),
+            (Self::Delete, TargetMatch::File(id)) => UiAction::DeleteFile(id),
+            (Self::Retry, TargetMatch::Package(id)) => UiAction::RetryPackage(id),
+            (Self::Retry, TargetMatch::File(id)) => UiAction::RetryFile(id),
+            (Self::Reset, TargetMatch::Package(id)) => UiAction::ResetPackage(id),
+            (Self::Reset, TargetMatch::File(id)) => UiAction::ResetFile(id),
+            (Self::Reverify, TargetMatch::Package(id)) => UiAction::ReverifyPackage(id),
+            (Self::Reverify, TargetMatch::File(id)) => UiAction::ReverifyFile(id),
         }
     }
 }
@@ -197,12 +197,16 @@ async fn api_health(State(state): State<ApiState>) -> impl IntoResponse {
 }
 
 fn dispatch_and_respond_urls(state: &ApiState, urls: Vec<String>) -> axum::response::Response {
-    let count = urls.len();
-    if let Some(response) = helpers::dispatch_urls(state, urls.clone()).error_response() {
-        return response;
+    let response = axum::Json(UrlResponse {
+        added: &urls,
+        count: urls.len(),
+    })
+    .into_response();
+    if let Some(error) = helpers::dispatch_urls(state, urls).error_response() {
+        return error;
     }
 
-    axum::Json(UrlResponse { added: urls, count }).into_response()
+    response
 }
 
 async fn api_post_urls(
@@ -402,13 +406,10 @@ async fn require_protected_access_middleware(
         return response;
     }
     if state.api_key.is_none() && request.headers().contains_key(axum::http::header::ORIGIN) {
-        return (
+        return helpers::json_error(
             axum::http::StatusCode::FORBIDDEN,
-            axum::Json(serde_json::json!({
-                "error": "cross-origin requests are not allowed without an API key"
-            })),
-        )
-            .into_response();
+            "cross-origin requests are not allowed without an API key",
+        );
     }
     next.run(request).await
 }
@@ -512,7 +513,8 @@ pub(super) fn api_host_requires_api_key(host: &str) -> bool {
         && host
             .trim_matches(['[', ']'])
             .parse::<IpAddr>()
-            .map_or(true, |ip| !ip.is_loopback())
+            .ok()
+            .is_none_or(|ip| !ip.is_loopback())
 }
 
 /// Runs the HTTP API server until it is externally terminated.

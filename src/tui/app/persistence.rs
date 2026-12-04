@@ -338,6 +338,18 @@ fn session_persistence_worker(
     }
 }
 
+impl SaveWorkerContext<'_> {
+    fn save(&mut self, session: &SessionSnapshot, path: PathBuf) {
+        *self.last_save_result = Some(save_snapshot(
+            session,
+            path,
+            self.error_tx,
+            self.save_call_count,
+            self.save_event_tx,
+        ));
+    }
+}
+
 fn persist_latest_save(
     session: SessionSnapshot,
     path: PathBuf,
@@ -356,13 +368,7 @@ fn persist_latest_save_from(
         let max_remaining = SESSION_SAVE_MAX_DELAY.saturating_sub(first_queued_at.elapsed());
         let wait_for = SESSION_SAVE_DEBOUNCE.min(max_remaining);
         if wait_for.is_zero() {
-            *context.last_save_result = Some(save_snapshot(
-                &session,
-                path,
-                context.error_tx,
-                context.save_call_count,
-                context.save_event_tx,
-            ));
+            context.save(&session, path);
             return None;
         }
 
@@ -377,13 +383,7 @@ fn persist_latest_save_from(
                 return Some(SessionPersistenceRequest::Remove(remove_path));
             }
             Ok(SessionPersistenceRequest::Flush(done_tx)) => {
-                *context.last_save_result = Some(save_snapshot(
-                    &session,
-                    path,
-                    context.error_tx,
-                    context.save_call_count,
-                    context.save_event_tx,
-                ));
+                context.save(&session, path);
                 let result = context
                     .last_save_result
                     .take()
@@ -392,23 +392,11 @@ fn persist_latest_save_from(
                 return None;
             }
             Ok(request) => {
-                *context.last_save_result = Some(save_snapshot(
-                    &session,
-                    path,
-                    context.error_tx,
-                    context.save_call_count,
-                    context.save_event_tx,
-                ));
+                context.save(&session, path);
                 return Some(request);
             }
             Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
-                *context.last_save_result = Some(save_snapshot(
-                    &session,
-                    path,
-                    context.error_tx,
-                    context.save_call_count,
-                    context.save_event_tx,
-                ));
+                context.save(&session, path);
                 return None;
             }
         }
@@ -416,15 +404,18 @@ fn persist_latest_save_from(
 }
 
 fn remove_snapshot(path: &std::path::Path, error_tx: &mpsc::Sender<SessionPersistenceError>) {
-    for candidate in [Some(path.to_path_buf()), alternate_session_path(path)] {
-        let Some(candidate) = candidate else {
-            continue;
-        };
-        if let Err(error) = std::fs::remove_file(&candidate)
+    for candidate in [
+        Some(std::borrow::Cow::Borrowed(path)),
+        alternate_session_path(path).map(std::borrow::Cow::Owned),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Err(error) = std::fs::remove_file(candidate.as_ref())
             && error.kind() != std::io::ErrorKind::NotFound
         {
             let _ = error_tx.send(SessionPersistenceError::Remove {
-                path: candidate,
+                path: candidate.into_owned(),
                 error,
             });
             return;
@@ -472,14 +463,15 @@ fn save_snapshot(
         }
         Err(error) => {
             let reported_error = std::io::Error::other(error.to_string());
+            let id = id.to_string();
             let failure = SessionFlushError {
-                id: id.to_string(),
+                id: id.clone(),
                 path: path.clone(),
                 message: String::new(),
                 source: Some(error),
             };
             let _ = error_tx.send(SessionPersistenceError::Save {
-                id: id.to_string(),
+                id,
                 error: reported_error,
             });
             Err(failure)

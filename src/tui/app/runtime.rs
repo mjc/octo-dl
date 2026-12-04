@@ -183,7 +183,7 @@ fn progress_summary_pct(
 }
 
 impl App {
-    fn active_shutdown_file_ids(&self) -> Vec<FileId> {
+    fn active_shutdown_file_ids(&self) -> FileIdSet {
         let mut pending = FileIdSet::default();
         pending.extend(
             self.iter_visible_files()
@@ -198,7 +198,7 @@ impl App {
                 })
                 .map(|(id, _)| id.clone()),
         );
-        pending.into_iter().collect()
+        pending
     }
 
     fn skip_shutdown_verifications(&mut self, include_blocking: bool) {
@@ -299,51 +299,49 @@ impl App {
     }
 
     pub(crate) fn complete_login(&mut self, outcome: LoginOutcome) {
-        let (success, error, saved_session, clear_saved_session) = match outcome {
+        match outcome {
             LoginOutcome::Success {
                 saved_session,
                 clear_saved_session,
-            } => (true, None, saved_session, clear_saved_session),
+            } => {
+                if clear_saved_session {
+                    self.saved_mega_session = None;
+                }
+                let pending_client_rx = self.auth.take_client_rx();
+                self.auth = super::AuthState::Authenticated { pending_client_rx };
+                self.popup = super::Popup::None;
+                if let Some(saved_session) = saved_session {
+                    self.saved_mega_session = Some(saved_session);
+                }
+                self.set_status("Login successful");
+                if let Err(error) = self.persist_login_credentials_to_config() {
+                    log::error!("Failed to persist login credentials: {error}");
+                    self.set_status(format!("Login successful (config save failed: {error})"));
+                }
+                if let Err(error) = self.start_download_task() {
+                    log::error!("Login succeeded but the download task could not start: {error}");
+                    self.set_status(format!(
+                        "Login succeeded but downloads could not start: {error}"
+                    ));
+                }
+            }
             LoginOutcome::Failure {
                 error,
                 clear_saved_session,
-            } => (false, Some(error), None, clear_saved_session),
-        };
-        if clear_saved_session {
-            self.saved_mega_session = None;
-        }
-        if success {
-            let pending_client_rx = self.auth.take_client_rx();
-            self.auth = super::AuthState::Authenticated { pending_client_rx };
-            self.popup = super::Popup::None;
-            if let Some(saved_session) = saved_session {
-                self.saved_mega_session = Some(saved_session);
+            } => {
+                if clear_saved_session {
+                    self.saved_mega_session = None;
+                }
+                self.auth = super::AuthState::Unauthenticated;
+                if clear_saved_session
+                    && let Err(persist_error) = self.persist_login_credentials_to_config()
+                {
+                    log::error!("Failed to clear saved MEGA session: {persist_error}");
+                }
+                self.set_status(format!("Login failed: {error}"));
+                self.login.error = Some(error);
+                self.popup = super::Popup::Login;
             }
-            self.set_status("Login successful");
-            if let Err(error) = self.persist_login_credentials_to_config() {
-                log::error!("Failed to persist login credentials: {error}");
-                self.set_status(format!("Login successful (config save failed: {error})"));
-            }
-            if let Err(error) = self.start_download_task() {
-                log::error!("Login succeeded but the download task could not start: {error}");
-                self.set_status(format!(
-                    "Login succeeded but downloads could not start: {error}"
-                ));
-            }
-        } else {
-            self.auth = super::AuthState::Unauthenticated;
-            if clear_saved_session
-                && let Err(persist_error) = self.persist_login_credentials_to_config()
-            {
-                log::error!("Failed to clear saved MEGA session: {persist_error}");
-            }
-            let status = error.as_deref().map_or_else(
-                || "Login failed".to_string(),
-                |error| format!("Login failed: {error}"),
-            );
-            self.login.error = error;
-            self.set_status(status);
-            self.popup = super::Popup::Login;
         }
     }
 
@@ -691,8 +689,7 @@ impl App {
         self.set_cancellation_token(file_id, token);
     }
 
-    pub(crate) fn log_progress_summary(&mut self) {
-        self.update_speeds();
+    pub(crate) fn log_progress_summary(&self) {
         let Some(pct) = progress_summary_pct(
             self.files_total,
             self.total_downloaded,
@@ -747,7 +744,10 @@ impl App {
     }
 
     pub(crate) fn has_active_dashboard_transfer(&self) -> bool {
-        self.iter_visible_files().any(|file| file.is_downloading())
+        self.core_state.totals().run_file_downloading > 0
+            || self.overlay_files.iter().any(|(id, row)| {
+                !self.core_state.files().contains_key(id) && row.file().status.is_downloading()
+            })
             || self
                 .file_runtime
                 .values()
@@ -903,6 +903,7 @@ impl App {
                     handled_action = true;
                 }
                 _ = progress_interval.tick() => {
+                    self.update_speeds();
                     self.log_progress_summary();
                 }
                 _ = speed_interval.tick() => {

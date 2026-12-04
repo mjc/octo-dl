@@ -449,7 +449,7 @@ pub(super) fn render_app_file_row(
         status: DashboardFileStatusView::for_app_file(app, file),
         include_package,
         package_label: include_package
-            .then(|| package_label_for_file_ref(app, file_id))
+            .then(|| package_label_for_file_ref(app, file))
             .flatten(),
     };
     render_file_row(frame, &view, x, y, content_width, selected);
@@ -862,8 +862,9 @@ pub(super) struct PackageDetail<'a> {
 
 impl PackageDetail<'_> {
     fn width(&self, max_width: usize) -> usize {
-        if self.full_width() <= max_width {
-            self.full_width()
+        let full = self.full_width();
+        if full <= max_width {
+            full
         } else {
             self.compact_width().min(max_width)
         }

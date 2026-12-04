@@ -32,15 +32,11 @@ use crate::tui::event::{DownloadEventSender, LoginOutcome};
 
 const AUTO_LOGIN_IDLE_DELAY: Duration = Duration::from_millis(750);
 
-fn path_io_error(action: &'static str, path: &Path, error: io::Error) -> io::Error {
-    crate::fs::contextualize_io_error(action, path, error)
-}
-
-fn decrypt_service_credentials(
-    config: &ServiceConfig,
-    key: &CredentialKey,
-) -> Option<(String, String, String)> {
-    config.credentials.decrypt_if_needed_with_key(key)
+fn fail_login(tx: &DownloadEventSender, error: impl Into<String>, clear_saved_session: bool) {
+    let _ = tx.send(DownloadEvent::LoginResult(LoginOutcome::Failure {
+        error: error.into(),
+        clear_saved_session,
+    }));
 }
 
 async fn finalize_background_auth(
@@ -416,10 +412,7 @@ impl App {
             let http = match crate::download::build_http_client() {
                 Ok(http) => http,
                 Err(e) => {
-                    let _ = tx.send(DownloadEvent::LoginResult(LoginOutcome::Failure {
-                        error: format!("Failed to build HTTP client: {e}"),
-                        clear_saved_session: false,
-                    }));
+                    fail_login(&tx, format!("Failed to build HTTP client: {e}"), false);
                     return;
                 }
             };
@@ -429,10 +422,7 @@ impl App {
             let mut mega_client = match build_client() {
                 Ok(client) => client,
                 Err(e) => {
-                    let _ = tx.send(DownloadEvent::LoginResult(LoginOutcome::Failure {
-                        error: format!("Failed to create MEGA client: {e}"),
-                        clear_saved_session: false,
-                    }));
+                    fail_login(&tx, format!("Failed to create MEGA client: {e}"), false);
                     return;
                 }
             };
@@ -460,28 +450,23 @@ impl App {
                 mega_client = match build_client() {
                     Ok(client) => client,
                     Err(e) => {
-                        let _ = tx.send(DownloadEvent::LoginResult(LoginOutcome::Failure {
-                            error: format!("Failed to create MEGA client: {e}"),
+                        fail_login(
+                            &tx,
+                            format!("Failed to create MEGA client: {e}"),
                             clear_saved_session,
-                        }));
+                        );
                         return;
                     }
                 };
             }
 
             if email.is_empty() || password.is_empty() {
-                let _ = tx.send(DownloadEvent::LoginResult(LoginOutcome::Failure {
-                    error: "No saved credentials available".to_string(),
-                    clear_saved_session,
-                }));
+                fail_login(&tx, "No saved credentials available", clear_saved_session);
                 return;
             }
 
             if let Err(e) = mega_client.login(&email, &password, mfa.as_deref()).await {
-                let _ = tx.send(DownloadEvent::LoginResult(LoginOutcome::Failure {
-                    error: e.to_string(),
-                    clear_saved_session,
-                }));
+                fail_login(&tx, e.to_string(), clear_saved_session);
                 return;
             }
 
@@ -537,12 +522,14 @@ impl App {
         }
 
         let key = service_config.ensure_credential_key();
-        if let Some((email, password, mfa)) = decrypt_service_credentials(&service_config, &key) {
+        if let Some((email, password, mfa)) =
+            service_config.credentials.decrypt_if_needed_with_key(&key)
+        {
             log::info!("Loaded fallback credentials from {}", config_path.display());
             self.login
                 .set_credentials_if_missing(&email, &password, &mfa);
             if self.api_key.is_none() {
-                self.api_key.clone_from(&service_config.api.api_key);
+                self.api_key = service_config.api.api_key.take();
             }
         } else {
             log::warn!(
@@ -564,7 +551,11 @@ impl App {
         let requested_root = service_config.download.path.as_deref().map(Path::new);
         let download_root =
             prepare_download_root(requested_root).map_err(|error| match requested_root {
-                Some(path) => path_io_error("Failed to create download directory", path, error),
+                Some(path) => crate::fs::contextualize_io_error(
+                    "Failed to create download directory",
+                    path,
+                    error,
+                ),
                 None => error,
             })?;
         if let Some(ref download_dir) = download_root {
@@ -580,7 +571,8 @@ impl App {
 
         let mut credentials_from_config = false;
         if service_config.credentials.has_credentials() {
-            if let Some((email, password, mfa)) = decrypt_service_credentials(&service_config, &key)
+            if let Some((email, password, mfa)) =
+                service_config.credentials.decrypt_if_needed_with_key(&key)
             {
                 log::info!("Loaded credentials from config file");
                 credentials_from_config = self.login.set_credentials(email, password, mfa);

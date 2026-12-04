@@ -13,10 +13,9 @@ impl App {
     }
 
     pub(crate) fn overlay_file_mut(&mut self, id: &FileId) -> Option<&mut FileEntry> {
-        if self.overlay_files.contains_key(id) {
-            self.invalidate_visible_rows_cache();
-        }
-        self.overlay_files.get_mut(id).map(TransientRow::file_mut)
+        let row = self.overlay_files.get_mut(id)?;
+        self.visible_rows_revision = self.visible_rows_revision.wrapping_add(1);
+        Some(row.file_mut())
     }
 
     pub(crate) fn visible_file_context(&self, id: &FileId) -> Option<VisibleFileContext> {

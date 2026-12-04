@@ -8,6 +8,13 @@ use super::super::app::UiAction;
 use super::super::event::DownloadEvent;
 use super::ApiState;
 
+pub(super) fn json_error(
+    status: axum::http::StatusCode,
+    message: impl serde::Serialize,
+) -> axum::response::Response {
+    (status, axum::Json(serde_json::json!({ "error": message }))).into_response()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DispatchOutcome {
     Accepted,
@@ -18,15 +25,10 @@ pub(super) enum DispatchOutcome {
 impl DispatchOutcome {
     pub(super) fn error_response(self) -> Option<axum::response::Response> {
         match self {
-            Self::Unavailable => Some(
-                (
-                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                    axum::Json(serde_json::json!({
-                        "error": "interactive runtime unavailable"
-                    })),
-                )
-                    .into_response(),
-            ),
+            Self::Unavailable => Some(json_error(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "interactive runtime unavailable",
+            )),
             Self::Accepted | Self::Noop => None,
         }
     }
@@ -122,13 +124,10 @@ pub(super) fn require_api_key(
         return None;
     }
 
-    Some(
-        (
-            axum::http::StatusCode::UNAUTHORIZED,
-            axum::Json(serde_json::json!({"error": "invalid api key"})),
-        )
-            .into_response(),
-    )
+    Some(json_error(
+        axum::http::StatusCode::UNAUTHORIZED,
+        "invalid api key",
+    ))
 }
 
 fn header_to_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

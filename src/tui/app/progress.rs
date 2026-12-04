@@ -118,7 +118,7 @@ impl App {
                 self.overlay_files
                     .iter()
                     .filter(|(id, _)| !self.core_state.files().contains_key(*id))
-                    .map(|(_, row)| super::state::VisibleFileRef::Overlay(row.file())),
+                    .map(|(_, row)| super::state::VisibleFileRef::Overlay(row)),
             )
             .filter(super::state::VisibleFileRef::is_downloading)
         {

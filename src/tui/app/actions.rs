@@ -555,7 +555,7 @@ impl App {
     }
 
     fn apply_verification_progress(&mut self, id: &FileId, bytes_delta: u64) {
-        if !self.is_verifying(id) || !self.verification_is_inflight(id) {
+        if !self.verification_is_inflight(id) {
             log::info!("Ignoring verification progress for skipped file: {id}");
             return;
         }
@@ -678,15 +678,15 @@ impl App {
         }
         self.clear_verification_state(&id);
         self.set_shutdown_pending(&id, false);
-        if !self.core_state.files().contains_key(&id) {
-            log::info!("Ignoring completed-file verification for untracked file: {id}");
-            return;
-        }
-        let was_complete = self
+        let Some(was_complete) = self
             .core_state
             .files()
             .get(&id)
-            .is_some_and(|file| file.lifecycle.is_complete());
+            .map(|file| file.lifecycle.is_complete())
+        else {
+            log::info!("Ignoring completed-file verification for untracked file: {id}");
+            return;
+        };
         self.apply_core_event(CoreEvent::FileResumeReverified {
             file_id: id.clone(),
             verified_bytes: bytes,
@@ -748,14 +748,14 @@ impl App {
             return;
         }
         self.clear_verification_state(&id);
-        if !self.core_state.files().contains_key(&id) {
-            return;
-        }
-        let display_name = self
+        let Some(display_name) = self
             .core_state
             .files()
             .get(&id)
-            .map_or_else(|| id.to_string(), |file| file.path.clone());
+            .map(|file| file.path.clone())
+        else {
+            return;
+        };
         self.apply_core_event(CoreEvent::FileFailed {
             file_id: id.clone(),
             message: error.clone(),
@@ -931,11 +931,7 @@ impl App {
 
         for (file_id, source_url, core_failed) in package_files {
             source_urls.insert(source_url);
-            let retryable = core_failed
-                || self
-                    .visible_file_ref(&file_id)
-                    .is_some_and(|file| file.is_error());
-            if retryable {
+            if core_failed {
                 self.perform_retry_file_action(&file_id);
                 retried_file = true;
             }
@@ -1012,15 +1008,10 @@ impl App {
         });
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keeps the package verification decision and dispatch in one action"
-    )]
     pub(crate) fn perform_reverify_package_action(&mut self, package_id: PackageId) {
         type VerificationGroup = (
-            String,
             Vec<VerifyFileRequest>,
-            Vec<(FileId, VerificationTarget, VerificationOperationId, bool)>,
+            Vec<(FileId, VerificationOperationId, bool)>,
         );
         let mut skipped_stale_files = Vec::new();
         let files = self
@@ -1044,21 +1035,16 @@ impl App {
             })
             .collect::<Vec<_>>();
 
-        let mut request_keys: Vec<(&str, VerificationTarget)> = Vec::new();
-        for (_, source_url, _, target) in &files {
-            if !request_keys.iter().any(|(queued_url, queued_target)| {
-                *queued_url == source_url && *queued_target == *target
-            }) {
-                request_keys.push((source_url.as_str(), *target));
-            }
-        }
-        let verification_request_count = request_keys.len();
+        let distinct_request_count = files
+            .iter()
+            .map(|(_, source_url, _, target)| (source_url.as_str(), *target))
+            .collect::<rustc_hash::FxHashSet<_>>()
+            .len();
         let cancellation_sync_count = files
             .iter()
             .filter(|(_, _, is_downloading, _)| *is_downloading)
             .count();
-        let required_queue_slots =
-            verification_request_count.saturating_add(cancellation_sync_count);
+        let required_queue_slots = distinct_request_count.saturating_add(cancellation_sync_count);
         if self.url_tx.is_closed() || self.url_tx.capacity() < required_queue_slots {
             self.set_status(if self.url_tx.is_closed() {
                 "Verification unavailable: download worker is stopped"
@@ -1073,9 +1059,14 @@ impl App {
             self.refresh_visible_core_file(&file_id);
         }
 
-        let mut grouped_resume: Vec<VerificationGroup> = Vec::new();
-        let mut grouped_completed: Vec<VerificationGroup> = Vec::new();
+        if files.is_empty() {
+            self.set_status("No package file(s) have resume data to verify");
+            return;
+        }
 
+        let file_count = files.len();
+        let mut grouped: indexmap::IndexMap<(String, VerificationTarget), VerificationGroup> =
+            indexmap::IndexMap::with_capacity(distinct_request_count);
         for (file_id, source_url, is_downloading, target) in files {
             let next_attempt_id =
                 DownloadAttemptId::new(self.attempt_id(&file_id).raw().saturating_add(1));
@@ -1085,59 +1076,24 @@ impl App {
                 operation: Some(operation_id),
                 resume_attempt: (target == VerificationTarget::Resume).then_some(next_attempt_id),
             };
+            let group = grouped.entry((source_url, target)).or_default();
+            group.0.push(entry);
+            group.1.push((file_id, operation_id, is_downloading));
+        }
 
-            let grouped = if target == VerificationTarget::Completed {
-                &mut grouped_completed
-            } else {
-                &mut grouped_resume
-            };
-            if let Some((_, entries, members)) = grouped
-                .iter_mut()
-                .find(|(group_source_url, _, _)| group_source_url == &source_url)
-            {
-                entries.push(entry);
-                members.push((file_id, target, operation_id, is_downloading));
-            } else {
-                grouped.push((
+        for ((source_url, target), (files, members)) in grouped {
+            let outcome =
+                self.try_dispatch_request(crate::tui::event::DownloadRequest::VerifyFiles {
                     source_url,
-                    vec![entry],
-                    vec![(file_id, target, operation_id, is_downloading)],
-                ));
+                    target,
+                    files,
+                });
+            if !outcome.is_accepted() {
+                self.report_request_dispatch_failure(&outcome, "Verification");
+                return;
             }
-        }
-
-        let file_count = grouped_resume
-            .iter()
-            .chain(grouped_completed.iter())
-            .map(|(_, entries, _)| entries.len())
-            .sum::<usize>();
-        if file_count == 0 {
-            self.set_status("No package file(s) have resume data to verify");
-            return;
-        }
-        for (target, groups) in [
-            (VerificationTarget::Resume, grouped_resume),
-            (VerificationTarget::Completed, grouped_completed),
-        ] {
-            for (source_url, files, members) in groups {
-                let outcome =
-                    self.try_dispatch_request(crate::tui::event::DownloadRequest::VerifyFiles {
-                        source_url,
-                        target,
-                        files,
-                    });
-                if !outcome.is_accepted() {
-                    self.report_request_dispatch_failure(&outcome, "Verification");
-                    return;
-                }
-                for (file_id, member_target, operation_id, is_downloading) in members {
-                    self.begin_explicit_reverification(
-                        &file_id,
-                        member_target,
-                        operation_id,
-                        is_downloading,
-                    );
-                }
+            for (file_id, operation_id, is_downloading) in members {
+                self.begin_explicit_reverification(&file_id, target, operation_id, is_downloading);
             }
         }
         self.set_status(format!(
@@ -1178,14 +1134,6 @@ impl App {
         for file_id in file_ids {
             self.perform_reset_file_action(&file_id);
         }
-    }
-
-    pub(crate) fn perform_move_package_action(&mut self, package_id: PackageId, delta: isize) {
-        self.apply_core_command(CoreCommand::MovePackage { package_id, delta });
-    }
-
-    pub(crate) fn perform_move_file_action(&mut self, file_id: FileId, delta: isize) {
-        self.apply_core_command(CoreCommand::MoveFile { file_id, delta });
     }
 
     pub(crate) fn apply_config_update(
@@ -1280,9 +1228,11 @@ impl App {
             UiAction::ReverifyPackage(id) => self.perform_reverify_package_action(id),
             UiAction::ResetFile(id) => self.perform_reset_file_action(&id),
             UiAction::ResetPackage(id) => self.perform_reset_package_action(id),
-            UiAction::MoveFile { file_id, delta } => self.perform_move_file_action(file_id, delta),
+            UiAction::MoveFile { file_id, delta } => {
+                self.apply_core_command(CoreCommand::MoveFile { file_id, delta });
+            }
             UiAction::MovePackage { package_id, delta } => {
-                self.perform_move_package_action(package_id, delta);
+                self.apply_core_command(CoreCommand::MovePackage { package_id, delta });
             }
             UiAction::UpdateConfig {
                 chunks_per_file,

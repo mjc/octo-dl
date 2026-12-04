@@ -83,26 +83,34 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent, terminal_area: Rect) -> bool {
         return false;
     }
 
-    let list_inner = dashboard_layout(terminal_area).list_inner;
+    let layout = dashboard_layout(terminal_area);
+    let list_inner = layout.list_inner;
+    let pointer = ratatui::layout::Position::new(mouse.column, mouse.row);
     match mouse.kind {
-        MouseEventKind::ScrollUp if point_in_rect(list_inner, mouse.column, mouse.row) => {
+        MouseEventKind::ScrollUp if list_inner.contains(pointer) => {
             move_file_selection(app, -1);
             true
         }
-        MouseEventKind::ScrollDown if point_in_rect(list_inner, mouse.column, mouse.row) => {
+        MouseEventKind::ScrollDown if list_inner.contains(pointer) => {
             move_file_selection(app, 1);
             true
         }
         MouseEventKind::Down(MouseButton::Left) => {
-            if let Some(row) = list_row_at(app, mouse.column, mouse.row, terminal_area) {
+            if let Some(row) = layout.list_row_at(
+                mouse.column,
+                mouse.row,
+                app.file_list_state.offset(),
+                app.visible_row_count(),
+            ) {
                 app.file_list_state.select(Some(row));
-                let is_package = mouse.column == list_inner.x.saturating_add(1)
-                    && app.visible_rows_snapshot().as_slice().get(row).is_some_and(
-                        |row| match row {
-                            TuiRow::Package(_) => true,
-                            TuiRow::File { .. } => false,
-                        },
-                    );
+                let is_package =
+                    mouse.column == list_inner.x.saturating_add(1)
+                        && app.visible_rows_snapshot().as_ref().get(row).is_some_and(
+                            |row| match row {
+                                TuiRow::Package(_) => true,
+                                TuiRow::File { .. } => false,
+                            },
+                        );
                 if is_package {
                     toggle_selected_package(app);
                 }
@@ -113,22 +121,6 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent, terminal_area: Rect) -> bool {
         }
         _ => false,
     }
-}
-
-const fn point_in_rect(area: Rect, column: u16, row: u16) -> bool {
-    column >= area.x
-        && column < area.x.saturating_add(area.width)
-        && row >= area.y
-        && row < area.y.saturating_add(area.height)
-}
-
-fn list_row_at(app: &App, column: u16, row: u16, terminal_area: Rect) -> Option<usize> {
-    dashboard_layout(terminal_area).list_row_at(
-        column,
-        row,
-        app.file_list_state.offset(),
-        app.visible_row_count(),
-    )
 }
 
 pub(super) const fn request_quit(app: &mut App) {

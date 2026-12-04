@@ -60,9 +60,8 @@ impl AttachConfig {
     }
 }
 
-pub fn parse_loopback_addr(value: &str) -> Result<SocketAddr, String> {
-    crate::config::parse_loopback_addr(value)
-}
+#[cfg(test)]
+pub use crate::config::parse_loopback_addr;
 
 #[must_use]
 pub fn socket_host(addr: SocketAddr) -> String {
@@ -181,11 +180,7 @@ fn draw_attached_dashboard(
         .draw(|frame| {
             app.terminal_area = frame.area();
             if let Some(state) = &app.state {
-                let now = std::time::Instant::now();
-                if app.status.active_alert_at(now).is_none() {
-                    app.status.clear();
-                }
-                let alert = app.status.active_alert_at(now);
+                let alert = app.status.clear_expired_alert_at(std::time::Instant::now());
                 let chrome = match &app.mode {
                     AttachedMode::AddingUrls(input) => DashboardChrome {
                         url_input: input.value(),
@@ -641,15 +636,13 @@ fn handle_attached_key(
         if !read_only {
             match command {
                 super::input::DownloadKeyCommand::Retry => {
-                    let target_id = selected_id(app).map(str::to_owned);
-                    spawn_remote_action(remote_actions, "retry", target_id.as_deref(), app);
+                    spawn_selected_remote_action(remote_actions, "retry", app);
                 }
                 super::input::DownloadKeyCommand::Reset => {
                     open_attached_confirmation(app, AttachedConfirmationKind::Reset);
                 }
                 super::input::DownloadKeyCommand::Reverify => {
-                    let target_id = selected_id(app).map(str::to_owned);
-                    spawn_remote_action(remote_actions, "reverify", target_id.as_deref(), app);
+                    spawn_selected_remote_action(remote_actions, "reverify", app);
                 }
             }
         }
@@ -802,11 +795,10 @@ fn submit_attached_urls(
     text: &str,
     app: &mut AttachedDashboard,
 ) {
-    if attached_read_only(app) {
-        set_attached_status(app, "Connected dashboard is read-only".to_string());
-        return;
-    }
     if text.trim().is_empty() {
+        if attached_read_only(app) {
+            set_attached_status(app, "Connected dashboard is read-only".to_string());
+        }
         return;
     }
     remote_actions.spawn_post(
@@ -825,11 +817,8 @@ fn submit_attached_urls(
 }
 
 fn toggle_attached_overwrite(remote_actions: &mut RemoteActionTarget, app: &mut AttachedDashboard) {
-    if attached_read_only(app) {
-        set_attached_status(app, "Connected dashboard is read-only".to_string());
-        return;
-    }
     let Some(state) = app.state.as_ref() else {
+        set_attached_status(app, "Connected dashboard is read-only".to_string());
         return;
     };
     let force_overwrite = !state.config.force_overwrite;
@@ -890,6 +879,22 @@ fn selected_id(app: &AttachedDashboard) -> Option<&str> {
     }
 }
 
+fn spawn_selected_remote_action(
+    remote_actions: &mut RemoteActionTarget,
+    action: &'static str,
+    app: &mut AttachedDashboard,
+) {
+    let Some(body) = selected_id(app).map(|id| serde_json::json!({ "id": id })) else {
+        if attached_read_only(app) {
+            set_attached_status(app, "Connected dashboard is read-only".to_string());
+        } else {
+            set_attached_status(app, "Select a row first".to_string());
+        }
+        return;
+    };
+    spawn_remote_action_body(remote_actions, action, Some(body), app);
+}
+
 fn spawn_remote_action(
     remote_actions: &mut RemoteActionTarget,
     action: &'static str,
@@ -904,8 +909,17 @@ fn spawn_remote_action(
         }
         return;
     }
-    let pending_status = format!("Sending {action}");
     let body = id.map(|id| serde_json::json!({ "id": id }));
+    spawn_remote_action_body(remote_actions, action, body, app);
+}
+
+fn spawn_remote_action_body(
+    remote_actions: &mut RemoteActionTarget,
+    action: &'static str,
+    body: Option<serde_json::Value>,
+    app: &mut AttachedDashboard,
+) {
+    let pending_status = format!("Sending {action}");
     remote_actions.spawn_post(
         action,
         body,

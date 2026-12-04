@@ -218,7 +218,7 @@ impl DashboardTotals {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct DashboardMetrics {
     pub cpu_usage: f32,
     pub memory_rss: u64,
@@ -506,10 +506,10 @@ impl AttachedDashboard {
                 selected_row.and_then(|selected| state.rows.iter().position(|row| *row == selected))
             {
                 self.list_state.select(Some(index));
-            } else if let Some(index) = previous_index {
-                self.list_state.select(Some(index));
-                clamp_selection(&mut self.list_state, state.rows.len());
             } else {
+                if let Some(index) = previous_index {
+                    self.list_state.select(Some(index));
+                }
                 clamp_selection(&mut self.list_state, state.rows.len());
             }
         }
@@ -573,6 +573,15 @@ fn apply_attached_package_expansion(
     while let Some(row) = existing.next() {
         match row {
             DashboardRow::Package { package_id } => {
+                let override_state = overrides.get(&package_id).copied();
+                let mut package = state
+                    .packages
+                    .iter_mut()
+                    .find(|package| package.id == package_id);
+                let has_package_files = package
+                    .as_ref()
+                    .is_some_and(|package| !package.file_ids.is_empty());
+                let mut has_server_children = false;
                 let mut server_children = Vec::new();
                 while let Some(DashboardRow::File {
                     package_id: Some(child_id),
@@ -581,18 +590,19 @@ fn apply_attached_package_expansion(
                     && child_id == &package_id
                 {
                     if let Some(DashboardRow::File { file_id, .. }) = existing.next() {
-                        server_children.push(file_id);
+                        has_server_children = true;
+                        if override_state != Some(ExpansionOverride::Collapsed)
+                            && !has_package_files
+                        {
+                            server_children.push(file_id);
+                        }
                     }
                 }
-                let open = match overrides.get(&package_id).copied() {
+                let open = match override_state {
                     Some(ExpansionOverride::Expanded) => true,
                     Some(ExpansionOverride::Collapsed) => false,
-                    None => !server_children.is_empty(),
+                    None => has_server_children,
                 };
-                let mut package = state
-                    .packages
-                    .iter_mut()
-                    .find(|package| package.id == package_id);
                 if let Some(package) = package.as_deref_mut() {
                     package.expanded = open;
                 }

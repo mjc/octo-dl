@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 
 use ratatui::style::{Color, Style};
 use ratatui::text::Span;
+use smallvec::SmallVec;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{DashboardActivityCounts, DashboardView, byte_label_width, push_byte_label};
@@ -48,7 +49,7 @@ pub(super) fn aggregate_progress_label_view<V: DashboardView + ?Sized>(
     }
     label.clear();
     let _ = write!(label, "{pct}%  {transfer}");
-    truncate_end(&label, max_width)
+    truncate_end_cow_owned(Cow::Owned(label), max_width).into_owned()
 }
 
 fn aggregate_transfer_label_view<V: DashboardView + ?Sized>(
@@ -103,8 +104,8 @@ pub(super) fn fit_status_segments<'a>(
     status: Option<Cow<'a, str>>,
     error: Option<Cow<'a, str>>,
     width: usize,
-) -> Vec<StatusSegment<'a>> {
-    let mut segments: Vec<(StatusSegmentKind, Cow<'a, str>)> = Vec::with_capacity(3);
+) -> SmallVec<[StatusSegment<'a>; 3]> {
+    let mut segments: SmallVec<[(StatusSegmentKind, Cow<'a, str>); 3]> = SmallVec::new();
     if let Some(text) = authenticated.filter(|text| !text.is_empty()) {
         segments.push((StatusSegmentKind::Authenticated, Cow::Borrowed(text)));
     }
@@ -116,7 +117,7 @@ pub(super) fn fit_status_segments<'a>(
     }
     loop {
         if segments.is_empty() || width == 0 {
-            return Vec::new();
+            return SmallVec::new();
         }
 
         let separator_width = 3_usize.saturating_mul(segments.len().saturating_sub(1));
@@ -156,20 +157,21 @@ pub(super) fn fit_status_segments<'a>(
         }
 
         if active_budgets.iter().any(|&budget| budget > 0) {
-            let mut next = Vec::with_capacity(segments.len());
-            for (segment, budget) in segments.into_iter().zip(budgets) {
-                if budget > 0 {
-                    next.push(segment);
-                }
-            }
-            segments = next;
+            let mut idx = 0;
+            segments.retain(|_| {
+                let keep = budgets[idx] > 0;
+                idx += 1;
+                keep
+            });
         } else {
             segments.remove(0);
         }
     }
 }
 
-pub(super) fn status_spans(segments: Vec<StatusSegment<'_>>) -> Vec<Span<'_>> {
+pub(super) fn status_spans<'a>(
+    segments: impl IntoIterator<Item = StatusSegment<'a>>,
+) -> Vec<Span<'a>> {
     segments
         .into_iter()
         .enumerate()

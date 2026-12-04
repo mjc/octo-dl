@@ -130,7 +130,7 @@ enum RequestedFiles {
 #[derive(Clone)]
 struct QueuedDownload {
     file_id: FileId,
-    resolved: ResolvedUrl,
+    resolved: Arc<ResolvedUrl>,
     item: crate::OwnedDownloadItem,
     attempt_id: DownloadAttemptId,
 }
@@ -144,13 +144,6 @@ impl QueuedDownload {
             size: self.item.node.size(),
             accounting,
             origin: self.resolved.file_origin(),
-        }
-    }
-
-    fn complete_event(&self) -> DownloadEvent {
-        DownloadEvent::FileComplete {
-            id: self.file_id.clone(),
-            attempt_id: self.attempt_id,
         }
     }
 }
@@ -176,7 +169,7 @@ impl CollectedBatch {
         self.queued_items.len() + self.completed_items.len()
     }
 
-    fn emit_events(&self, event_tx: &DownloadEventSender) {
+    fn emit_events(&mut self, event_tx: &DownloadEventSender) {
         let _ = event_tx.send(DownloadEvent::FilesCollected {
             total: self.file_total(),
             skipped: self.skipped_count,
@@ -197,18 +190,21 @@ impl CollectedBatch {
         }
     }
 
-    fn emit_completed_file_events(&self, event_tx: &DownloadEventSender) {
-        for item in &self.completed_items {
+    fn emit_completed_file_events(&mut self, event_tx: &DownloadEventSender) {
+        for item in self.completed_items.drain(..) {
             let _ = event_tx.send(DownloadEvent::FileQueued(
                 item.queued_event(FileAccounting::Preexisting),
             ));
-            let _ = event_tx.send(item.complete_event());
+            let _ = event_tx.send(DownloadEvent::FileComplete {
+                id: item.file_id,
+                attempt_id: item.attempt_id,
+            });
         }
     }
 
-    fn emit_url_resolved_events(&self, event_tx: &DownloadEventSender) {
-        for url in &self.successful_submitted_urls {
-            let _ = event_tx.send(DownloadEvent::UrlResolved { url: url.clone() });
+    fn emit_url_resolved_events(&mut self, event_tx: &DownloadEventSender) {
+        for url in self.successful_submitted_urls.drain(..) {
+            let _ = event_tx.send(DownloadEvent::UrlResolved { url });
         }
     }
 }
@@ -358,7 +354,8 @@ impl SchedulerState {
                     self.pending_queue.push_back(file_id.clone());
                 }
             }
-            self.desired_pending = file_ids.into_iter().collect();
+            self.desired_pending
+                .extend(file_ids.into_iter().skip(current_len));
             return;
         }
         self.desired_pending = file_ids.into_iter().collect();
@@ -422,7 +419,6 @@ impl SchedulerState {
             .map(super::super::core::model::FileId::as_str)
             .collect::<HashSet<_, FxBuildHasher>>();
         for file_id in file_ids {
-            let active = self.has_active_download(file_id);
             if let Some(entry) = self.entries.get_mut(file_id) {
                 if let Some(download) = entry.download.take() {
                     paused.push(download);
@@ -430,9 +426,6 @@ impl SchedulerState {
                 entry.resume_priority = false;
             }
             self.prune_if_empty(file_id);
-            if !active {
-                self.desired_pending.shift_remove(file_id);
-            }
         }
         let entries = &self.entries;
         self.desired_pending.retain(|file_id| {
@@ -544,10 +537,10 @@ struct FileProgress {
 }
 
 impl FileProgress {
-    fn event_target(&self) -> super::event::FileEventTarget<'_> {
+    const fn event_target(&self) -> super::event::FileEventTarget<'_> {
         super::event::FileEventTarget {
             tx: &self.tx,
-            id: self.id.clone(),
+            id: std::borrow::Cow::Borrowed(&self.id),
             attempt_id: self.attempt_id,
         }
     }
@@ -878,27 +871,7 @@ fn queue_download_request_events(request: &DownloadRequest, tx: &DownloadEventSe
                 file_ids.len()
             )));
         }
-        DownloadRequest::VerifyFiles {
-            target: VerificationTarget::Resume,
-            files,
-            ..
-        } => {
-            let _ = tx.send(DownloadEvent::StatusMessage(format!(
-                "Reverifying {} file(s)...",
-                files.len()
-            )));
-        }
-        DownloadRequest::VerifyFiles {
-            target: VerificationTarget::Completed,
-            files,
-            ..
-        } => {
-            let _ = tx.send(DownloadEvent::StatusMessage(format!(
-                "Verifying {} completed file(s)...",
-                files.len()
-            )));
-        }
-        DownloadRequest::SyncPendingOrder { .. } => {}
+        DownloadRequest::VerifyFiles { .. } | DownloadRequest::SyncPendingOrder { .. } => {}
     }
 }
 
@@ -916,7 +889,7 @@ async fn handle_download_request(
         DownloadRequest::SubmitUrl { .. } | DownloadRequest::ResumeFileIds { .. } => {
             queue_download_request_events(&request, tx);
             let resolved = resolve_download_requests(
-                std::slice::from_ref(&request),
+                [request],
                 DownloadAttemptId::new(0),
                 &runtime.http,
                 &runtime.dlc_cache,
@@ -927,7 +900,7 @@ async fn handle_download_request(
             if task_cancellation.is_cancelled() {
                 return false;
             }
-            let collected = collect_batch(&resolved, &runtime.downloader, tx).await;
+            let mut collected = collect_batch(&resolved, &runtime.downloader, tx).await;
             collected.emit_events(tx);
             scheduler.register_resolved_batch(collected);
             true
@@ -1023,12 +996,6 @@ async fn handle_reverify_request(
         task_cancellation,
     )
     .await;
-    scheduler.clear_resume_priority_file_ids(
-        paused
-            .iter()
-            .map(|download| &download.file_id)
-            .filter(|file_id| !reverified_ids.contains(*file_id)),
-    );
     scheduler.unpause_downloads(paused);
     scheduler.clear_resume_priority_file_ids(
         file_ids
@@ -1037,29 +1004,59 @@ async fn handle_reverify_request(
     );
 }
 
+trait NodeFetcher: Sync {
+    fn fetch(
+        &self,
+        source: &ResolvedUrl,
+    ) -> impl Future<Output = Result<mega::Nodes, String>> + Send;
+}
+
+struct LiveNodeFetcher<'a>(&'a Arc<reqwest::Client>);
+
+impl NodeFetcher for LiveNodeFetcher<'_> {
+    async fn fetch(&self, source: &ResolvedUrl) -> Result<mega::Nodes, String> {
+        fetch_node_set(source, self.0).await
+    }
+}
+
+#[cfg(test)]
+struct TestNodeFetcher<F>(F);
+
+#[cfg(test)]
+impl<F, Fut> NodeFetcher for TestNodeFetcher<F>
+where
+    F: Fn(&str) -> Fut + Sync,
+    Fut: Future<Output = Result<mega::Nodes, String>> + Send,
+{
+    async fn fetch(&self, source: &ResolvedUrl) -> Result<mega::Nodes, String> {
+        (self.0)(&source.source_url).await
+    }
+}
+
 /// Resolves download requests (including DLC files) into MEGA URLs.
 async fn resolve_download_requests(
-    requests: &[DownloadRequest],
+    requests: impl IntoIterator<Item = DownloadRequest>,
     submission_attempt_id: DownloadAttemptId,
     http: &Arc<reqwest::Client>,
     dlc_cache: &Arc<DlcKeyCache>,
     tx: &DownloadEventSender,
     task_cancellation: &CancellationToken,
 ) -> Vec<FetchedNodeSet> {
-    resolve_download_requests_with_fetch(
+    resolve_download_requests_with_fetcher(
         requests,
         submission_attempt_id,
         http,
         dlc_cache,
         tx,
         task_cancellation,
-        |source| async move { fetch_node_set(&source, http).await },
+        &LiveNodeFetcher(http),
     )
     .await
 }
 
+#[cfg(test)]
 async fn resolve_download_requests_with_fetch<F, Fut>(
-    requests: &[DownloadRequest],
+    requests: impl IntoIterator<Item = DownloadRequest>,
     submission_attempt_id: DownloadAttemptId,
     http: &Arc<reqwest::Client>,
     dlc_cache: &Arc<DlcKeyCache>,
@@ -1068,9 +1065,30 @@ async fn resolve_download_requests_with_fetch<F, Fut>(
     fetch: F,
 ) -> Vec<FetchedNodeSet>
 where
-    F: Fn(ResolvedUrl) -> Fut,
-    Fut: Future<Output = Result<mega::Nodes, String>>,
+    F: Fn(&str) -> Fut + Sync,
+    Fut: Future<Output = Result<mega::Nodes, String>> + Send,
 {
+    resolve_download_requests_with_fetcher(
+        requests,
+        submission_attempt_id,
+        http,
+        dlc_cache,
+        tx,
+        task_cancellation,
+        &TestNodeFetcher(fetch),
+    )
+    .await
+}
+
+async fn resolve_download_requests_with_fetcher<F: NodeFetcher>(
+    requests: impl IntoIterator<Item = DownloadRequest>,
+    submission_attempt_id: DownloadAttemptId,
+    http: &Arc<reqwest::Client>,
+    dlc_cache: &Arc<DlcKeyCache>,
+    tx: &DownloadEventSender,
+    task_cancellation: &CancellationToken,
+    fetcher: &F,
+) -> Vec<FetchedNodeSet> {
     let mut by_source: IndexMap<
         String,
         (RequestedFiles, HashMap<FileId, DownloadAttemptId>, bool),
@@ -1080,53 +1098,64 @@ where
         match request {
             DownloadRequest::SubmitUrl { url, attempt_ids } => {
                 by_source
-                    .entry(url.clone())
+                    .entry(url)
                     .and_modify(|entry| {
                         entry.0 = RequestedFiles::All;
-                        entry.1.clone_from(attempt_ids);
+                        entry.1.clone_from(&attempt_ids);
                         entry.2 = true;
                     })
-                    .or_insert_with(|| (RequestedFiles::All, attempt_ids.clone(), true));
+                    .or_insert_with(|| (RequestedFiles::All, attempt_ids, true));
             }
             DownloadRequest::ResumeFileIds {
                 source_url,
                 file_ids,
                 attempt_ids,
-            } => {
-                let entry = by_source.entry(source_url.clone()).or_insert_with(|| {
-                    (RequestedFiles::Only(IndexSet::new()), HashMap::new(), false)
-                });
-                match &mut entry.0 {
-                    RequestedFiles::Only(existing) => {
-                        existing.extend(file_ids.iter().cloned());
-                    }
-                    RequestedFiles::All => {
-                        // A submit request for this URL takes precedence and should force all
-                        // files to be resolved.
-                    }
+            } => match by_source.entry(source_url) {
+                indexmap::map::Entry::Vacant(slot) => {
+                    slot.insert((
+                        RequestedFiles::Only(file_ids.into_iter().collect()),
+                        attempt_ids,
+                        false,
+                    ));
                 }
-                entry.1.extend(
-                    attempt_ids
-                        .iter()
-                        .map(|(id, attempt)| (id.clone(), *attempt)),
-                );
-            }
+                indexmap::map::Entry::Occupied(mut slot) => {
+                    let entry = slot.get_mut();
+                    match &mut entry.0 {
+                        RequestedFiles::Only(existing) => {
+                            existing.extend(file_ids);
+                        }
+                        RequestedFiles::All => {
+                            // A submit request for this URL takes precedence and should force all
+                            // files to be resolved.
+                        }
+                    }
+                    entry.1.extend(attempt_ids);
+                }
+            },
             DownloadRequest::VerifyFiles { .. } | DownloadRequest::SyncPendingOrder { .. } => {}
         }
     }
 
     let mut resolved = Vec::new();
-    for (submitted_url, (file_ids, attempt_ids, emit_url_resolved)) in by_source {
+    for (submitted_url, (mut file_ids, mut attempt_ids, emit_url_resolved)) in by_source {
         let sources = tokio::select! {
             () = task_cancellation.cancelled() => break,
             sources = resolve_submitted_url(&submitted_url, http, dlc_cache, tx) => sources,
         };
-        for source in sources {
-            let requested_files = file_ids.clone();
-            let requested_attempt_ids = attempt_ids.clone();
+        let mut sources = sources.into_iter().peekable();
+        while let Some(source) = sources.next() {
+            let is_last = sources.peek().is_none();
+            let (requested_files, requested_attempt_ids) = if is_last {
+                (
+                    std::mem::replace(&mut file_ids, RequestedFiles::All),
+                    std::mem::take(&mut attempt_ids),
+                )
+            } else {
+                (file_ids.clone(), attempt_ids.clone())
+            };
             let nodes = tokio::select! {
                 () = task_cancellation.cancelled() => return resolved,
-                result = fetch(source.clone()) => match result {
+                result = fetcher.fetch(&source) => match result {
                     Ok(nodes) => Some(nodes),
                     Err(error) => {
                         let _ = tx.send(DownloadEvent::ScopeError {
@@ -1688,7 +1717,7 @@ async fn fetch_node_set(
 }
 
 struct TuiCandidateMeta {
-    resolved: ResolvedUrl,
+    resolved: Option<Arc<ResolvedUrl>>,
     file_id: FileId,
     attempt_id: DownloadAttemptId,
 }
@@ -1753,14 +1782,17 @@ fn build_pure_tui_sources(
                 .copied()
                 .unwrap_or(DownloadAttemptId::new(0));
             Some(TuiCandidateMeta {
-                resolved: node_set.resolved.clone(),
+                resolved: None,
                 file_id,
                 attempt_id,
             })
         });
+        let mut package_resolved = node_set.resolved.clone();
+        package_resolved.package_id = Some(pure.package_id);
+        package_resolved.package_display_name = Some(pure.package_display_name.clone());
+        let package_resolved = Arc::new(package_resolved);
         for candidate in &mut pure.candidates {
-            candidate.meta.resolved.package_id = Some(pure.package_id);
-            candidate.meta.resolved.package_display_name = Some(pure.package_display_name.clone());
+            candidate.meta.resolved = Some(Arc::clone(&package_resolved));
         }
         pure.candidates = order_candidates_by_request(pure.candidates, &node_set.requested_files);
         pure_sources.push(pure);
@@ -1802,7 +1834,9 @@ fn into_queued_download(
     let crate::download::InspectedCandidate { item, meta } = candidate;
     QueuedDownload {
         file_id: meta.file_id,
-        resolved: meta.resolved,
+        resolved: meta
+            .resolved
+            .expect("collected TUI candidate should carry its package origin"),
         attempt_id: meta.attempt_id,
         item: item.into_owned(),
     }
@@ -1897,7 +1931,7 @@ fn resolve_requested_file_id(
 #[cfg(test)]
 fn visible_downloads(
     items: Vec<crate::OwnedDownloadItem>,
-    resolved: &ResolvedUrl,
+    resolved: &Arc<ResolvedUrl>,
     requested_files: &RequestedFiles,
     requested_attempt_ids: &HashMap<FileId, DownloadAttemptId>,
     _submission_attempt_id: DownloadAttemptId,
@@ -1919,7 +1953,7 @@ fn visible_downloads(
                 .unwrap_or(DownloadAttemptId::new(0));
             QueuedDownload {
                 file_id,
-                resolved: resolved.clone(),
+                resolved: Arc::clone(resolved),
                 attempt_id,
                 item,
             }

@@ -37,8 +37,8 @@ impl SessionAdapter {
                 !remove
             });
         }
-        rebuild_packages(session)?;
-        remove_orphaned_urls(session, &removed_source_urls)
+        remove_orphaned_urls(session, &removed_source_urls);
+        rebuild_packages(session)
     }
 
     pub(super) fn meta(session: &SessionSnapshot) -> SessionMeta {
@@ -74,15 +74,14 @@ impl SessionAdapter {
 
         session.packages = restart
             .state
-            .packages()
-            .values()
-            .map(|package| crate::core::PackageSnapshot {
+            .iter_packages_with_files()
+            .into_iter()
+            .map(|(package, files)| crate::core::PackageSnapshot {
                 id: package.id,
                 key: package.key.clone(),
                 display_name: package.display_name.clone(),
-                files: restart
-                    .state
-                    .package_files(&package.id)
+                files: files
+                    .into_iter()
                     .map(Self::snapshot_file_from_state)
                     .collect(),
                 error: package.error.clone(),
@@ -306,12 +305,9 @@ fn rebuild_packages(session: &mut SessionSnapshot) -> Result<(), String> {
     validate_snapshot(session).map_err(|error| error.to_string())
 }
 
-fn remove_orphaned_urls(
-    session: &mut SessionSnapshot,
-    candidate_urls: &HashSet<String>,
-) -> Result<(), String> {
+fn remove_orphaned_urls(session: &mut SessionSnapshot, candidate_urls: &HashSet<String>) {
     if candidate_urls.is_empty() {
-        return Ok(());
+        return;
     }
 
     let referenced_urls: HashSet<&str> = session
@@ -323,7 +319,6 @@ fn remove_orphaned_urls(
     session.urls.retain(|entry| {
         !candidate_urls.contains(&entry.url) || referenced_urls.contains(entry.url.as_str())
     });
-    rebuild_packages(session)
 }
 
 #[cfg(test)]

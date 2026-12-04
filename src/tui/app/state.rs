@@ -16,8 +16,10 @@ const fn session_is_empty(session: &SessionSnapshot) -> bool {
 }
 use crate::tui::visible;
 
+#[cfg(test)]
+use super::FileEntry;
 use super::persistence::{SESSION_SAVE_DEBOUNCE, SessionPersistenceError};
-use super::{App, FileEntry, FileStatus, SessionAdapter};
+use super::{App, FileStatus, SessionAdapter, TransientRow};
 use crate::tui::event::DownloadRequest;
 
 #[derive(Clone, Copy)]
@@ -31,28 +33,28 @@ pub enum VisibleFileStatusRef<'a> {
 #[derive(Clone, Copy)]
 pub enum VisibleFileRef<'a> {
     Core(&'a FileState),
-    Overlay(&'a FileEntry),
+    Overlay(&'a TransientRow),
 }
 
 impl<'a> VisibleFileRef<'a> {
     pub(crate) const fn id(&self) -> &'a FileId {
         match self {
             Self::Core(file) => &file.id,
-            Self::Overlay(file) => &file.id,
+            Self::Overlay(row) => &row.file().id,
         }
     }
 
     pub(crate) fn name(&self) -> &'a str {
         match self {
             Self::Core(file) => &file.path,
-            Self::Overlay(file) => &file.name,
+            Self::Overlay(row) => &row.file().name,
         }
     }
 
     pub(crate) const fn size(&self) -> u64 {
         match self {
             Self::Core(file) => file.size,
-            Self::Overlay(file) => file.size,
+            Self::Overlay(row) => row.file().size,
         }
     }
 
@@ -62,14 +64,14 @@ impl<'a> VisibleFileRef<'a> {
                 FileLifecycle::Complete => file.size,
                 _ => visible_completed_bytes_for_display(file),
             },
-            Self::Overlay(file) => file.downloaded,
+            Self::Overlay(row) => row.file().downloaded,
         }
     }
 
     pub(crate) fn network_downloaded(&self) -> u64 {
         match self {
             Self::Core(file) => App::core_file_network_downloaded(file),
-            Self::Overlay(file) => file.downloaded,
+            Self::Overlay(row) => row.file().downloaded,
         }
     }
 
@@ -83,7 +85,7 @@ impl<'a> VisibleFileRef<'a> {
                 FileLifecycle::Complete => VisibleFileStatusRef::Complete,
                 FileLifecycle::Failed { message } => VisibleFileStatusRef::Error(message),
             },
-            Self::Overlay(file) => match &file.status {
+            Self::Overlay(row) => match &row.file().status {
                 FileStatus::Queued => VisibleFileStatusRef::Queued,
                 FileStatus::Downloading => VisibleFileStatusRef::Downloading,
                 FileStatus::Complete => VisibleFileStatusRef::Complete,
@@ -95,7 +97,7 @@ impl<'a> VisibleFileRef<'a> {
     pub(crate) const fn is_downloading(&self) -> bool {
         match self {
             Self::Core(file) => file.lifecycle.is_downloading(),
-            Self::Overlay(file) => file.status.is_downloading(),
+            Self::Overlay(row) => row.file().status.is_downloading(),
         }
     }
 
@@ -109,7 +111,7 @@ impl<'a> VisibleFileRef<'a> {
                 | FileLifecycle::Complete
                 | FileLifecycle::Failed { .. } => false,
             },
-            Self::Overlay(file) => match file.status {
+            Self::Overlay(row) => match row.file().status {
                 FileStatus::Queued => true,
                 FileStatus::Downloading | FileStatus::Complete | FileStatus::Error(_) => false,
             },
@@ -126,14 +128,14 @@ impl<'a> VisibleFileRef<'a> {
                 | FileLifecycle::Verifying { .. }
                 | FileLifecycle::Complete => false,
             },
-            Self::Overlay(file) => file.status.is_error(),
+            Self::Overlay(row) => row.file().status.is_error(),
         }
     }
 
     pub(crate) fn error_message(&self) -> Option<&'a str> {
         match self {
             Self::Core(file) => file.lifecycle.failure_message(),
-            Self::Overlay(file) => match &file.status {
+            Self::Overlay(row) => match &row.file().status {
                 FileStatus::Error(message) => Some(message.as_str()),
                 FileStatus::Queued | FileStatus::Downloading | FileStatus::Complete => None,
             },
@@ -151,7 +153,7 @@ impl<'a> VisibleFileRef<'a> {
                 FileLifecycle::Complete => FileStatus::Complete,
                 FileLifecycle::Failed { message } => FileStatus::Error(message.clone()),
             },
-            Self::Overlay(file) => file.status.clone(),
+            Self::Overlay(row) => row.file().status.clone(),
         }
     }
 
@@ -165,7 +167,7 @@ impl<'a> VisibleFileRef<'a> {
                 downloaded: self.downloaded(),
                 status: self.status(),
             },
-            Self::Overlay(file) => file.clone(),
+            Self::Overlay(row) => row.file().clone(),
         }
     }
 }
@@ -335,9 +337,7 @@ impl App {
         if let Some(core_file) = self.core_state.files().get(file_id) {
             return Some(VisibleFileRef::Core(core_file));
         }
-        self.overlay_files
-            .get(file_id)
-            .map(|row| VisibleFileRef::Overlay(row.file()))
+        self.overlay_files.get(file_id).map(VisibleFileRef::Overlay)
     }
 
     #[cfg(test)]
@@ -354,7 +354,7 @@ impl App {
                 self.overlay_files
                     .iter()
                     .filter(|(id, _)| !self.core_state.files().contains_key(*id))
-                    .map(|(_, row)| VisibleFileRef::Overlay(row.file())),
+                    .map(|(_, row)| VisibleFileRef::Overlay(row)),
             )
     }
 
@@ -482,12 +482,22 @@ impl App {
                 }
                 CoreEffect::EnqueueUrlResolution { url } => {
                     let outcome = self.try_dispatch_request(DownloadRequest::SubmitUrl {
-                        url: url.clone(),
+                        url,
                         attempt_ids: self.attempt_ids_snapshot(),
                     });
                     if !outcome.is_accepted() {
-                        self.pending_url_submissions.insert(url);
                         self.report_request_dispatch_failure(&outcome, "URL submission");
+                        if let RequestDispatchOutcome::Backpressured(DownloadRequest::SubmitUrl {
+                            url,
+                            ..
+                        })
+                        | RequestDispatchOutcome::Closed(DownloadRequest::SubmitUrl {
+                            url,
+                            ..
+                        }) = outcome
+                        {
+                            self.pending_url_submissions.insert(url);
+                        }
                     }
                 }
                 CoreEffect::DeleteOutputArtifacts { path } => {
@@ -527,23 +537,40 @@ impl App {
     }
 
     fn flush_pending_url_submissions(&mut self) {
-        let pending = self
-            .pending_url_submissions
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>();
-        for url in pending {
-            match self.try_dispatch_request(DownloadRequest::SubmitUrl {
-                url: url.clone(),
-                attempt_ids: self.attempt_ids_snapshot(),
-            }) {
-                RequestDispatchOutcome::Accepted => {
-                    self.pending_url_submissions.remove(&url);
+        if self.pending_url_submissions.is_empty() {
+            return;
+        }
+        let mut attempt_ids = Some(self.attempt_ids_snapshot());
+        let pending = std::mem::take(&mut self.pending_url_submissions);
+        let mut iter = pending.into_iter().peekable();
+        while let Some(url) = iter.next() {
+            let request_attempts = if iter.peek().is_none() {
+                attempt_ids
+                    .take()
+                    .expect("final pending URL submission takes attempt snapshot")
+            } else {
+                attempt_ids
+                    .as_ref()
+                    .expect("attempt snapshot remains until final pending URL")
+                    .clone()
+            };
+            let outcome = self.try_dispatch_request(DownloadRequest::SubmitUrl {
+                url,
+                attempt_ids: request_attempts,
+            });
+            if !outcome.is_accepted() {
+                self.report_request_dispatch_failure(&outcome, "URL submission");
+                if let RequestDispatchOutcome::Backpressured(DownloadRequest::SubmitUrl {
+                    url,
+                    ..
+                })
+                | RequestDispatchOutcome::Closed(DownloadRequest::SubmitUrl { url, .. }) =
+                    outcome
+                {
+                    self.pending_url_submissions.insert(url);
                 }
-                outcome => {
-                    self.report_request_dispatch_failure(&outcome, "URL submission");
-                    break;
-                }
+                self.pending_url_submissions.extend(iter);
+                break;
             }
         }
     }
@@ -557,11 +584,16 @@ impl App {
         &mut self,
         queued_file_map: &mut IndexMap<String, Vec<FileId>>,
     ) {
-        for (source_url, file_ids) in queued_file_map.iter_mut() {
+        if queued_file_map.is_empty() {
+            return;
+        }
+        let mut retained = IndexMap::new();
+        for (source_url, file_ids) in queued_file_map.drain(..) {
             if file_ids.is_empty() {
                 continue;
             }
-            if self.pending_url_submissions.contains(source_url) {
+            if self.pending_url_submissions.contains(&source_url) {
+                retained.insert(source_url, file_ids);
                 continue;
             }
             let attempt_ids = file_ids
@@ -572,17 +604,28 @@ impl App {
                 })
                 .collect();
             let outcome = self.try_dispatch_request(DownloadRequest::ResumeFileIds {
-                source_url: source_url.clone(),
-                file_ids: file_ids.clone(),
+                source_url,
+                file_ids,
                 attempt_ids,
             });
-            if outcome.is_accepted() {
-                file_ids.clear();
-            } else {
+            if !outcome.is_accepted() {
                 self.report_request_dispatch_failure(&outcome, "File download");
+                if let RequestDispatchOutcome::Backpressured(DownloadRequest::ResumeFileIds {
+                    source_url,
+                    file_ids,
+                    ..
+                })
+                | RequestDispatchOutcome::Closed(DownloadRequest::ResumeFileIds {
+                    source_url,
+                    file_ids,
+                    ..
+                }) = outcome
+                {
+                    retained.insert(source_url, file_ids);
+                }
             }
         }
-        queued_file_map.retain(|_, file_ids| !file_ids.is_empty());
+        *queued_file_map = retained;
     }
 
     fn sync_scheduler_pending_order(&mut self, should_sync_pending: bool) {
@@ -1009,13 +1052,17 @@ impl App {
         }
     }
 
+    fn activate_session_meta(&mut self, session: &SessionSnapshot) {
+        self.core_state.session_meta = SessionAdapter::meta(session);
+        self.session_active = true;
+    }
+
     fn persist_session_now(&mut self, session: SessionSnapshot, path: std::path::PathBuf) {
         #[cfg(test)]
         {
             self.session_persist_count += 1;
         }
-        self.core_state.session_meta = SessionAdapter::meta(&session);
-        self.session_active = true;
+        self.activate_session_meta(&session);
         self.session_persistence.save(session, path);
     }
 
@@ -1036,8 +1083,7 @@ impl App {
             return false;
         };
         if session_is_empty(&session) {
-            self.core_state.session_meta = SessionAdapter::meta(&session);
-            self.session_active = true;
+            self.activate_session_meta(&session);
             self.pending_core_state_session_persistence = false;
             self.pending_session_persistence = Some(super::PendingSessionPersistence::Remove(path));
             return true;
@@ -1047,8 +1093,7 @@ impl App {
             Some(super::PendingSessionPersistence::SaveCurrent { queued_at, .. }) => queued_at,
             _ => Instant::now(),
         };
-        self.core_state.session_meta = SessionAdapter::meta(&session);
-        self.session_active = true;
+        self.activate_session_meta(&session);
         self.pending_core_state_session_persistence = false;
         self.pending_session_persistence = Some(super::PendingSessionPersistence::SaveCurrent {
             queued_at,
@@ -1067,8 +1112,7 @@ impl App {
             return false;
         };
         if session_is_empty(&session) {
-            self.core_state.session_meta = SessionAdapter::meta(&session);
-            self.session_active = true;
+            self.activate_session_meta(&session);
             #[cfg(test)]
             {
                 self.session_persist_count += 1;

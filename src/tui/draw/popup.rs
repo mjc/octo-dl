@@ -32,12 +32,12 @@ pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
         .split(inner);
 
     let fields = [
-        ("Email", app.login.email(), false),
-        ("Password", app.login.password(), true),
-        ("MFA (optional)", app.login.mfa(), false),
+        (" Email ", app.login.email(), false),
+        (" Password ", app.login.password(), true),
+        (" MFA (optional) ", app.login.mfa(), false),
     ];
 
-    for (index, (label, value, masked)) in fields.iter().enumerate() {
+    for (index, (title, value, masked)) in fields.iter().enumerate() {
         let is_active = app.login.active_field == LoginField::ALL[index];
         let style = if is_active {
             Style::default().fg(Color::Yellow)
@@ -61,7 +61,7 @@ pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
         let input = Paragraph::new(display_value)
             .block(
                 Block::default()
-                    .title(format!(" {label} "))
+                    .title(*title)
                     .borders(Borders::ALL)
                     .border_style(style),
             )
@@ -145,53 +145,44 @@ pub(super) fn draw_config_popup(frame: &mut ratatui::Frame, app: &App) {
         .constraints([Constraint::Min(4), Constraint::Length(3)])
         .split(inner);
 
-    let rows: Vec<Row> = ConfigField::ALL
-        .iter()
-        .map(|field| {
-            let is_active = app.config.active_field == *field;
-            let style = if is_active {
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD)
+    let rows = ConfigField::ALL.iter().map(|field| {
+        let is_active = app.config.active_field == *field;
+        let style = if is_active {
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::White)
+        };
+
+        let value: Cow<'static, str> = match field {
+            ConfigField::ChunksPerFile => Cow::Owned(app.config.config.chunks_per_file.to_string()),
+            ConfigField::MegaChunksPerRequest => {
+                Cow::Owned(app.config.config.mega_chunks_per_request.to_string())
+            }
+            ConfigField::ConcurrentFiles => {
+                Cow::Owned(app.config.config.concurrent_files.to_string())
+            }
+            ConfigField::ForceOverwrite => Cow::Borrowed(if app.config.config.force_overwrite {
+                "Yes"
             } else {
-                Style::default().fg(Color::White)
-            };
+                "No"
+            }),
+            ConfigField::CleanupOnError => Cow::Borrowed(if app.config.config.cleanup_on_error {
+                "Yes"
+            } else {
+                "No"
+            }),
+        };
 
-            let value: Cow<'static, str> = match field {
-                ConfigField::ChunksPerFile => {
-                    Cow::Owned(app.config.config.chunks_per_file.to_string())
-                }
-                ConfigField::MegaChunksPerRequest => {
-                    Cow::Owned(app.config.config.mega_chunks_per_request.to_string())
-                }
-                ConfigField::ConcurrentFiles => {
-                    Cow::Owned(app.config.config.concurrent_files.to_string())
-                }
-                ConfigField::ForceOverwrite => {
-                    Cow::Borrowed(if app.config.config.force_overwrite {
-                        "Yes"
-                    } else {
-                        "No"
-                    })
-                }
-                ConfigField::CleanupOnError => {
-                    Cow::Borrowed(if app.config.config.cleanup_on_error {
-                        "Yes"
-                    } else {
-                        "No"
-                    })
-                }
-            };
-
-            let marker = if is_active { ">" } else { " " };
-            Row::new([
-                Cell::from(marker),
-                Cell::from(field.label()),
-                Cell::from(value),
-            ])
-            .style(style)
-        })
-        .collect();
+        let marker = if is_active { ">" } else { " " };
+        Row::new([
+            Cell::from(marker),
+            Cell::from(field.label()),
+            Cell::from(value),
+        ])
+        .style(style)
+    });
 
     let table = Table::new(
         rows,
@@ -228,7 +219,8 @@ pub(super) fn draw_sort_popup(frame: &mut ratatui::Frame, app: &App) {
         .constraints([Constraint::Min(5), Constraint::Length(1)])
         .split(inner);
 
-    let mut rows: Vec<Row> = SortKey::ALL
+    let direction_active = app.sort.active_field == SortField::Direction;
+    let rows = SortKey::ALL
         .iter()
         .map(|key| {
             let active = app.sort.active_field == SortField::Key(*key);
@@ -247,22 +239,20 @@ pub(super) fn draw_sort_popup(frame: &mut ratatui::Frame, app: &App) {
             ])
             .style(style)
         })
-        .collect();
-    let direction_active = app.sort.active_field == SortField::Direction;
-    rows.push(
-        Row::new([
-            Cell::from(if direction_active { ">" } else { " " }),
-            Cell::from(" "),
-            Cell::from(format!("Direction: {}", app.sort.direction.label())),
-        ])
-        .style(if direction_active {
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(Color::White)
-        }),
-    );
+        .chain(std::iter::once(
+            Row::new([
+                Cell::from(if direction_active { ">" } else { " " }),
+                Cell::from(" "),
+                Cell::from(format!("Direction: {}", app.sort.direction.label())),
+            ])
+            .style(if direction_active {
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::White)
+            }),
+        ));
 
     let table = Table::new(
         rows,
@@ -311,40 +301,32 @@ pub(in crate::tui) fn draw_confirm_dialog(frame: &mut ratatui::Frame, prompt: St
     );
 }
 
+fn confirm_file_name<'a>(app: &'a App, id: &'a crate::core::FileId) -> &'a str {
+    app.visible_file_ref(id)
+        .map_or(id.as_str(), |file| file.name())
+}
+
+fn confirm_package_name<'a>(app: &'a App, id: &crate::core::PackageId) -> Cow<'a, str> {
+    app.core_state.packages().get(id).map_or_else(
+        || Cow::Owned(id.to_string()),
+        |package| Cow::Borrowed(package.display_name.as_str()),
+    )
+}
+
 pub(super) fn draw_confirm_popup(frame: &mut ratatui::Frame, app: &App) {
     let (action, target, name): (&str, &str, Cow<'_, str>) = match &app.popup {
-        Popup::Confirm(ConfirmAction::DeleteFile(id)) => (
-            "Delete",
-            "file",
-            app.visible_file_ref(id).map_or_else(
-                || Cow::Borrowed(id.as_str()),
-                |file| Cow::Borrowed(file.name()),
-            ),
-        ),
-        Popup::Confirm(ConfirmAction::DeletePackage(id)) => (
-            "Delete",
-            "package",
-            app.core_state.packages().get(id).map_or_else(
-                || Cow::Owned(id.to_string()),
-                |package| Cow::Borrowed(package.display_name.as_str()),
-            ),
-        ),
-        Popup::Confirm(ConfirmAction::ResetFile(id)) => (
-            "Reset",
-            "file",
-            app.visible_file_ref(id).map_or_else(
-                || Cow::Borrowed(id.as_str()),
-                |file| Cow::Borrowed(file.name()),
-            ),
-        ),
-        Popup::Confirm(ConfirmAction::ResetPackage(id)) => (
-            "Reset",
-            "package",
-            app.core_state.packages().get(id).map_or_else(
-                || Cow::Owned(id.to_string()),
-                |package| Cow::Borrowed(package.display_name.as_str()),
-            ),
-        ),
+        Popup::Confirm(ConfirmAction::DeleteFile(id)) => {
+            ("Delete", "file", Cow::Borrowed(confirm_file_name(app, id)))
+        }
+        Popup::Confirm(ConfirmAction::DeletePackage(id)) => {
+            ("Delete", "package", confirm_package_name(app, id))
+        }
+        Popup::Confirm(ConfirmAction::ResetFile(id)) => {
+            ("Reset", "file", Cow::Borrowed(confirm_file_name(app, id)))
+        }
+        Popup::Confirm(ConfirmAction::ResetPackage(id)) => {
+            ("Reset", "package", confirm_package_name(app, id))
+        }
         _ => ("Confirm", "item", Cow::Borrowed("")),
     };
 

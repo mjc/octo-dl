@@ -219,25 +219,26 @@ async fn resubmitted_deleted_download_uses_current_file_attempt_through_request_
         queue_download_request_events(&request, &event_tx);
         let cancellation = CancellationToken::new();
         let resolved = resolve_download_requests_with_fetch(
-            &[request],
+            [request],
             DownloadAttemptId::new(0),
             &http,
             &cache,
             &event_tx,
             &cancellation,
-            |source| {
+            |source_url| {
                 let downloader = &downloader;
+                let url = source_url.to_string();
                 async move {
                     downloader
                         .client()
-                        .fetch_public_nodes(&source.source_url)
+                        .fetch_public_nodes(&url)
                         .await
                         .map_err(|error| error.to_string())
                 }
             },
         )
         .await;
-        let batch = collect_batch(&resolved, &downloader, &event_tx).await;
+        let mut batch = collect_batch(&resolved, &downloader, &event_tx).await;
         assert_eq!(batch.queued_items.len(), 1);
         let item = batch.queued_items[0].clone();
         let id = item.file_id.clone();
@@ -365,7 +366,7 @@ async fn start_pending_downloads_registers_token_under_uuid_file_id() {
     let mut scheduler = SchedulerState::new();
     let queued = QueuedDownload {
         file_id: remote_id.clone(),
-        resolved: ResolvedUrl::direct(&source_url),
+        resolved: Arc::new(ResolvedUrl::direct(&source_url)),
         attempt_id,
         item: crate::OwnedDownloadItem {
             node,
@@ -442,7 +443,7 @@ async fn url_submission_attempt_is_not_used_as_a_new_file_attempt() {
 
     let queued = visible_downloads(
         vec![item],
-        &ResolvedUrl::direct(&fixture.public_url()),
+        &Arc::new(ResolvedUrl::direct(&fixture.public_url())),
         &RequestedFiles::All,
         &HashMap::new(),
         crate::tui::event::DownloadAttemptId::new(1),
@@ -552,7 +553,7 @@ async fn finishing_old_attempt_keeps_newer_resolved_download_available() {
     let file_id = FileId::from("payload.bin");
     let replacement = QueuedDownload {
         file_id: file_id.clone(),
-        resolved: ResolvedUrl::direct("https://mega.nz/file/retry"),
+        resolved: Arc::new(ResolvedUrl::direct("https://mega.nz/file/retry")),
         item: crate::OwnedDownloadItem {
             path: file_id.to_string(),
             node,
@@ -694,7 +695,7 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
         dlc_cache: Arc::new(DlcKeyCache::new()),
         concurrent_files: 1,
     };
-    let resolved = ResolvedUrl::direct(&fixture.public_url());
+    let resolved = Arc::new(ResolvedUrl::direct(&fixture.public_url()));
     let failed_path = output_dir.join("failed.bin").to_string_lossy().into_owned();
     let succeeding_path = output_dir
         .join("succeeding.bin")
@@ -702,7 +703,7 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
         .into_owned();
     let failed = QueuedDownload {
         file_id: failed_path.clone().into(),
-        resolved: resolved.clone(),
+        resolved: Arc::clone(&resolved),
         item: crate::OwnedDownloadItem {
             path: failed_path.clone(),
             node: node.clone(),

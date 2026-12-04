@@ -8,22 +8,16 @@ pub(super) fn retry_selected(app: &mut App) {
         Some(TuiRow::Package(package_id)) => {
             app.handle_ui_action(UiAction::RetryPackage(package_id));
         }
-        Some(TuiRow::File { file_id, .. })
-            if app
-                .visible_file_ref(&file_id)
-                .is_some_and(|file| file.is_error()) =>
-        {
-            match app.retry_target(&file_id) {
-                Some(super::super::app::RetryTarget::Url(url)) => {
-                    app.handle_ui_action(UiAction::RetryUrl(url));
-                }
-                Some(super::super::app::RetryTarget::File(file_id)) => {
-                    app.handle_ui_action(UiAction::RetryFile(file_id));
-                }
-                None => {}
+        Some(TuiRow::File { file_id, .. }) => match app.retry_target(&file_id) {
+            Some(super::super::app::RetryTarget::Url(url)) => {
+                app.handle_ui_action(UiAction::RetryUrl(url));
             }
-        }
-        Some(TuiRow::File { .. }) | None => {}
+            Some(super::super::app::RetryTarget::File(file_id)) => {
+                app.handle_ui_action(UiAction::RetryFile(file_id));
+            }
+            None => {}
+        },
+        None => {}
     }
 }
 

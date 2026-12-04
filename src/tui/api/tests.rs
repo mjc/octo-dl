@@ -1,7 +1,7 @@
 use super::super::app::{SharedAppState, UiAction};
 use super::super::dashboard::{
     DashboardFileRow, DashboardFileStatus, DashboardPackageRow, DashboardUiMode,
-    DownloadDashboardState, SharedDashboardSnapshot, TargetIndex,
+    DownloadDashboardState, SharedDashboardSnapshot, TargetIndex, TargetMatch,
 };
 use super::super::event::{DownloadEvent, DownloadEventSender};
 use super::helpers::{self, infer_host, require_api_key};
@@ -276,7 +276,7 @@ mod property_tests {
             let resolved = selection::resolve_action_target(&state, None, Some(&target_name))
                 .expect("unique file name should resolve");
 
-            prop_assert_eq!(resolved, ActionTarget::File(expected));
+            prop_assert_eq!(resolved, TargetMatch::File(expected));
         }
 
         #[test]
@@ -335,11 +335,11 @@ mod property_tests {
                 .expect("package lookup should succeed");
             prop_assert_eq!(
                 by_name,
-                ActionTarget::Package(package_id(&target_slug, &target_source_url))
+                TargetMatch::Package(package_id(&target_slug, &target_source_url))
             );
             prop_assert_eq!(
                 by_id,
-                ActionTarget::Package(package_id(&target_slug, &target_source_url))
+                TargetMatch::Package(package_id(&target_slug, &target_source_url))
             );
         }
 
@@ -463,7 +463,7 @@ fn resolve_action_target_matches_explicit_file_id() {
     let target = selection::resolve_action_target(&state, Some("file-id"), None)
         .expect("explicit id should resolve");
 
-    assert_eq!(target, ActionTarget::File("file-id".into()));
+    assert_eq!(target, TargetMatch::File("file-id".into()));
 }
 
 #[test]
@@ -474,7 +474,7 @@ fn resolve_action_target_reports_all_lookup_cases() {
 
     let target = selection::resolve_action_target(&state, None, Some("unique.mkv"))
         .expect("unique name should resolve");
-    assert_eq!(target, ActionTarget::File("one".into()));
+    assert_eq!(target, TargetMatch::File("one".into()));
 
     let missing =
         selection::resolve_action_target(&state, None, None).expect_err("missing selector");
@@ -497,7 +497,7 @@ fn resolve_action_target_matches_package_rows() {
         r#"{{"packages":[{{"id":"{package_id_str}","source_url":"https://mega.nz/folder/pkg","display_name":"Package"}},{{"id":"{other_package_id_str}","source_url":"https://mega.nz/folder/other","display_name":"Other"}}],"files":[]}}"#
     ));
 
-    let expected = ActionTarget::Package(package_id("pkg", "https://mega.nz/folder/pkg"));
+    let expected = TargetMatch::Package(package_id("pkg", "https://mega.nz/folder/pkg"));
     let by_id = selection::resolve_action_target(&state, Some(&package_id_str), None)
         .expect("package lookup should succeed");
     assert_eq!(by_id, expected);
@@ -974,7 +974,7 @@ fn transient_url_id_resolves_to_its_file_action_target() {
     assert_eq!(
         selection::resolve_action_target(&state, Some(url), None)
             .expect("transient URL ID should resolve unambiguously"),
-        ActionTarget::File(url.to_string().into())
+        TargetMatch::File(url.to_string().into())
     );
 }
 
@@ -1002,7 +1002,7 @@ fn transient_url_name_resolves_to_its_file_action_target() {
     assert_eq!(
         selection::resolve_action_target(&state, None, Some("transient"))
             .expect("transient URL name should resolve to its file"),
-        ActionTarget::File(url.to_string().into())
+        TargetMatch::File(url.to_string().into())
     );
 }
 
@@ -1270,7 +1270,7 @@ fn resolve_action_target_uses_target_index_without_decoding_postcard() {
     assert_eq!(
         selection::resolve_action_target(&state, None, Some("file.mkv"))
             .expect("lookup should use target index directly"),
-        ActionTarget::File("file-id".into())
+        TargetMatch::File("file-id".into())
     );
 }
 

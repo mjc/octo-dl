@@ -64,28 +64,36 @@ fn bookmarklet_href(fallback_origin: &str, requires_api_key: bool) -> String {
     } else {
         ""
     };
-    let origin_js = serde_json::to_string(fallback_origin).unwrap_or_else(|_| "\"\"".to_string());
-    let script = format!(
-        "javascript:void(function(){{var page=document.documentElement.outerHTML;var selected=window.getSelection().toString();var h={origin_js};var headers={{'Content-Type':'application/json'}};{auth_prompt}fetch(h+'/api/parse',{{method:'POST',headers:headers,body:JSON.stringify({{page:page,fallback:selected}})}}).then(function(r){{if(!r.ok){{return r.text().then(function(t){{throw new Error('HTTP '+r.status+(t?': '+t:''))}})}}return r.json()}}).then(function(d){{if(d.count>0){{alert('Sent '+d.count+' URL(s) to octo-dl')}}else{{alert('No URLs found on this page')}}}}).catch(function(e){{alert('Error: '+e)}})}})()"
-    );
     // Browsers URL-decode javascript: URIs before executing JS; encode `%` so
     // literal `%22` sequences in an origin string cannot break out of `var h=...`.
-    script.replace('%', "%25")
+    let origin_js = serde_json::to_string(fallback_origin)
+        .unwrap_or_else(|_| "\"\"".to_string())
+        .replace('%', "%25");
+    format!(
+        "javascript:void(function(){{var page=document.documentElement.outerHTML;var selected=window.getSelection().toString();var h={origin_js};var headers={{'Content-Type':'application/json'}};{auth_prompt}fetch(h+'/api/parse',{{method:'POST',headers:headers,body:JSON.stringify({{page:page,fallback:selected}})}}).then(function(r){{if(!r.ok){{return r.text().then(function(t){{throw new Error('HTTP '+r.status+(t?': '+t:''))}})}}return r.json()}}).then(function(d){{if(d.count>0){{alert('Sent '+d.count+' URL(s) to octo-dl')}}else{{alert('No URLs found on this page')}}}}).catch(function(e){{alert('Error: '+e)}})}})()"
+    )
+}
+
+fn escape_html(value: &str, escape_quotes: bool) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' if escape_quotes => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn html_escape_attr(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+    escape_html(value, true)
 }
 
 fn html_escape_text(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+    escape_html(value, false)
 }
 
 #[cfg(test)]
