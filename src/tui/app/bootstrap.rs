@@ -128,7 +128,6 @@ impl App {
             saved_mega_session: None,
             last_user_activity: Instant::now(),
             url_input: tui_input::Input::default(),
-            url_input_active: false,
             filter: super::FilterState::new(),
             inspector_open: false,
             inspector_tab: crate::tui::dashboard::InspectorTab::Overview,
@@ -301,11 +300,7 @@ impl App {
         let AuthState::Deferred { fallback, deadline } = self.auth else {
             return false;
         };
-        if Instant::now() < deadline
-            || self.url_input_active
-            || self.filter.editing
-            || self.popup != Popup::None
-        {
+        if Instant::now() < deadline || self.filter.editing || self.popup != Popup::None {
             return false;
         }
         self.auth = AuthState::Unauthenticated;

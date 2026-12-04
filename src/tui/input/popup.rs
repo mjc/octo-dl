@@ -9,6 +9,7 @@ pub(super) fn handle_popup_input(app: &mut App, key: KeyEvent) -> bool {
         return false;
     }
     if app.popup != Popup::Login
+        && app.popup != Popup::AddDownload
         && key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
@@ -49,6 +50,10 @@ pub(super) fn handle_popup_input(app: &mut App, key: KeyEvent) -> bool {
         }
         Popup::Inspector => {
             handle_inspector_popup_input(app, key);
+            true
+        }
+        Popup::AddDownload => {
+            super::handle_url_input(app, key);
             true
         }
         Popup::None => false,

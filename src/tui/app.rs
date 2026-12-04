@@ -102,9 +102,8 @@ pub(super) struct App {
     pub(super) auth: AuthState,
     pub(super) saved_mega_session: Option<SavedMegaSession>,
     pub(super) last_user_activity: Instant,
-    // URL input (top bar)
+    // URL input (Add Download modal)
     pub(super) url_input: tui_input::Input,
-    pub(super) url_input_active: bool,
     // Filter tabs + search query
     pub(super) filter: FilterState,
     // Bottom / overlay item inspector

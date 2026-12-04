@@ -67,14 +67,10 @@ impl DashboardLayout {
 }
 
 pub(super) fn dashboard_layout(area: Rect) -> DashboardLayout {
-    dashboard_layout_with_options(area, false, false)
+    dashboard_layout_with_options(area, false)
 }
 
-pub(super) fn dashboard_layout_with_options(
-    area: Rect,
-    url_prompt_active: bool,
-    inspector_open: bool,
-) -> DashboardLayout {
+pub(super) fn dashboard_layout_with_options(area: Rect, inspector_open: bool) -> DashboardLayout {
     let narrow = area.width <= NARROW_WIDTH_THRESHOLD;
     if area.width == 0 || area.height == 0 {
         return DashboardLayout {
@@ -94,14 +90,10 @@ pub(super) fn dashboard_layout_with_options(
         };
     }
 
-    let progress_height = if url_prompt_active {
-        3
-    } else {
-        u16::from(area.height >= 4)
-    };
+    let progress_height = u16::from(area.height >= 4);
     let header_rule_height = u16::from(area.height >= 7);
-    let tabs_height = u16::from(!url_prompt_active && area.height >= 9);
-    let tabs_rule_height = u16::from(!url_prompt_active && area.height >= 11);
+    let tabs_height = u16::from(area.height >= 9);
+    let tabs_rule_height = u16::from(area.height >= 11);
     let table_header_height = u16::from(area.height >= 12);
     let show_inspector_drawer = inspector_open && !narrow && area.height >= 18;
     let inspector_rule_height = u16::from(show_inspector_drawer);
@@ -467,9 +459,6 @@ pub fn dashboard_state_to_postcard(
 }
 
 pub struct DashboardChrome<'a> {
-    pub url_input: &'a str,
-    pub url_input_cursor: usize,
-    pub url_input_active: bool,
     pub status_override: Option<&'a str>,
     pub filter_tab: FilterTab,
     pub filter_counts: FilterCounts,
@@ -484,9 +473,6 @@ impl DashboardChrome<'_> {
     #[must_use]
     pub const fn browsing() -> Self {
         Self {
-            url_input: "",
-            url_input_cursor: 0,
-            url_input_active: false,
             status_override: None,
             filter_tab: FilterTab::All,
             filter_counts: FilterCounts {

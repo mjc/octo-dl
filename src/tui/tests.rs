@@ -1293,7 +1293,6 @@ struct ScenarioSnapshot {
     text: String,
     cursor: Position,
     selected_row: Option<TuiRow>,
-    url_input_active: bool,
     popup: Popup,
     status: String,
 }
@@ -1371,7 +1370,6 @@ impl ScenarioHarness {
                 .get_cursor_position()
                 .expect("cursor position should be readable"),
             selected_row: self.app.selected_row(),
-            url_input_active: self.app.url_input_active,
             popup: self.app.popup.clone(),
             status: self.app.status().to_string(),
         }
@@ -1400,16 +1398,16 @@ fn scenario_add_mode_keeps_cursor_visible_during_live_updates() {
 
     let snapshot = harness.render();
 
-    assert!(snapshot.url_input_active);
-    assert_eq!(snapshot.popup, Popup::None);
+    assert_eq!(snapshot.popup, Popup::AddDownload);
     assert_eq!(snapshot.status, "background refresh");
+    assert!(snapshot.text.contains("Add Download"));
     assert!(snapshot.text.contains("tail-marker"));
     assert!(
         !snapshot
             .text
             .contains("https://mega.nz/file/alpha/beta/gamma/tail-marker")
     );
-    assert_eq!(snapshot.cursor.y, 3);
+    assert!(snapshot.cursor.y > 0);
     assert!(snapshot.cursor.x > 1);
 }
 

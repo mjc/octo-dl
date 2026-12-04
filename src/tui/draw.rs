@@ -7,13 +7,13 @@ mod popup;
 use crate::core::PackageStatus;
 
 pub use self::dashboard::draw_dashboard;
-use self::dashboard::truncate_end;
 #[cfg(test)]
 use self::dashboard::{
     TableColumns, TableLayoutMode, byte_label_width, dashboard_status_line_view,
     render_app_file_row, render_byte_label, render_package_name, render_truncated_text, text_width,
 };
-pub(super) use self::popup::draw_confirm_dialog;
+use self::dashboard::{draw_inspector_popup, truncate_end};
+pub(super) use self::popup::{draw_add_download_popup, draw_confirm_dialog};
 use super::app::{App, Popup};
 #[cfg(test)]
 use super::dashboard::DashboardChrome;
@@ -31,11 +31,19 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         Popup::Help => popup::draw_help_popup(frame),
         Popup::ErrorDetail(ref message) => popup::draw_error_detail_popup(frame, message),
         Popup::Inspector => {
-            dashboard::draw_inspector_popup(
+            draw_inspector_popup(
                 frame,
                 app,
                 app.inspector_tab,
                 app.file_list_state.selected(),
+            );
+        }
+        Popup::AddDownload => {
+            popup::draw_add_download_popup(
+                frame,
+                app.url_input.value(),
+                app.url_input.cursor(),
+                app.config.config.path.as_deref().unwrap_or("."),
             );
         }
     }
@@ -528,7 +536,7 @@ mod tests {
 
         let rendered = render_text(&mut app);
 
-        assert!(!rendered.contains("Add URL(s):"));
+        assert!(!rendered.contains("Add Download"));
         assert!(rendered.contains("0%"));
         assert!(rendered.contains("a:add"));
         assert!(rendered.contains("/:filter"));
@@ -539,13 +547,14 @@ mod tests {
     #[test]
     fn draw_main_shows_url_editing_mode() {
         let mut app = test_app();
-        app.url_input_active = true;
+        app.popup = Popup::AddDownload;
         app.url_input = tui_input::Input::from("https://mega.nz/file/test");
 
         let rendered = render_text(&mut app);
 
-        assert!(rendered.contains("Add URL(s): editing"));
+        assert!(rendered.contains("Add Download"));
         assert!(rendered.contains("https://mega.nz/file/test"));
+        assert!(rendered.contains("Detected: [MEGA] 1 valid target"));
         assert!(rendered.contains("enter:add"));
         assert!(rendered.contains("esc:cancel"));
         assert!(!rendered.contains("q:quit"));
@@ -554,18 +563,18 @@ mod tests {
     #[test]
     fn draw_main_swaps_url_input_back_to_progress_when_editing_ends() {
         let mut app = test_app();
-        app.url_input_active = true;
+        app.popup = Popup::AddDownload;
         app.url_input = tui_input::Input::from("https://mega.nz/file/test");
 
         let editing = render_text(&mut app);
-        assert!(editing.contains("Add URL(s): editing"));
+        assert!(editing.contains("Add Download"));
         assert!(editing.contains("https://mega.nz/file/test"));
 
-        app.url_input_active = false;
+        app.popup = Popup::None;
         app.url_input.reset();
 
         let command_mode = render_text(&mut app);
-        assert!(!command_mode.contains("Add URL(s):"));
+        assert!(!command_mode.contains("Add Download"));
         assert!(!command_mode.contains("https://mega.nz/file/test"));
         assert!(command_mode.contains("0%"));
         assert!(command_mode.contains("a:add"));
@@ -691,7 +700,7 @@ mod tests {
     fn draw_main_narrow_url_mode_keeps_escape_visible() {
         let (tx, _rx) = DownloadEventSender::channel();
         let mut app = App::new(9723, tx, true);
-        app.url_input_active = true;
+        app.popup = Popup::AddDownload;
 
         let backend = TestBackend::new(16, 16);
         let mut terminal = Terminal::new(backend).expect("terminal should initialize");

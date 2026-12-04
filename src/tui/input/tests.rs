@@ -90,7 +90,7 @@ fn app_with_files(count: usize) -> App {
 }
 
 fn activate_url_input(app: &mut App) {
-    app.url_input_active = true;
+    app.popup = Popup::AddDownload;
     app.url_input.handle(InputRequest::GoToEnd);
 }
 
@@ -157,7 +157,7 @@ fn handle_main_input_esc_clears_url_when_nonempty() {
     handle_input(&mut app, key(KeyCode::Esc));
     assert!(!app.should_quit);
     assert!(app.url_input.value().is_empty());
-    assert!(!app.url_input_active);
+    assert_eq!(app.popup, Popup::None);
 }
 
 #[test]
@@ -1492,7 +1492,7 @@ fn handle_paste_appends_to_url_input() {
     let mut app = test_app();
     handle_paste(&mut app, "https://mega.nz/file/abc");
     assert_eq!(app.url_input.value(), "https://mega.nz/file/abc");
-    assert!(app.url_input_active);
+    assert_eq!(app.popup, Popup::AddDownload);
 }
 
 #[test]
@@ -1500,7 +1500,7 @@ fn handle_paste_replaces_newlines() {
     let mut app = test_app();
     handle_paste(&mut app, "url1\nurl2\r\nurl3");
     assert_eq!(app.url_input.value(), "url1 url2  url3");
-    assert!(app.url_input_active);
+    assert_eq!(app.popup, Popup::AddDownload);
 }
 
 #[test]
@@ -1673,12 +1673,34 @@ fn handle_main_input_url_submit() {
     handle_input(&mut app, key(KeyCode::Enter));
 
     assert!(app.url_input.value().is_empty());
-    assert!(!app.url_input_active);
+    assert_eq!(app.popup, Popup::None);
     let received = url_rx.try_recv().unwrap();
     assert_eq!(
         received,
         DownloadRequest::SubmitUrl {
             url: "https://mega.nz/file/test123".to_string(),
+            attempt_ids: std::collections::HashMap::new(),
+        }
+    );
+}
+
+#[test]
+fn handle_main_input_ctrl_p_submits_add_download_modal_paused() {
+    let mut app = test_app();
+    let (url_tx, mut url_rx) = mpsc::channel(64);
+    app.url_tx = url_tx;
+    app.url_input = tui_input::Input::from("https://mega.nz/file/paused123");
+    activate_url_input(&mut app);
+
+    handle_input(&mut app, ctrl_key(KeyCode::Char('p')));
+
+    assert!(app.paused);
+    assert!(app.url_input.value().is_empty());
+    assert_eq!(app.popup, Popup::None);
+    assert_eq!(
+        url_rx.try_recv().unwrap(),
+        DownloadRequest::SubmitUrl {
+            url: "https://mega.nz/file/paused123".to_string(),
             attempt_ids: std::collections::HashMap::new(),
         }
     );
@@ -1713,7 +1735,7 @@ fn handle_main_input_empty_url_submit_sets_guidance_status() {
 
     assert_eq!(app.status(), "Enter a URL or press Esc to cancel");
     assert_eq!(app.url_input.value(), "   ");
-    assert!(app.url_input_active);
+    assert_eq!(app.popup, Popup::AddDownload);
 }
 
 #[test]
@@ -1726,7 +1748,7 @@ fn handle_main_input_invalid_url_submit_sets_error_status() {
 
     assert_eq!(app.status(), "No valid URLs found in input");
     assert_eq!(app.url_input.value(), "not a mega url");
-    assert!(app.url_input_active);
+    assert_eq!(app.popup, Popup::AddDownload);
 }
 
 #[test]

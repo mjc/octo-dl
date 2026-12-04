@@ -1,10 +1,12 @@
 use std::fmt::Write as _;
 
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Position, Rect};
+use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, ListState, Paragraph};
+#[cfg(test)]
+use ratatui::widgets::{Block, Borders};
+use ratatui::widgets::{ListState, Paragraph};
 
 #[cfg(test)]
 use crate::format::decimal_str;
@@ -33,10 +35,9 @@ pub(in crate::tui::draw) use status::dashboard_status_line_view;
 use status::{StatusSegmentKind, fit_status_segments, status_line_policy};
 use status::{
     aggregate_progress_label_view, controls_label_view,
-    dashboard_status_line_view_with_counts_and_override, focused_url_input_view,
-    truncate_prefix_by_width,
+    dashboard_status_line_view_with_counts_and_override, truncate_prefix_by_width,
 };
-pub(in crate::tui::draw) use status::{text_width, truncate_end};
+pub(in crate::tui::draw) use status::{focused_url_input_view, text_width, truncate_end};
 #[cfg(test)]
 pub(in crate::tui::draw) use table::{TableColumns, TableLayoutMode};
 use table::{render_file_row, render_package_row, render_table_header, render_tabs_bar};
@@ -47,9 +48,8 @@ use view::{DashboardFileStatusView, DashboardFileView};
 pub(in crate::tui::draw) fn draw_interactive_dashboard(frame: &mut Frame, app: &mut App) {
     app.ensure_visible_rows_cache();
     app.last_terminal_width = frame.area().width;
-    let url_input_active = app.popup == Popup::None && app.url_input_active;
-    let inspector_open = app.popup == Popup::None && app.inspector_open && !url_input_active;
-    let layout = dashboard_layout_with_options(frame.area(), url_input_active, inspector_open);
+    let inspector_open = app.popup == Popup::None && app.inspector_open;
+    let layout = dashboard_layout_with_options(frame.area(), inspector_open);
     let row_count = app.cached_visible_rows().len();
     let viewport = sync_list_viewport(
         &mut app.file_list_state,
@@ -57,9 +57,6 @@ pub(in crate::tui::draw) fn draw_interactive_dashboard(frame: &mut Frame, app: &
         usize::from(layout.list.height),
     );
     let chrome = DashboardChrome {
-        url_input: app.url_input.value(),
-        url_input_cursor: app.url_input.cursor(),
-        url_input_active: app.url_input_active,
         status_override: None,
         filter_tab: app.filter.tab,
         filter_counts: app.filter_counts(),
@@ -78,9 +75,8 @@ pub fn draw_dashboard(
     chrome: &DashboardChrome<'_>,
     list_state: &mut ListState,
 ) {
-    let url_input_active = state.popup == Popup::None && chrome.url_input_active;
-    let inspector_open = state.popup == Popup::None && chrome.inspector_open && !url_input_active;
-    let layout = dashboard_layout_with_options(frame.area(), url_input_active, inspector_open);
+    let inspector_open = state.popup == Popup::None && chrome.inspector_open;
+    let layout = dashboard_layout_with_options(frame.area(), inspector_open);
     let viewport = sync_list_viewport(
         list_state,
         state.rows.len(),
@@ -126,17 +122,9 @@ fn draw_dashboard_view<V: DashboardView + ?Sized>(
     render_header(frame, view, activity_counts, layout.header, layout.narrow);
     render_hairline(frame, layout.header_rule);
 
-    let show_url_input = *view.popup() == Popup::None && chrome.url_input_active;
-    if show_url_input {
-        render_dashboard_url_input(frame, chrome, layout.progress);
-    } else {
-        render_aggregate_progress(frame, view, activity_counts, layout.progress, layout.narrow);
-    }
-
-    if !show_url_input {
-        render_tabs_bar(frame, view, chrome, layout.tabs, layout.narrow);
-        render_hairline(frame, layout.tabs_rule);
-    }
+    render_aggregate_progress(frame, view, activity_counts, layout.progress, layout.narrow);
+    render_tabs_bar(frame, view, chrome, layout.tabs, layout.narrow);
+    render_hairline(frame, layout.tabs_rule);
     render_table_header(frame, layout.table_header, layout.narrow);
 
     let filter_active = chrome.filter_tab != FilterTab::All || !chrome.filter_query.is_empty();
@@ -375,30 +363,6 @@ pub(super) fn draw_dashboard_file_list(
     let viewport = sync_list_viewport(list_state, state.rows.len(), visible_height);
     let narrow = area.width <= NARROW_WIDTH_THRESHOLD;
     draw_dashboard_list_view(frame, state, viewport, area, narrow, false);
-}
-
-fn render_dashboard_url_input(frame: &mut Frame, chrome: &DashboardChrome<'_>, area: Rect) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let url_block = Block::default()
-        .title(" Add URL(s): editing ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Yellow));
-    let url_inner = url_block.inner(area);
-    let (url_value, cursor_col) =
-        focused_url_input_view(chrome.url_input, chrome.url_input_cursor, url_inner.width);
-    frame.render_widget(
-        Paragraph::new(url_value)
-            .block(url_block)
-            .style(Style::default().fg(Color::White)),
-        area,
-    );
-    if let Some(cursor_col) = cursor_col
-        && url_inner.height > 0
-    {
-        frame.set_cursor_position(Position::new(url_inner.x + cursor_col, url_inner.y));
-    }
 }
 
 fn draw_dashboard_list_view<V: DashboardView + ?Sized>(

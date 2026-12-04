@@ -90,6 +90,7 @@ pub enum Popup {
     Help,
     ErrorDetail(String),
     Inspector,
+    AddDownload,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

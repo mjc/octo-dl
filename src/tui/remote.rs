@@ -199,22 +199,24 @@ fn draw_attached_dashboard(
             app.terminal_area = frame.area();
             if let Some(state) = &app.state {
                 let alert = app.status.clear_expired_alert_at(std::time::Instant::now());
-                let chrome = match &app.mode {
-                    AttachedMode::AddingUrls(input) => DashboardChrome {
-                        url_input: input.value(),
-                        url_input_cursor: input.cursor(),
-                        url_input_active: true,
-                        status_override: alert,
-                        ..DashboardChrome::browsing()
-                    },
-                    AttachedMode::Browsing | AttachedMode::Confirming(_) => DashboardChrome {
-                        status_override: alert,
-                        ..DashboardChrome::browsing()
-                    },
+                let chrome = DashboardChrome {
+                    status_override: alert,
+                    ..DashboardChrome::browsing()
                 };
                 draw_dashboard(frame, state, &chrome, &mut app.list_state);
-                if let AttachedMode::Confirming(confirmation) = &app.mode {
-                    draw_attached_confirmation(frame, confirmation);
+                match &app.mode {
+                    AttachedMode::AddingUrls(input) => {
+                        super::draw::draw_add_download_popup(
+                            frame,
+                            input.value(),
+                            input.cursor(),
+                            &state.download_dir,
+                        );
+                    }
+                    AttachedMode::Confirming(confirmation) => {
+                        draw_attached_confirmation(frame, confirmation);
+                    }
+                    AttachedMode::Browsing => {}
                 }
             } else {
                 let state = DownloadDashboardState::empty(

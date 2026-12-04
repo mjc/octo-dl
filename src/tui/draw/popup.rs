@@ -1,12 +1,15 @@
 use std::borrow::Cow;
 
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Cell, Clear, Paragraph, Row, Table, Wrap};
 
+use crate::extract_urls;
 use crate::tui::app::{App, ConfigField, ConfirmAction, LoginField, Popup, SortField, SortKey};
+use crate::url::DownloadSource;
 
+use super::dashboard::focused_url_input_view;
 use super::truncate_end;
 
 pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
@@ -128,6 +131,110 @@ pub(super) fn draw_error_detail_popup(frame: &mut ratatui::Frame, message: &str)
         )
         .wrap(Wrap { trim: false });
     frame.render_widget(details, area);
+}
+
+pub(in crate::tui) fn draw_add_download_popup(
+    frame: &mut ratatui::Frame,
+    value: &str,
+    cursor: usize,
+    download_dir: &str,
+) {
+    let area = centered_rect(72, 10, frame.area());
+    frame.render_widget(Clear, area);
+
+    let block = Block::default()
+        .title(" Add Download ")
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(3),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .split(inner);
+
+    frame.render_widget(
+        Paragraph::new(" URL(s) — MEGA file or folder links")
+            .style(Style::default().fg(Color::Gray)),
+        chunks[0],
+    );
+
+    let input_block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow));
+    let input_inner = input_block.inner(chunks[1]);
+    let (visible_url, cursor_col) = focused_url_input_view(value, cursor, input_inner.width);
+    frame.render_widget(
+        Paragraph::new(visible_url)
+            .block(input_block)
+            .style(Style::default().fg(Color::White)),
+        chunks[1],
+    );
+    if let Some(cursor_col) = cursor_col
+        && input_inner.height > 0
+    {
+        frame.set_cursor_position(Position::new(input_inner.x + cursor_col, input_inner.y));
+    }
+
+    let valid_count = extract_urls(value.trim())
+        .into_iter()
+        .filter(|candidate| DownloadSource::parse(candidate).is_ok())
+        .count();
+    let detect_line = if value.trim().is_empty() {
+        Line::from(Span::styled(
+            " Source: waiting for MEGA URL or paste",
+            Style::default().fg(Color::DarkGray),
+        ))
+    } else if valid_count > 0 {
+        Line::from(vec![
+            Span::styled(" Detected: ", Style::default().fg(Color::DarkGray)),
+            Span::styled("[MEGA] ", Style::default().fg(Color::Cyan)),
+            Span::styled(
+                format!(
+                    "{valid_count} valid target{}",
+                    if valid_count == 1 { "" } else { "s" }
+                ),
+                Style::default().fg(Color::Green),
+            ),
+        ])
+    } else {
+        Line::from(Span::styled(
+            " Source: no valid MEGA URLs detected yet",
+            Style::default().fg(Color::Yellow),
+        ))
+    };
+    frame.render_widget(Paragraph::new(detect_line), chunks[2]);
+
+    let dest = if download_dir.is_empty() {
+        "."
+    } else {
+        download_dir
+    };
+    let save_text = truncate_end(&format!(" Save to: {dest}"), usize::from(chunks[3].width));
+    frame.render_widget(
+        Paragraph::new(save_text).style(Style::default().fg(Color::Gray)),
+        chunks[3],
+    );
+
+    let hint = truncate_end(
+        " Enter: add   Ctrl+P: add paused   Esc: cancel",
+        usize::from(chunks[4].width),
+    );
+    frame.render_widget(
+        Paragraph::new(hint).style(Style::default().fg(Color::DarkGray)),
+        chunks[4],
+    );
 }
 
 fn mask_password(value: &str) -> String {

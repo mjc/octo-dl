@@ -81,14 +81,14 @@ pub(super) fn handle_event(app: &mut App, event: Event, terminal_area: Rect) -> 
 }
 
 fn handle_mouse(app: &mut App, mouse: MouseEvent, terminal_area: Rect) -> bool {
-    // Popups and URL editing have their own keyboard-only interaction model.
+    // Popups have their own keyboard-only interaction model.
     // Ignoring mouse input here avoids accidentally applying a main-dashboard
     // action to a control that is visually covered by a popup.
-    if app.popup != Popup::None || app.url_input_active {
+    if app.popup != Popup::None {
         return false;
     }
 
-    let layout = dashboard_layout_with_options(terminal_area, false, app.inspector_open);
+    let layout = dashboard_layout_with_options(terminal_area, app.inspector_open);
     let list_area = layout.list;
     let pointer = ratatui::layout::Position::new(mouse.column, mouse.row);
     match mouse.kind {
@@ -175,10 +175,6 @@ pub(super) const fn decode_download_key(
 }
 
 fn handle_main_input(app: &mut App, key: KeyEvent) {
-    if app.url_input_active {
-        handle_url_input(app, key);
-        return;
-    }
     if app.filter.editing {
         handle_filter_input(app, key);
         return;
@@ -202,7 +198,7 @@ fn handle_main_input(app: &mut App, key: KeyEvent) {
 
     match key.code {
         KeyCode::Char('a') => {
-            app.url_input_active = true;
+            app.popup = Popup::AddDownload;
             app.url_input.handle(InputRequest::GoToEnd);
         }
         KeyCode::Char('/') => {
@@ -294,31 +290,37 @@ fn handle_filter_input(app: &mut App, key: KeyEvent) {
     }
 }
 
-fn handle_url_input(app: &mut App, key: KeyEvent) {
-    match key.code {
-        KeyCode::Enter => {
-            let trimmed = app.url_input.value().trim();
-            let extracted = extract_urls(trimmed)
-                .into_iter()
-                .filter_map(|candidate| {
-                    DownloadSource::parse(&candidate)
-                        .ok()
-                        .map(DownloadSource::into_string)
-                })
-                .collect::<Vec<_>>();
-            if !extracted.is_empty() {
-                app.handle_ui_action(UiAction::AddLocalUrls(extracted));
-                app.url_input.reset();
-                app.url_input_active = false;
-            } else if trimmed.is_empty() {
-                app.set_status("Enter a URL or press Esc to cancel");
-            } else {
-                app.set_status("No valid URLs found in input");
+pub(super) fn handle_url_input(app: &mut App, key: KeyEvent) {
+    let add_paused = key.modifiers.contains(KeyModifiers::CONTROL)
+        && (key.code == KeyCode::Char('p') || key.code == KeyCode::Char('P'));
+    if key.code == KeyCode::Enter || add_paused {
+        let trimmed = app.url_input.value().trim();
+        let extracted = extract_urls(trimmed)
+            .into_iter()
+            .filter_map(|candidate| {
+                DownloadSource::parse(&candidate)
+                    .ok()
+                    .map(DownloadSource::into_string)
+            })
+            .collect::<Vec<_>>();
+        if !extracted.is_empty() {
+            if add_paused && !app.paused {
+                app.handle_ui_action(UiAction::TogglePause);
             }
+            app.handle_ui_action(UiAction::AddLocalUrls(extracted));
+            app.url_input.reset();
+            app.popup = Popup::None;
+        } else if trimmed.is_empty() {
+            app.set_status("Enter a URL or press Esc to cancel");
+        } else {
+            app.set_status("No valid URLs found in input");
         }
+        return;
+    }
+    match key.code {
         KeyCode::Esc => {
             app.url_input.reset();
-            app.url_input_active = false;
+            app.popup = Popup::None;
         }
         _ => handle_url_edit_key(app, key),
     }
@@ -344,6 +346,9 @@ pub fn handle_paste(app: &mut App, text: &str) {
         | Popup::Help
         | Popup::ErrorDetail(_)
         | Popup::Inspector => {}
+        Popup::AddDownload => {
+            paste_single_line(&mut app.url_input, text);
+        }
         Popup::None => {
             if app.filter.editing {
                 paste_single_line(&mut app.filter.input, text);
@@ -351,11 +356,8 @@ pub fn handle_paste(app: &mut App, text: &str) {
                 app.sync_visible_files();
                 return;
             }
-            // Append pasted text to URL input, replacing newlines with spaces
-            if !app.url_input_active {
-                app.url_input.handle(InputRequest::GoToEnd);
-            }
-            app.url_input_active = true;
+            app.popup = Popup::AddDownload;
+            app.url_input.handle(InputRequest::GoToEnd);
             paste_single_line(&mut app.url_input, text);
         }
     }

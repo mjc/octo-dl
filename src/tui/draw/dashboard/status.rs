@@ -341,9 +341,9 @@ pub(super) fn controls_label_view<V: DashboardView + ?Sized>(
     chrome: &DashboardChrome<'_>,
     width: u16,
 ) -> Cow<'static, str> {
-    let text = if chrome.url_input_active {
-        if width >= 34 {
-            "enter:add  esc:cancel  paste:ok"
+    let text = if *view.popup() == Popup::AddDownload {
+        if width >= 44 {
+            "enter:add  ctrl+p:add paused  esc:cancel"
         } else if width >= 24 {
             "enter:add  esc:cancel"
         } else if width >= 14 {
@@ -385,7 +385,7 @@ pub(super) fn controls_label_view<V: DashboardView + ?Sized>(
     truncate_end_cow(text, usize::from(width))
 }
 
-pub(super) fn focused_url_input_view(
+pub(in crate::tui::draw) fn focused_url_input_view(
     value: &str,
     cursor: usize,
     width: u16,

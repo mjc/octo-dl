@@ -257,7 +257,6 @@ fn app_initial_state() {
     assert!(!app.should_quit);
     assert!(!app.is_authenticated());
     assert!(app.url_input.value().is_empty());
-    assert!(!app.url_input_active);
     assert!(!app.has_visible_files());
     assert_eq!(app.files_completed(), 0);
     assert_eq!(app.files_total(), 0);
