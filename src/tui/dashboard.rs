@@ -1000,86 +1000,8 @@ impl App {
         ui_mode: DashboardUiMode,
         read_only: bool,
     ) -> DownloadDashboardState {
-        let packages = self.dashboard_packages();
-        let files = self
-            .iter_visible_files()
-            .map(|file| {
-                let package_id = self
-                    .core_state
-                    .files
-                    .get(file.id())
-                    .map(|core_file| core_file.package_id.to_string())
-                    .or_else(|| {
-                        self.overlay_files
-                            .get(file.id())
-                            .and_then(|overlay| overlay.source_url().map(str::to_string))
-                    })
-                    .unwrap_or_default();
-                let status = if self.is_verification_active(file.id()) {
-                    DashboardFileStatus::Verifying
-                } else {
-                    match file.status_ref() {
-                        super::app::VisibleFileStatusRef::Queued => DashboardFileStatus::Queued,
-                        super::app::VisibleFileStatusRef::Downloading => {
-                            DashboardFileStatus::Downloading
-                        }
-                        super::app::VisibleFileStatusRef::Complete => DashboardFileStatus::Complete,
-                        super::app::VisibleFileStatusRef::Error(message) => {
-                            DashboardFileStatus::Error {
-                                message: message.to_string(),
-                            }
-                        }
-                    }
-                };
-                DashboardFileRow {
-                    id: file.id().to_string(),
-                    package_id,
-                    name: file.name().to_string(),
-                    size: file.size(),
-                    downloaded: file.downloaded(),
-                    speed: self.file_speed(file.id()),
-                    status,
-                    package_label: self.package_label_for_file(file.id()),
-                }
-            })
-            .collect();
-        let totals = self.dashboard_totals();
-        let metrics = DashboardMetrics {
-            cpu_usage: self.cpu_usage,
-            memory_rss: self.memory_rss,
-            api_port: self.api_port,
-        };
-        DownloadDashboardState {
-            authenticated: self.authenticated,
-            paused: self.paused,
-            logging_in: self.login.logging_in,
-            login_error: self.login.error.clone(),
-            popup: self.popup.clone(),
-            ui_mode,
-            read_only,
-            status: self.status.clone(),
-            packages,
-            files,
-            rows: self
-                .visible_rows()
-                .into_iter()
-                .map(|row| match row {
-                    TuiRow::Package(package_id) => DashboardRow::Package {
-                        package_id: package_id.to_string(),
-                    },
-                    TuiRow::File {
-                        package_id,
-                        file_id,
-                    } => DashboardRow::File {
-                        package_id: package_id.map_or_else(String::new, |id| id.to_string()),
-                        file_id: file_id.to_string(),
-                    },
-                })
-                .collect(),
-            totals,
-            metrics,
-            config: self.config.config.clone(),
-        }
+        serde_json::from_str(&self.borrowed_dashboard_json(ui_mode, read_only))
+            .expect("borrowed dashboard state should deserialize")
     }
 
     #[cfg(test)]
@@ -1154,36 +1076,6 @@ impl App {
             run_file_total,
             run_file_completed,
         }
-    }
-
-    #[cfg(test)]
-    fn dashboard_packages(&self) -> Vec<DashboardPackageRow> {
-        if self.core_state.packages.is_empty() {
-            return Vec::new();
-        }
-        core_package_rows(self)
-            .into_iter()
-            .map(|row| {
-                let status = row.resolved_status();
-                let expanded = row.is_expanded();
-                let folder_label = row.folder_label().map(str::to_string);
-                DashboardPackageRow {
-                    id: row.package.id.to_string(),
-                    source_url: row.stats.source_url.to_string(),
-                    display_name: row.package.display_name.clone(),
-                    status,
-                    file_ids: row.file_ids.iter().map(ToString::to_string).collect(),
-                    present_files: row.stats.present_files,
-                    completed_files: row.stats.completed_files,
-                    downloaded_bytes: row.stats.downloaded_bytes,
-                    total_bytes: row.stats.total_bytes,
-                    percent: percent(row.stats.downloaded_bytes, row.stats.total_bytes),
-                    expanded,
-                    folder_label,
-                    error: row.package.error.clone(),
-                }
-            })
-            .collect()
     }
 }
 

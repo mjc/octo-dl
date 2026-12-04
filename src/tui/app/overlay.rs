@@ -2,29 +2,6 @@ use super::{App, FileEntry, FileStatus, TransientRow, VisibleFileContext};
 use crate::core::FileId;
 
 impl App {
-    #[cfg(test)]
-    pub(in crate::tui) fn package_label_for_file(&self, file_id: &FileId) -> Option<String> {
-        if let Some(core_file) = self.core_state.files.get(file_id) {
-            let configured = self
-                .core_state
-                .packages
-                .get(&core_file.package_id)
-                .map(|package| package.display_name.clone());
-            if configured.as_deref().is_some_and(|label| {
-                !label.starts_with("http://") && !label.starts_with("https://")
-            }) {
-                return configured;
-            }
-            return Some(folder_label_from_path(&core_file.path));
-        }
-
-        self.overlay_files.get(file_id).map(|file| {
-            file.source_url()
-                .filter(|label| !label.starts_with("http://") && !label.starts_with("https://"))
-                .map_or_else(|| folder_label_from_path(&file.file().name), str::to_string)
-        })
-    }
-
     pub(crate) fn upsert_overlay_file(&mut self, file: FileEntry, source_url: Option<String>) {
         let selected_row_identity = self.selected_row();
         let row = match source_url {
@@ -121,12 +98,4 @@ impl App {
         );
         self.sync_visible_files_preserving(selected_row_identity);
     }
-}
-
-#[cfg(test)]
-fn folder_label_from_path(path: &str) -> String {
-    path.split('/')
-        .find(|segment| !segment.is_empty())
-        .unwrap_or(path)
-        .to_string()
 }

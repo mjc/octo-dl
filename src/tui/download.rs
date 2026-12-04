@@ -560,18 +560,25 @@ impl DownloadProgress for VerificationProgress {
     }
 }
 
-async fn for_each_verification_item<T, F, Fut>(items: Vec<T>, limit: usize, f: F)
+async fn for_each_verification_item<T, F, Fut>(
+    items: Vec<T>,
+    limit: usize,
+    f: F,
+) -> Vec<Fut::Output>
 where
     T: Send + 'static,
     F: Fn(T) -> Fut + Clone,
-    Fut: Future<Output = ()> + Send,
+    Fut: Future + Send,
+    Fut::Output: Send,
 {
     stream::iter(items)
-        .for_each_concurrent(limit.max(1), move |item| {
+        .map(move |item| {
             let f = f.clone();
-            async move { f(item).await }
+            f(item)
         })
-        .await;
+        .buffer_unordered(limit.max(1))
+        .collect()
+        .await
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1041,15 +1048,25 @@ fn expand_dlc_path(url: &str) -> Result<String, String> {
     Ok(url.replacen('~', home.to_string_lossy().as_ref(), 1))
 }
 
-async fn verify_completed_files(
-    source_url: String,
+#[derive(Clone, Copy)]
+enum VerificationKind {
+    Completed,
+    Resume,
+}
+
+async fn collect_verification_items(
+    source_url: &str,
     file_ids: Vec<FileId>,
-    operation_ids: HashMap<FileId, VerificationOperationId>,
+    kind: VerificationKind,
     runtime: &DownloadRuntime,
     tx: &DownloadEventSender,
+) -> (
+    HashSet<FileId>,
+    usize,
+    Vec<(FileId, crate::OwnedDownloadItem)>,
 ) {
     let mut requested = file_ids.into_iter().collect::<HashSet<_>>();
-    let sources = resolve_submitted_url(&source_url, &runtime.http, &runtime.dlc_cache, tx).await;
+    let sources = resolve_submitted_url(source_url, &runtime.http, &runtime.dlc_cache, tx).await;
     let progress: Arc<dyn DownloadProgress> = Arc::new(crate::NoProgress);
     let mut matched = 0usize;
     let mut items = Vec::new();
@@ -1080,7 +1097,15 @@ async fn verify_completed_files(
             .into_iter()
             .next()
             .expect("single-source inspection produces one source");
-        for candidate in inspected.completed {
+        let candidates = match kind {
+            VerificationKind::Completed => inspected.completed,
+            VerificationKind::Resume => inspected
+                .to_download
+                .into_iter()
+                .chain(inspected.completed)
+                .collect(),
+        };
+        for candidate in candidates {
             let id = candidate.meta;
             let item = candidate.item;
             requested.remove(&id);
@@ -1096,11 +1121,30 @@ async fn verify_completed_files(
         }
     }
 
+    (requested, matched, items)
+}
+
+async fn verify_completed_files(
+    source_url: String,
+    file_ids: Vec<FileId>,
+    operation_ids: HashMap<FileId, VerificationOperationId>,
+    runtime: &DownloadRuntime,
+    tx: &DownloadEventSender,
+) {
+    let (requested, matched, items) = collect_verification_items(
+        &source_url,
+        file_ids,
+        VerificationKind::Completed,
+        runtime,
+        tx,
+    )
+    .await;
+
     let operation_ids = Arc::new(operation_ids);
     let operation_ids_for_items = Arc::clone(&operation_ids);
     let downloader = Arc::clone(&runtime.downloader);
     let tx_for_items = tx.clone();
-    for_each_verification_item(items, PACKAGE_REVERIFY_CONCURRENCY, move |(id, item)| {
+    let _ = for_each_verification_item(items, PACKAGE_REVERIFY_CONCURRENCY, move |(id, item)| {
         let downloader = Arc::clone(&downloader);
         let tx = tx_for_items.clone();
         let operation_ids = Arc::clone(&operation_ids_for_items);
@@ -1173,122 +1217,80 @@ async fn reverify_resume_files(
     runtime: &DownloadRuntime,
     tx: &DownloadEventSender,
 ) -> HashMap<FileId, crate::ResumeReverify> {
-    let mut requested = file_ids.into_iter().collect::<HashSet<_>>();
-    let reverified = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
-    let sources = resolve_submitted_url(&source_url, &runtime.http, &runtime.dlc_cache, tx).await;
-    let progress: Arc<dyn DownloadProgress> = Arc::new(crate::NoProgress);
-    let mut matched = 0usize;
-    let mut items = Vec::new();
-
-    for source in sources {
-        let nodes = match fetch_node_set(&source, &runtime.http).await {
-            Ok(nodes) => nodes,
-            Err(error) => {
-                let _ = tx.send(DownloadEvent::ScopeError {
-                    scope: source.source_url,
-                    error,
-                });
-                continue;
-            }
-        };
-        let pure = crate::download::collect_pure_source(&nodes, |item| {
-            resolve_requested_file_id_in_set(
-                &requested,
-                &source.source_url,
-                item.node.handle(),
-                &item.path,
-            )
-        });
-        let inspected = runtime
-            .downloader
-            .inspect_resolved_sources(vec![pure], &progress)
-            .await
-            .into_iter()
-            .next()
-            .expect("single-source inspection produces one source");
-        for candidate in inspected.to_download.into_iter().chain(inspected.completed) {
-            let id = candidate.meta;
-            let item = candidate.item;
-            requested.remove(&id);
-            matched = matched.saturating_add(1);
-            items.push((
-                id,
-                crate::OwnedDownloadItem {
-                    path: item.path,
-                    node: item.node.clone(),
-                    was_partial: item.was_partial,
-                },
-            ));
-        }
-    }
+    let (requested, matched, items) =
+        collect_verification_items(&source_url, file_ids, VerificationKind::Resume, runtime, tx)
+            .await;
 
     let operation_ids = Arc::new(operation_ids);
     let operation_ids_for_items = Arc::clone(&operation_ids);
     let downloader = Arc::clone(&runtime.downloader);
     let tx_for_items = tx.clone();
-    let reverified_for_items = Arc::clone(&reverified);
-    for_each_verification_item(items, PACKAGE_REVERIFY_CONCURRENCY, move |(id, item)| {
-        let downloader = Arc::clone(&downloader);
-        let tx = tx_for_items.clone();
-        let operation_ids = Arc::clone(&operation_ids_for_items);
-        let reverified = Arc::clone(&reverified_for_items);
-        async move {
-            let operation_id = operation_ids.get(&id).copied();
-            let progress =
-                VerificationProgress::with_operation(tx.clone(), id.clone(), operation_id);
-            match downloader
-                .reverify_resume_file_with_progress(&item.node, &item.path, Some(&progress))
-                .await
-            {
-                Ok(result) if result.sidecar_loaded => {
-                    progress.flush_pending();
-                    let _ = tx.send(DownloadEvent::ResumeReverified {
-                        id: id.clone(),
-                        operation_id,
-                        chunks: result.chunks,
-                        bytes: result.bytes,
-                    });
-                    reverified.lock().await.insert(id, result);
-                    let _ = tx.send(DownloadEvent::StatusMessage(format!(
-                        "Reverified {}: {} chunk(s), {} reusable",
-                        item.path,
-                        result.chunks,
-                        format_bytes(result.bytes)
-                    )));
-                }
-                Ok(result) => {
-                    progress.flush_pending();
-                    let _ = tx.send(DownloadEvent::ResumeReverified {
-                        id: id.clone(),
-                        operation_id,
-                        chunks: 0,
-                        bytes: 0,
-                    });
-                    reverified.lock().await.insert(id, result);
-                    let _ = tx.send(DownloadEvent::StatusMessage(format!(
-                        "Reverified {}: no resume sidecar",
-                        item.path
-                    )));
-                }
-                Err(error) => {
-                    progress.flush_pending();
-                    if let Some(operation_id) = operation_id {
-                        let _ = tx.send(DownloadEvent::VerificationFailed {
-                            id,
+    let reverified =
+        for_each_verification_item(items, PACKAGE_REVERIFY_CONCURRENCY, move |(id, item)| {
+            let downloader = Arc::clone(&downloader);
+            let tx = tx_for_items.clone();
+            let operation_ids = Arc::clone(&operation_ids_for_items);
+            async move {
+                let operation_id = operation_ids.get(&id).copied();
+                let progress =
+                    VerificationProgress::with_operation(tx.clone(), id.clone(), operation_id);
+                match downloader
+                    .reverify_resume_file_with_progress(&item.node, &item.path, Some(&progress))
+                    .await
+                {
+                    Ok(result) if result.sidecar_loaded => {
+                        progress.flush_pending();
+                        let _ = tx.send(DownloadEvent::ResumeReverified {
+                            id: id.clone(),
                             operation_id,
-                            error: format!("Reverify failed: {error}"),
+                            chunks: result.chunks,
+                            bytes: result.bytes,
                         });
-                    } else {
-                        let _ = tx.send(DownloadEvent::ScopeError {
-                            scope: item.path,
-                            error: format!("Reverify failed: {error}"),
+                        let _ = tx.send(DownloadEvent::StatusMessage(format!(
+                            "Reverified {}: {} chunk(s), {} reusable",
+                            item.path,
+                            result.chunks,
+                            format_bytes(result.bytes)
+                        )));
+                        Some((id, result))
+                    }
+                    Ok(result) => {
+                        progress.flush_pending();
+                        let _ = tx.send(DownloadEvent::ResumeReverified {
+                            id: id.clone(),
+                            operation_id,
+                            chunks: 0,
+                            bytes: 0,
                         });
+                        let _ = tx.send(DownloadEvent::StatusMessage(format!(
+                            "Reverified {}: no resume sidecar",
+                            item.path
+                        )));
+                        Some((id, result))
+                    }
+                    Err(error) => {
+                        progress.flush_pending();
+                        if let Some(operation_id) = operation_id {
+                            let _ = tx.send(DownloadEvent::VerificationFailed {
+                                id,
+                                operation_id,
+                                error: format!("Reverify failed: {error}"),
+                            });
+                        } else {
+                            let _ = tx.send(DownloadEvent::ScopeError {
+                                scope: item.path,
+                                error: format!("Reverify failed: {error}"),
+                            });
+                        }
+                        None
                     }
                 }
             }
-        }
-    })
-    .await;
+        })
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
 
     if matched == 0 {
         let _ = tx.send(DownloadEvent::StatusMessage(format!(
@@ -1310,10 +1312,7 @@ async fn reverify_resume_files(
         }
     }
 
-    match Arc::try_unwrap(reverified) {
-        Ok(mutex) => mutex.into_inner(),
-        Err(shared) => shared.lock().await.clone(),
-    }
+    reverified
 }
 
 fn handle_download_join_result(
