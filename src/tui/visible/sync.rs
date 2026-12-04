@@ -11,6 +11,7 @@ use super::rows::{
 use crate::tui::app::{ExpandedPackages, FileIdSet, FileUiMap, SortState, TransientRow};
 
 #[expect(
+    clippy::too_many_arguments,
     clippy::too_many_lines,
     reason = "Keeps visible-row reconciliation in one ordered pass"
 )]

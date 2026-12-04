@@ -1,5 +1,3 @@
-#![allow(clippy::too_many_arguments)]
-
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::Instant;
@@ -505,12 +503,12 @@ impl App {
                 }
                 CoreEffect::DeleteOutputArtifacts { path } => {
                     if let Some(path) = self.rooted_download_path(&path) {
-                        super::super::download::schedule_output_artifact_delete(path);
+                        super::super::download::schedule_output_artifact_delete(&path);
                     }
                 }
                 CoreEffect::DeleteResumeArtifacts { path } => {
                     if let Some(path) = self.rooted_download_path(&path) {
-                        super::super::download::schedule_resume_artifact_delete(path);
+                        super::super::download::schedule_resume_artifact_delete(&path);
                     }
                 }
                 CoreEffect::PublishStatusMessage(message) => {
@@ -691,6 +689,10 @@ impl App {
         );
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The helper applies one complete file identity and accounting record atomically"
+    )]
     pub(crate) fn ensure_core_file_in_package(
         &mut self,
         file_id: &FileId,

@@ -1,14 +1,3 @@
-#![allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
-    clippy::needless_pass_by_value,
-    clippy::option_if_let_else,
-    clippy::struct_field_names,
-    clippy::too_many_arguments,
-    clippy::too_many_lines
-)]
-
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
@@ -556,6 +545,11 @@ fn sync_list_viewport(
     ListViewport { selected, offset }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "CPU usage is a display-only percentage capped to the title range"
+)]
 fn draw_dashboard_view<V: DashboardView + ?Sized>(
     frame: &mut Frame,
     view: &V,
@@ -739,6 +733,12 @@ fn draw_dashboard_list_view<V: DashboardView + ?Sized>(
     });
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "A floating-point ratio keeps Ratatui's gauge and percent label consistent"
+)]
 fn render_aggregate_progress<V: DashboardView + ?Sized>(frame: &mut Frame, view: &V, area: Rect) {
     let totals = view.totals();
     let ratio = if totals.total_size > 0 {
@@ -842,6 +842,10 @@ fn render_dashboard_file_row(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The test adapter forwards the full dashboard row geometry"
+)]
 pub(super) fn render_app_file_row(
     frame: &mut Frame,
     app: &App,
@@ -940,6 +944,10 @@ fn render_package_row(
     detail.render(frame, &mut cursor, y, slots.detail_width, detail_style);
 }
 
+#[expect(
+    clippy::struct_field_names,
+    reason = "Each field is a distinct terminal column width"
+)]
 pub(super) struct RowSlots {
     pub(super) name_width: usize,
     pub(super) detail_width: usize,
@@ -1082,6 +1090,12 @@ pub(super) enum ActiveDetailSuffix {
 }
 
 impl<'a> FileDetail<'a> {
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "The active row displays a clamped approximate percent"
+    )]
     fn from_view(file: &DashboardFileView<'a>) -> Self {
         let verifying = file.status.is_verifying();
         let size = file.size;
@@ -1182,6 +1196,10 @@ impl ActiveDetailSuffix {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The renderer receives the current frame, cursor, geometry, and style explicitly"
+)]
 fn render_active_file_detail(
     frame: &mut Frame,
     x: &mut u16,
@@ -1204,6 +1222,13 @@ fn render_active_file_detail(
     suffix.render(frame, x, y, &mut remaining, style);
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "The helper maps a byte ratio to bounded terminal cells"
+)]
 fn render_progress_bar_clipped(
     frame: &mut Frame,
     x: &mut u16,
@@ -1389,8 +1414,12 @@ impl ByteLabel {
         push_decimal(out, self.whole);
         if self.fractional {
             out.push('.');
-            out.push(char::from(b'0' + (self.frac / 10) as u8));
-            out.push(char::from(b'0' + (self.frac % 10) as u8));
+            out.push(char::from(
+                b'0' + u8::try_from(self.frac / 10).expect("fractional digit is at most 9"),
+            ));
+            out.push(char::from(
+                b'0' + u8::try_from(self.frac % 10).expect("fractional digit is at most 9"),
+            ));
         }
         out.push(' ');
         out.push_str(self.unit);
@@ -1426,8 +1455,8 @@ pub(super) fn render_byte_label(
     );
     if label.fractional {
         render_clipped_text(frame, x, y, remaining, ".", style);
-        let tens = (label.frac / 10) as u8;
-        let ones = (label.frac % 10) as u8;
+        let tens = u8::try_from(label.frac / 10).expect("fractional digit is at most 9");
+        let ones = u8::try_from(label.frac % 10).expect("fractional digit is at most 9");
         let frac = [b'0' + tens, b'0' + ones];
         let frac = std::str::from_utf8(&frac).expect("decimal digits are valid UTF-8");
         render_clipped_text(frame, x, y, remaining, frac, style);
@@ -1648,6 +1677,10 @@ pub(super) fn dashboard_status_line_view<V: DashboardView + ?Sized>(
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The policy combines independent status inputs into one compact line"
+)]
 pub(super) fn status_line_policy(
     width: u16,
     authenticated: bool,
@@ -2076,7 +2109,7 @@ mod tests {
         };
 
         for content_width in 5..=8 {
-            let backend = TestBackend::new((content_width + 2) as u16, 3);
+            let backend = TestBackend::new(u16::try_from(content_width + 2).unwrap(), 3);
             let mut terminal = Terminal::new(backend).expect("terminal should initialize");
             terminal
                 .draw(|frame| {
@@ -2098,7 +2131,7 @@ mod tests {
                 terminal
                     .backend()
                     .buffer()
-                    .cell(((content_width + 1) as u16, 1))
+                    .cell((u16::try_from(content_width + 1).unwrap(), 1))
                     .unwrap()
                     .symbol(),
                 "│",

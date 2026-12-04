@@ -1,5 +1,3 @@
-#![allow(clippy::zero_sized_map_values)]
-
 use super::super::app::{App, FileEntry, FileStatus, UiAction};
 use super::super::event::{DownloadEvent, DownloadEventSender, FileOrigin, QueuedFile};
 use super::*;
@@ -134,6 +132,10 @@ fn test_app() -> App {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "This regression test covers the full retry request path"
+)]
 async fn resubmitted_deleted_download_uses_current_file_attempt_through_request_path() {
     let directory = tempdir().unwrap();
     let _guard = StateDirectoryGuard::set(directory.path());
@@ -535,6 +537,10 @@ async fn panicked_download_task_is_removed_from_available_and_pending_state() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "This integration scenario verifies recovery after a failed transfer"
+)]
 async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
     let temp = tempdir().expect("test directory should exist");
     let fixture_dir = temp.path().join("fixture");
@@ -1251,14 +1257,14 @@ fn retry_cleanup_finishes_before_a_new_attempt_can_be_queued() {
     let artifacts = [
         crate::download::part_path(&output),
         crate::download::sidecar_path(&output),
-        crate::download::sidecar_path(&output).with_extension("postcard.tmp"),
+        crate::download::sidecar_path(&output).with_added_extension("tmp"),
     ];
     for artifact in &artifacts {
         std::fs::write(artifact, b"stale").expect("stale resume artifact should be writable");
     }
     std::fs::write(&output, b"completed").expect("output should be writable");
 
-    schedule_resume_artifact_delete(output.clone());
+    schedule_resume_artifact_delete(&output);
 
     assert!(artifacts.iter().all(|artifact| !artifact.exists()));
     assert!(std::path::Path::new(&output).exists());
@@ -1353,9 +1359,9 @@ fn reverify_for_unavailable_file_does_not_leave_ghost_resume_priority_entry() {
 fn scheduler_uses_value_identity_for_file_ids() {
     let stored = FileId::from(String::from("file.bin"));
     let lookup = FileId::from(String::from("file.bin"));
-    let ids = HashMap::from([(stored, ())]);
+    let ids = HashSet::from([stored]);
 
-    assert!(ids.contains_key(&lookup));
+    assert!(ids.contains(&lookup));
 }
 
 #[test]

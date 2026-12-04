@@ -1,9 +1,3 @@
-#![allow(
-    clippy::default_trait_access,
-    clippy::unchecked_time_subtraction,
-    clippy::used_underscore_binding
-)]
-
 use super::*;
 use crate::tui::event::DownloadEventSender;
 use std::time::{Duration, Instant};
@@ -352,7 +346,7 @@ fn dashboard_json_contains_visible_file_state_without_internal_fields() {
         "stable/file.bin".to_string().into(),
         FileUiState {
             speed: 32,
-            rate: Default::default(),
+            rate: RateEstimator::default(),
             sort_key: None,
             package_id: None,
         },
@@ -4303,7 +4297,7 @@ fn sync_visible_files_prunes_stale_file_ui_state() {
         "kept.bin".to_string().into(),
         FileUiState {
             speed: 42,
-            rate: Default::default(),
+            rate: RateEstimator::default(),
             sort_key: None,
             package_id: None,
         },
@@ -4312,7 +4306,7 @@ fn sync_visible_files_prunes_stale_file_ui_state() {
         "stale.bin".to_string().into(),
         FileUiState {
             speed: 99,
-            rate: Default::default(),
+            rate: RateEstimator::default(),
             sort_key: None,
             package_id: None,
         },
@@ -4399,13 +4393,13 @@ fn drain_download_events_collapses_visible_syncs_for_batched_files() {
     app.download_task.set_running_for_test();
     app.core_state
         .track_url("https://mega.nz/folder/resolved".to_string());
-    let (_download_tx, mut download_rx) = mpsc::channel(64);
+    let (download_tx, mut download_rx) = mpsc::channel(64);
     for (name, size) in [
         ("episode-1.mkv", 128),
         ("episode-2.mkv", 256),
         ("episode-3.mkv", 512),
     ] {
-        _download_tx
+        download_tx
             .try_send(DownloadEvent::FileQueued(QueuedFile {
                 id: name.to_string().into(),
                 path: name.to_string(),

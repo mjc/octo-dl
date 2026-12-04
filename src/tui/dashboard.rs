@@ -1,12 +1,3 @@
-#![allow(
-    clippy::debug_assert_with_mut_call,
-    clippy::needless_lifetimes,
-    clippy::option_if_let_else,
-    clippy::struct_excessive_bools,
-    clippy::struct_field_names,
-    clippy::too_many_lines
-)]
-
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -215,6 +206,10 @@ impl DashboardMetrics {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "These flags are independent fields in the public dashboard snapshot"
+)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DownloadDashboardState {
     pub authenticated: bool,
@@ -328,10 +323,7 @@ impl TargetIndex {
             }
         }
 
-        match found {
-            Some(target) => TargetLookupResult::Found(target),
-            None => TargetLookupResult::NotFound,
-        }
+        found.map_or(TargetLookupResult::NotFound, TargetLookupResult::Found)
     }
 
     #[cfg(test)]
@@ -380,6 +372,10 @@ pub fn dashboard_state_to_postcard(
     postcard::to_stdvec(state)
 }
 
+#[expect(
+    clippy::struct_field_names,
+    reason = "Field names mirror the dashboard JSON contract"
+)]
 pub struct DashboardChrome<'a> {
     pub url_input: &'a str,
     pub url_input_cursor: usize,
@@ -580,6 +576,10 @@ impl From<&FileStatus> for DashboardFileStatus {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "This borrowed view mirrors the independent public snapshot flags"
+)]
 #[derive(Serialize)]
 struct DashboardStateRef<'a> {
     authenticated: bool,
@@ -943,8 +943,9 @@ fn core_package_rows(app: &App) -> Vec<CorePackageRowRef<'_>> {
             package_row.stats.record_file(app, file);
         }
     }
+    let no_remaining_files = remaining_files.next().is_none();
     debug_assert!(
-        remaining_files.next().is_none(),
+        no_remaining_files,
         "dashboard package rows expect files grouped in package order"
     );
     package_rows

@@ -49,7 +49,10 @@ pub struct ResolvedPackage {
     pub collision: Option<PackageCollision>,
 }
 
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Core events carry snapshots by value to preserve reducer event ownership"
+)]
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
     UrlSubmitted {
@@ -262,7 +265,10 @@ fn maybe_debug_assert_invariants(state: &DownloadState) {
 #[cfg(not(debug_assertions))]
 fn maybe_debug_assert_invariants(_state: &DownloadState) {}
 
-#[allow(clippy::too_many_lines, clippy::useless_let_if_seq)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The reducer keeps event-specific state transitions in one exhaustive match"
+)]
 fn reduce_impl(
     state: &mut DownloadState,
     event: CoreEvent,

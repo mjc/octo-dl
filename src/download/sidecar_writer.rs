@@ -1,5 +1,3 @@
-#![allow(clippy::needless_pass_by_value)]
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -142,6 +140,10 @@ impl SidecarWriterWorker {
         true
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "The worker thread receives sole ownership of its writer state"
+    )]
     fn run(mut self, rx: mpsc::Receiver<SidecarWriterCommand>) {
         while let Ok(command) = rx.recv() {
             if self.abort_requested.load(Ordering::Relaxed) {

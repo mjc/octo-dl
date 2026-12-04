@@ -1,5 +1,3 @@
-#![allow(clippy::default_trait_access)]
-
 use indexmap::IndexMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -237,7 +235,10 @@ pub(super) fn build_file_sort_key_for_lifecycle(
 }
 
 #[cfg(test)]
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "This test-only projection borrows cached sort keys without heap allocation"
+)]
 enum FileSortProjection<'a> {
     Borrowed(&'a CachedFileSortKey),
     Owned(CachedFileSortKey),
@@ -435,7 +436,7 @@ pub(super) fn sorted_file_indices(
                 file.id.clone(),
                 crate::tui::app::FileUiState {
                     speed: 0,
-                    rate: Default::default(),
+                    rate: crate::core::RateEstimator::default(),
                     sort_key: Some(build_file_sort_key(
                         &file.name,
                         &file.status,
@@ -731,7 +732,7 @@ mod tests {
                     file.id.clone(),
                     crate::tui::app::FileUiState {
                         speed: 0,
-                        rate: Default::default(),
+                        rate: crate::core::RateEstimator::default(),
                         sort_key: Some(build_file_sort_key(&file.name, &file.status, 0, "package")),
                         package_id: None,
                     },
@@ -813,7 +814,7 @@ mod tests {
             &core,
             &overlays,
             &ExpandedPackages::default(),
-            &Default::default(),
+            &FxHashSet::default(),
             &SortState {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
@@ -825,7 +826,7 @@ mod tests {
             &core,
             &overlays,
             &ExpandedPackages::default(),
-            &Default::default(),
+            &FxHashSet::default(),
             &SortState {
                 key: SortKey::Name,
                 direction: SortDirection::Desc,
@@ -845,7 +846,7 @@ mod tests {
             id: package_id,
             key: crate::core::PackageKey::new("https://example.test/package".to_string()),
             display_name: "Package".to_string(),
-            progress: Default::default(),
+            progress: crate::core::model::PackageProgressState::default(),
             error: None,
         };
         core.packages.insert(package_id, package);
@@ -881,7 +882,7 @@ mod tests {
             &core,
             &IndexMap::new(),
             &expanded,
-            &Default::default(),
+            &FxHashSet::default(),
             &SortState {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
@@ -902,7 +903,7 @@ mod tests {
                 id: package_id,
                 key: crate::core::PackageKey::new("https://example.test/package".to_string()),
                 display_name: "Package".to_string(),
-                progress: Default::default(),
+                progress: crate::core::model::PackageProgressState::default(),
                 error: None,
             },
         );
@@ -939,7 +940,7 @@ mod tests {
             &core,
             &IndexMap::new(),
             &expanded,
-            &Default::default(),
+            &FxHashSet::default(),
             &SortState {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
@@ -953,7 +954,7 @@ mod tests {
             &core,
             &IndexMap::new(),
             &expanded,
-            &Default::default(),
+            &FxHashSet::default(),
             &SortState {
                 key: SortKey::Queue,
                 direction: SortDirection::Desc,

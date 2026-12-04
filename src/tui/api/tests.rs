@@ -1,9 +1,3 @@
-#![allow(
-    clippy::manual_let_else,
-    clippy::match_same_arms,
-    clippy::redundant_clone
-)]
-
 use super::super::app::{SharedAppState, UiAction};
 use super::super::dashboard::{
     DashboardFileRow, DashboardFileStatus, DashboardPackageRow, DashboardUiMode,
@@ -592,28 +586,16 @@ async fn target_action_dispatch_preserves_file_and_package_actions() {
 
         let received = rx.try_recv().expect("target action should be dispatched");
         match (action, target_kind, received) {
-            (TargetAction::Delete, "file", UiAction::DeleteFile(id)) => {
+            (TargetAction::Delete, "file", UiAction::DeleteFile(id))
+            | (TargetAction::Retry, "file", UiAction::RetryFile(id))
+            | (TargetAction::Reset, "file", UiAction::ResetFile(id))
+            | (TargetAction::Reverify, "file", UiAction::ReverifyFile(id)) => {
                 assert_eq!(id, "file-id");
             }
-            (TargetAction::Retry, "file", UiAction::RetryFile(id)) => {
-                assert_eq!(id, "file-id");
-            }
-            (TargetAction::Reset, "file", UiAction::ResetFile(id)) => {
-                assert_eq!(id, "file-id");
-            }
-            (TargetAction::Reverify, "file", UiAction::ReverifyFile(id)) => {
-                assert_eq!(id, "file-id");
-            }
-            (TargetAction::Delete, "package", UiAction::DeletePackage(id)) => {
-                assert_eq!(id.to_string(), package_id_str);
-            }
-            (TargetAction::Retry, "package", UiAction::RetryPackage(id)) => {
-                assert_eq!(id.to_string(), package_id_str);
-            }
-            (TargetAction::Reset, "package", UiAction::ResetPackage(id)) => {
-                assert_eq!(id.to_string(), package_id_str);
-            }
-            (TargetAction::Reverify, "package", UiAction::ReverifyPackage(id)) => {
+            (TargetAction::Delete, "package", UiAction::DeletePackage(id))
+            | (TargetAction::Retry, "package", UiAction::RetryPackage(id))
+            | (TargetAction::Reset, "package", UiAction::ResetPackage(id))
+            | (TargetAction::Reverify, "package", UiAction::ReverifyPackage(id)) => {
                 assert_eq!(id.to_string(), package_id_str);
             }
             (action, target_kind, other) => {
@@ -854,9 +836,8 @@ async fn api_startup_returns_bind_error_before_main_loop() {
     )
     .await;
 
-    let error = match result {
-        Ok(_) => panic!("startup should fail while the port is occupied"),
-        Err(error) => error,
+    let Err(error) = result else {
+        panic!("startup should fail while the port is occupied");
     };
     assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
 }

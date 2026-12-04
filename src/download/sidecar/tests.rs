@@ -1,5 +1,3 @@
-#![allow(clippy::cast_possible_truncation)]
-
 use super::super::sidecar_store::{
     ResumeSidecar, VerifiedChunkRecord, load_sidecar, save_sidecar_atomic,
 };
@@ -16,7 +14,7 @@ fn binary_sidecar_for_indices(file_size: u64, version: u32, indices: &[u32]) -> 
             .enumerate()
             .map(|(offset, &index)| VerifiedChunkRecord {
                 index,
-                mac: [offset as u8; 16],
+                mac: [u8::try_from(offset).unwrap(); 16],
             })
             .collect(),
         part_fingerprint: None,

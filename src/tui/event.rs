@@ -1,11 +1,5 @@
 //! Download event types and TUI progress adapter.
 
-#![allow(
-    clippy::needless_pass_by_value,
-    clippy::significant_drop_tightening,
-    clippy::unused_self
-)]
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -222,7 +216,7 @@ impl DownloadEventSender {
             attempt_id,
         } = event
         {
-            return self.send_progress(id, delta, attempt_id);
+            return self.send_progress(&id, delta, attempt_id);
         }
         // URL submissions are API commands, not worker lifecycle state. They
         // must preserve the caller's immediate backpressure result instead of
@@ -268,6 +262,7 @@ impl DownloadEventSender {
                 &mut lifecycle,
             )?;
         }
+        drop(values);
         self.send_ordered_event_locked(event, &mut lifecycle)
     }
 
@@ -292,14 +287,17 @@ impl DownloadEventSender {
                 Ok(())
             }
             Err(mpsc::error::TrySendError::Closed(event)) => {
-                self.record_failure_locked(lifecycle, &event, DeliveryFailureReason::ChannelClosed);
+                Self::record_failure_locked(
+                    lifecycle,
+                    &event,
+                    DeliveryFailureReason::ChannelClosed,
+                );
                 Err(mpsc::error::TrySendError::Closed(event))
             }
         }
     }
 
     fn record_failure_locked(
-        &self,
         lifecycle: &mut PendingLifecycleState,
         event: &DownloadEvent,
         reason: DeliveryFailureReason,
@@ -331,7 +329,7 @@ impl DownloadEventSender {
                     break;
                 }
                 Err(mpsc::error::TrySendError::Closed(event)) => {
-                    self.record_failure_locked(
+                    Self::record_failure_locked(
                         &mut lifecycle,
                         &event,
                         DeliveryFailureReason::ChannelClosed,
@@ -341,6 +339,7 @@ impl DownloadEventSender {
                 }
             }
         }
+        drop(lifecycle);
         flushed
     }
 
@@ -369,7 +368,7 @@ impl DownloadEventSender {
     )]
     fn send_progress(
         &self,
-        id: FileId,
+        id: &FileId,
         delta: crate::core::ProgressDelta,
         attempt_id: DownloadAttemptId,
     ) -> Result<(), mpsc::error::TrySendError<DownloadEvent>> {
@@ -397,6 +396,7 @@ impl DownloadEventSender {
             pending.network_bytes_delta = pending
                 .network_bytes_delta
                 .saturating_add(delta.network_bytes_delta);
+            drop(values);
             return Ok(());
         }
 
@@ -415,10 +415,12 @@ impl DownloadEventSender {
                     pending.network_bytes_delta = pending
                         .network_bytes_delta
                         .saturating_add(delta.network_bytes_delta);
+                    drop(values);
                     return Err(mpsc::error::TrySendError::Full(event()));
                 }
                 Err(mpsc::error::TrySendError::Closed(_)) => {
                     values.clear();
+                    drop(values);
                     return Err(mpsc::error::TrySendError::Closed(event()));
                 }
             }
@@ -434,6 +436,7 @@ impl DownloadEventSender {
         pending.network_bytes_delta = pending
             .network_bytes_delta
             .saturating_add(delta.network_bytes_delta);
+        drop(values);
         Ok(())
     }
 
@@ -460,9 +463,11 @@ impl DownloadEventSender {
             .drain()
             .map(|((id, attempt_id), delta)| (id, delta, attempt_id))
             .collect();
+        drop(lifecycle);
         self.progress
             .wakeup_pending
             .store(false, std::sync::atomic::Ordering::Release);
+        drop(values);
         pending
     }
 }

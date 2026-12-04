@@ -1,12 +1,5 @@
 //! Download task management and transport-side event emission.
 
-#![allow(
-    clippy::needless_pass_by_value,
-    clippy::significant_drop_tightening,
-    clippy::too_many_lines,
-    clippy::unused_self
-)]
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::sync::{
@@ -36,14 +29,14 @@ use crate::{
 const PACKAGE_REVERIFY_CONCURRENCY: usize = 4;
 const VERIFICATION_PROGRESS_EVENT_BYTES: u64 = 8 * 1024 * 1024;
 
-pub fn schedule_resume_artifact_delete(path: String) {
-    if let Err(error) = crate::download::delete_resume_artifacts_sync(&path) {
+pub fn schedule_resume_artifact_delete(path: &str) {
+    if let Err(error) = crate::download::delete_resume_artifacts_sync(path) {
         log::warn!("Failed to delete resume artifacts for {path}: {error}");
     }
 }
 
-pub fn schedule_output_artifact_delete(path: String) {
-    if let Err(error) = crate::download::delete_output_artifact_sync(&path) {
+pub fn schedule_output_artifact_delete(path: &str) {
+    if let Err(error) = crate::download::delete_output_artifact_sync(path) {
         log::warn!("Failed to delete output artifact {path}: {error}");
     }
 }
@@ -579,7 +572,10 @@ where
         .await
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The download supervisor owns the coupled task, event, and cancellation lifecycle"
+)]
 pub(super) async fn run_download(channels: DownloadChannels, config: DownloadConfig) {
     let DownloadChannels {
         client_rx,

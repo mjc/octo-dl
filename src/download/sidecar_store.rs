@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
 pub(super) fn sidecar_tmp_path(path: &Path) -> PathBuf {
-    path.with_extension("postcard.tmp")
+    path.with_added_extension("tmp")
 }
 
 use crate::fs::FileFingerprint;

@@ -196,7 +196,10 @@ pub struct BenchOptions {
 }
 
 impl BenchOptions {
-    #[allow(clippy::new_without_default)] // A default output directory must be unique.
+    #[expect(
+        clippy::new_without_default,
+        reason = "Each constructor call must choose a unique output directory"
+    )]
     #[must_use]
     pub fn new() -> Self {
         Self {

@@ -63,7 +63,6 @@ impl<F: FileSystem> Downloader<F> {
     /// # Panics
     ///
     /// Panics if the internal resume tracker mutex is poisoned.
-    #[allow(clippy::too_many_lines)]
     pub async fn download_file(
         &self,
         node: &mega::Node,

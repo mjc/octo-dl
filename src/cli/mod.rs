@@ -1,7 +1,5 @@
 //! octo-dl CLI - Command-line interface for downloading MEGA files.
 
-#![allow(clippy::too_many_lines)]
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -276,7 +274,11 @@ impl DownloadProgress for CliDownloadProgress {
             .println(format!("  checking local partial: {name} ({pct}%)"));
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "The progress display intentionally maps bounded transfer deltas into terminal counters"
+    )]
     fn on_progress(&self, name: &str, delta: ProgressDelta) {
         self.total_bar.inc(delta.total_bytes_delta);
         let current_speed = self.total_bar.per_sec() as u64;
@@ -688,7 +690,6 @@ fn finalize_cli_session(
     persist_session(session)
 }
 
-#[allow(clippy::similar_names)]
 async fn download_all(
     downloader: &crate::Downloader,
     files: &[DownloadItem<'_>],
@@ -898,7 +899,10 @@ fn get_credentials() -> crate::Result<(String, String, Option<String>)> {
 ///
 /// # Errors
 /// Returns an error if download operations fail or configuration loading fails.
-#[allow(clippy::too_many_lines, clippy::similar_names)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "CLI startup owns configuration, terminal mode, and download shutdown ordering"
+)]
 pub async fn run() -> crate::Result<()> {
     let mut config = parse_args(std::env::args().skip(1)).map_err(crate::Error::Download)?;
 

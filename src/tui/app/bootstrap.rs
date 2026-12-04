@@ -1,11 +1,3 @@
-#![allow(
-    clippy::default_trait_access,
-    clippy::future_not_send,
-    clippy::needless_pass_by_value,
-    clippy::redundant_locals,
-    clippy::too_many_lines
-)]
-
 use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -149,7 +141,7 @@ impl App {
             pending_url_submissions: rustc_hash::FxHashSet::default(),
             file_list_state: ListState::default(),
             expanded_packages: ExpandedPackages::default(),
-            collapsed_packages: Default::default(),
+            collapsed_packages: ExpandedPackages::default(),
             sort: super::SortState::new(),
             total_downloaded: 0,
             total_size: 0,
@@ -373,6 +365,10 @@ impl App {
         })
     }
 
+    #[expect(
+        clippy::future_not_send,
+        reason = "The local API server owns TUI state that intentionally stays on the terminal thread"
+    )]
     pub(crate) async fn start_api_server(
         &self,
         host: String,

@@ -1,11 +1,5 @@
 //! Application state model.
 
-#![allow(
-    clippy::option_option,
-    clippy::struct_excessive_bools,
-    clippy::collection_is_never_read
-)]
-
 #[path = "app/actions.rs"]
 mod actions;
 #[path = "app/bootstrap.rs"]
@@ -70,6 +64,10 @@ pub type FileIdSet = FxHashSet<FileId>;
 pub type ExpandedPackages = FxHashSet<PackageId>;
 pub type FileIdMap<V> = FxHashMap<FileId, V>;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "These independent runtime latches record concurrent per-file activities"
+)]
 #[derive(Debug, Clone, Default)]
 pub(super) struct FileRuntimeState {
     pub(super) attempt_id: Option<super::event::DownloadAttemptId>,
@@ -112,6 +110,10 @@ enum PendingVisibleSelection {
     Pending(Option<visible::TuiRow>),
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "The app aggregates independent UI, runtime, and persistence state"
+)]
 pub(super) struct App {
     pub(super) popup: Popup,
     pub(super) should_quit: bool,

@@ -93,7 +93,10 @@ pub async fn wait_for_shutdown_signal() {
     }
 }
 
-#[allow(clippy::future_not_send)]
+#[expect(
+    clippy::future_not_send,
+    reason = "Terminal rendering and input state remain on the current task"
+)]
 pub async fn run_interactive_tui(
     app: &mut App,
     download_rx: &mut mpsc::Receiver<DownloadEvent>,
@@ -108,7 +111,10 @@ pub async fn run_interactive_tui(
     result
 }
 
-#[allow(clippy::too_many_lines)] // The select loop owns the terminal lifecycle.
+#[expect(
+    clippy::too_many_lines,
+    reason = "The select loop owns terminal initialization, input, drawing, and teardown"
+)]
 async fn run_interactive_tui_loop(
     app: &mut App,
     download_rx: &mut mpsc::Receiver<DownloadEvent>,

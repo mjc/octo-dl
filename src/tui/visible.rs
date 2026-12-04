@@ -1,5 +1,3 @@
-#![allow(clippy::too_many_arguments)]
-
 mod rows;
 mod sync;
 
@@ -48,6 +46,10 @@ pub(super) fn sorted_file_indices(
     rows::sorted_file_indices(files, core_state, overlay_files)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The adapter forwards the coordinated visible-row state to its implementation"
+)]
 pub(super) fn sync_visible_files(
     overlay_files: &mut IndexMap<FileId, TransientRow>,
     file_ui: &mut FileUiMap,

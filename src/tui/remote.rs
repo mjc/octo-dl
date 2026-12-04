@@ -79,7 +79,10 @@ pub fn socket_host(addr: SocketAddr) -> String {
     addr.ip().to_string()
 }
 
-#[allow(clippy::future_not_send)]
+#[expect(
+    clippy::future_not_send,
+    reason = "The attached dashboard future owns terminal state on its local task"
+)]
 pub async fn run_attached_dashboard(addr: SocketAddr, config: AttachConfig) -> io::Result<()> {
     let panic_hook_guard = TerminalPanicHookGuard::install();
     let guard = TerminalGuard::new()?;

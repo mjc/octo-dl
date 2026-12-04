@@ -42,7 +42,7 @@ pub(crate) fn trim_allocator() {
         fn malloc_trim(pad: usize) -> std::ffi::c_int;
     }
 
-    // `malloc_trim` is thread-safe and only releases unused allocator pages.
+    // SAFETY: `malloc_trim` is thread-safe and only releases unused allocator pages.
     unsafe {
         let _ = malloc_trim(0);
     }

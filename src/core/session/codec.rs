@@ -177,12 +177,7 @@ pub(super) fn should_replace_session_candidate(
 }
 
 pub(super) fn temporary_save_path(path: &Path) -> PathBuf {
-    path.with_extension(format!(
-        "{}.tmp",
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or(SESSION_POSTCARD_EXTENSION)
-    ))
+    path.with_added_extension("tmp")
 }
 
 pub(super) fn encode_snapshot(path: &Path, snapshot: &SessionSnapshot) -> std::io::Result<Vec<u8>> {

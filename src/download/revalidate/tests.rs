@@ -1,9 +1,3 @@
-#![allow(
-    clippy::cast_possible_truncation,
-    clippy::large_stack_arrays,
-    clippy::or_fun_call
-)]
-
 use std::path::PathBuf;
 
 use super::super::resume_validation::{ResumeReuseSource, resume_validation_percent};
@@ -33,8 +27,10 @@ mod property_tests {
             checked_bytes in 0u64..2_000_000,
             total_bytes in 1u64..1_000_001,
         ) {
-            let expected =
-                ((u128::from(checked_bytes.min(total_bytes)) * 100) / u128::from(total_bytes)) as u64;
+            let expected = u64::try_from(
+                (u128::from(checked_bytes.min(total_bytes)) * 100) / u128::from(total_bytes),
+            )
+            .unwrap();
             let actual = resume_validation_percent(checked_bytes, total_bytes);
             prop_assert_eq!(actual, expected);
             prop_assert!(actual <= 100);
@@ -534,7 +530,7 @@ async fn revalidate_sidecar_trusts_nothing_when_allocated_bytes_hint_is_stale() 
     stale_fingerprint.allocated_bytes = stale_fingerprint
         .allocated_bytes
         .map(|allocated| allocated.saturating_add(512))
-        .or(Some(first.length.saturating_add(512)));
+        .or_else(|| Some(first.length.saturating_add(512)));
 
     let mut changed = data.clone();
     changed[0] ^= 0xff;
@@ -743,7 +739,7 @@ async fn revalidate_sidecar_revalidates_when_only_modified_time_changes() {
     );
     assert_eq!(
         progress.calls.load(std::sync::atomic::Ordering::SeqCst),
-        second.length.div_ceil(REVALIDATION_BUFFER_BYTES as u64) as usize
+        usize::try_from(second.length.div_ceil(REVALIDATION_BUFFER_BYTES as u64)).unwrap()
     );
     assert_eq!(
         progress.max_delta.load(std::sync::atomic::Ordering::SeqCst),
@@ -799,7 +795,7 @@ async fn revalidate_sidecar_revalidates_when_only_allocated_bytes_change() {
     );
     assert_eq!(
         progress.calls.load(std::sync::atomic::Ordering::SeqCst),
-        second.length.div_ceil(REVALIDATION_BUFFER_BYTES as u64) as usize
+        usize::try_from(second.length.div_ceil(REVALIDATION_BUFFER_BYTES as u64)).unwrap()
     );
     assert_eq!(
         progress.max_delta.load(std::sync::atomic::Ordering::SeqCst),
@@ -856,7 +852,7 @@ async fn revalidate_sidecar_revalidates_when_modified_time_and_allocated_bytes_c
     );
     assert_eq!(
         progress.calls.load(std::sync::atomic::Ordering::SeqCst),
-        second.length.div_ceil(REVALIDATION_BUFFER_BYTES as u64) as usize
+        usize::try_from(second.length.div_ceil(REVALIDATION_BUFFER_BYTES as u64)).unwrap()
     );
     assert_eq!(
         progress.max_delta.load(std::sync::atomic::Ordering::SeqCst),

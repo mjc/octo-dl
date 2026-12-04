@@ -131,7 +131,11 @@ pub fn build_restart_snapshot(
     ))
 }
 
-#[allow(clippy::too_many_lines, clippy::branches_sharing_code)]
+#[expect(
+    clippy::too_many_lines,
+    clippy::branches_sharing_code,
+    reason = "Restart reconciliation must keep each persisted-state migration explicit"
+)]
 pub fn reconcile_restart(
     session: Option<SessionSnapshot>,
     fs: FilesystemSnapshot,

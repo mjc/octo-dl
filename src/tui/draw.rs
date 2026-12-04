@@ -1,7 +1,5 @@
 //! All drawing / rendering functions.
 
-#![allow(clippy::struct_field_names)]
-
 mod dashboard;
 mod popup;
 
@@ -41,7 +39,10 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
 }
 
 #[cfg(test)]
-#[allow(clippy::cast_possible_truncation)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "Test fixtures use small, fixed terminal dimensions"
+)]
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;

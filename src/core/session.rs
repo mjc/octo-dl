@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
@@ -68,14 +68,12 @@ fn test_state_dir() -> Option<PathBuf> {
 
 #[cfg(test)]
 fn default_test_state_dir() -> PathBuf {
-    static DEFAULT_TEST_STATE_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
-    DEFAULT_TEST_STATE_DIRECTORY
-        .get_or_init(|| {
-            let path = std::env::temp_dir().join(format!("octo-dl-tests-{}", std::process::id()));
-            let _ = std::fs::create_dir_all(&path);
-            path
-        })
-        .clone()
+    static DEFAULT_TEST_STATE_DIRECTORY: LazyLock<PathBuf> = LazyLock::new(|| {
+        let path = std::env::temp_dir().join(format!("octo-dl-tests-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&path);
+        path
+    });
+    DEFAULT_TEST_STATE_DIRECTORY.clone()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

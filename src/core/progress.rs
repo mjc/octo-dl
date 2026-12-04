@@ -105,7 +105,10 @@ impl RateEstimator {
             return;
         }
 
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "Rate estimation requires fractional bytes-per-second arithmetic"
+        )]
         let instant_bps = delta_bytes as f64 / delta_secs;
         let weight = throughput_weight(now.duration_since(last_time), self.decay);
         self.smoothed_bytes_per_sec = self
@@ -167,7 +170,6 @@ impl RateEstimator {
     }
 }
 
-#[allow(clippy::cast_precision_loss)]
 fn throughput_weight(elapsed: Duration, decay: Duration) -> f64 {
     0.1_f64.powf(elapsed.as_secs_f64() / decay.as_secs_f64())
 }

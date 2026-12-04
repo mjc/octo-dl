@@ -1,5 +1,3 @@
-#![allow(clippy::cast_possible_truncation, clippy::option_if_let_else)]
-
 use super::resume_validation::CURRENT_RESUME_SIDECAR_VERSION;
 use super::sidecar_store::{ResumeSidecar, VerifiedChunkRecord, VerifiedChunks};
 
@@ -106,16 +104,14 @@ mod tests {
             let mut expected = initial;
 
             for (raw_index, mac) in updates {
-                let changed = if let Some(slot) = expected.get_mut(raw_index) {
+                let changed = expected.get_mut(raw_index).is_some_and(|slot| {
                     let changed = slot.as_ref() != Some(&mac);
                     if changed {
                         *slot = Some(mac);
                     }
                     changed
-                } else {
-                    false
-                };
-                prop_assert_eq!(tracker.mark_verified(raw_index as u32, mac), changed);
+                });
+                prop_assert_eq!(tracker.mark_verified(u32::try_from(raw_index).unwrap(), mac), changed);
             }
 
             let snapshot = tracker.snapshot();

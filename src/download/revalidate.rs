@@ -1,5 +1,3 @@
-#![allow(clippy::too_many_arguments, clippy::too_many_lines)]
-
 use std::path::Path;
 
 use tokio_util::sync::CancellationToken;
@@ -19,6 +17,10 @@ use super::revalidate_part::revalidate_candidates_from_part;
 use super::sidecar_store::load_sidecar;
 
 impl<F: FileSystem> Downloader<F> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Resume validation needs the file, sidecar, integrity, progress, and cancellation inputs together"
+    )]
     pub(super) async fn revalidate_resume_chunks(
         &self,
         node: &mega::Node,
@@ -55,6 +57,10 @@ impl<F: FileSystem> Downloader<F> {
         .await
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The validation loop keeps each sidecar trust and cancellation check in one ordered pass"
+    )]
     pub(super) async fn revalidate_sidecar_chunks(
         &self,
         input: SidecarValidationInput<'_>,

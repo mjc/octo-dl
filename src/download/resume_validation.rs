@@ -1,5 +1,3 @@
-#![allow(clippy::cast_possible_truncation)]
-
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -369,8 +367,10 @@ mod tests {
             checked_bytes in any::<u64>(),
             total_bytes in 1u64..u64::MAX,
         ) {
-            let expected =
-                ((u128::from(checked_bytes.min(total_bytes)) * 100) / u128::from(total_bytes)) as u64;
+            let expected = u64::try_from(
+                (u128::from(checked_bytes.min(total_bytes)) * 100) / u128::from(total_bytes),
+            )
+            .unwrap();
             prop_assert_eq!(super::resume_validation_percent(checked_bytes, total_bytes), expected);
         }
 

@@ -1,10 +1,3 @@
-#![allow(
-    clippy::needless_pass_by_value,
-    clippy::trivially_copy_pass_by_ref,
-    clippy::unchecked_time_subtraction,
-    clippy::used_underscore_binding
-)]
-
 use std::path::PathBuf;
 use std::sync::mpsc;
 #[cfg(test)]
@@ -223,6 +216,10 @@ impl SessionPersistence {
     }
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "The worker thread owns its channels for its entire receive loop"
+)]
 fn session_persistence_worker(
     request_rx: mpsc::Receiver<SessionPersistenceRequest>,
     error_tx: mpsc::Sender<SessionPersistenceError>,
@@ -252,7 +249,7 @@ fn session_persistence_worker(
                 next_request = persist_latest_save(*session, path, &mut context);
             }
             SessionPersistenceRequest::Remove(path) => {
-                remove_snapshot(path.clone(), &error_tx);
+                remove_snapshot(&path, &error_tx);
                 if last_save_result
                     .as_ref()
                     .is_some_and(|result| match result {
@@ -292,7 +289,7 @@ fn persist_latest_save_from(
         let wait_for = SESSION_SAVE_DEBOUNCE.min(max_remaining);
         if wait_for.is_zero() {
             *context.last_save_result = Some(save_snapshot(
-                session,
+                &session,
                 path,
                 context.error_tx,
                 context.save_call_count,
@@ -313,7 +310,7 @@ fn persist_latest_save_from(
             }
             Ok(SessionPersistenceRequest::Flush(done_tx)) => {
                 *context.last_save_result = Some(save_snapshot(
-                    session,
+                    &session,
                     path,
                     context.error_tx,
                     context.save_call_count,
@@ -328,7 +325,7 @@ fn persist_latest_save_from(
             }
             Ok(request) => {
                 *context.last_save_result = Some(save_snapshot(
-                    session,
+                    &session,
                     path,
                     context.error_tx,
                     context.save_call_count,
@@ -338,7 +335,7 @@ fn persist_latest_save_from(
             }
             Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
                 *context.last_save_result = Some(save_snapshot(
-                    session,
+                    &session,
                     path,
                     context.error_tx,
                     context.save_call_count,
@@ -350,8 +347,8 @@ fn persist_latest_save_from(
     }
 }
 
-fn remove_snapshot(path: PathBuf, error_tx: &mpsc::Sender<SessionPersistenceError>) {
-    for candidate in [Some(path.clone()), alternate_session_path(&path)] {
+fn remove_snapshot(path: &std::path::Path, error_tx: &mpsc::Sender<SessionPersistenceError>) {
+    for candidate in [Some(path.to_path_buf()), alternate_session_path(path)] {
         let Some(candidate) = candidate else {
             continue;
         };
@@ -377,20 +374,29 @@ fn alternate_session_path(path: &std::path::Path) -> Option<PathBuf> {
     Some(path.with_extension(sibling_extension))
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "Test instrumentation aliases these references to unit in production builds"
+    )
+)]
 fn save_snapshot(
-    session: SessionSnapshot,
+    session: &SessionSnapshot,
     path: PathBuf,
     error_tx: &mpsc::Sender<SessionPersistenceError>,
-    _save_call_count: &SaveCallCount,
-    _save_event_tx: &SaveEventTx,
+    save_call_count: &SaveCallCount,
+    save_event_tx: &SaveEventTx,
 ) -> Result<DurableSaveAck, SessionFlushError> {
+    #[cfg(not(test))]
+    let _ = (save_call_count, save_event_tx);
     #[cfg(test)]
-    _save_call_count.fetch_add(1, Ordering::Relaxed);
+    save_call_count.fetch_add(1, Ordering::Relaxed);
     let id = session.id.clone();
     match session.save_to_path(&path) {
         Ok(()) => {
             #[cfg(test)]
-            let _ = _save_event_tx.send(path.clone());
+            let _ = save_event_tx.send(path.clone());
             Ok(DurableSaveAck {
                 session_id: id,
                 path,
@@ -666,9 +672,12 @@ mod tests {
         }
 
         let first_queued_at = Instant::now()
-            - SESSION_SAVE_MAX_DELAY
-                .checked_sub(SESSION_SAVE_DEBOUNCE / 2)
-                .unwrap();
+            .checked_sub(
+                SESSION_SAVE_MAX_DELAY
+                    .checked_sub(SESSION_SAVE_DEBOUNCE / 2)
+                    .unwrap(),
+            )
+            .unwrap();
         let mut context = SaveWorkerContext {
             request_rx: &request_rx,
             error_tx: &error_tx,

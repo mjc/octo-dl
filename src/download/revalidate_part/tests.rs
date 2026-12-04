@@ -1,5 +1,3 @@
-#![allow(clippy::large_stack_arrays)]
-
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -24,7 +22,7 @@ async fn revalidate_candidate_from_part_reads_through_filesystem_trait() {
     let mac = mega::compute_mega_chunk_mac(chunk_data(&data, &first), &TEST_AES_KEY, &TEST_AES_IV);
     let sidecar = sidecar_for_chunk(file_size, [9_u8; 8], first.index, mac);
     let input = sidecar_validation_input(&boundaries, part_path, &sidecar, None);
-    let mut buffer = [0; REVALIDATION_BUFFER_BYTES];
+    let mut buffer = vec![0; REVALIDATION_BUFFER_BYTES];
 
     let trusted = revalidate_candidate_from_part(
         &fs,
@@ -54,7 +52,7 @@ async fn revalidate_candidate_from_part_returns_false_when_filesystem_short_read
     let first = boundaries[0];
     let sidecar = sidecar_for_chunk(file_size, [9_u8; 8], first.index, [4_u8; 16]);
     let input = sidecar_validation_input(&boundaries, part_path, &sidecar, None);
-    let mut buffer = [0; REVALIDATION_BUFFER_BYTES];
+    let mut buffer = vec![0; REVALIDATION_BUFFER_BYTES];
 
     let trusted = revalidate_candidate_from_part(
         &fs,

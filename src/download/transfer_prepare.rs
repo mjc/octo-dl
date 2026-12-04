@@ -1,5 +1,3 @@
-#![allow(clippy::struct_field_names, clippy::too_many_arguments)]
-
 use std::path::Path;
 use std::sync::Arc;
 
@@ -139,16 +137,16 @@ mod tests {
 
     #[derive(Default)]
     struct ReuseRecordingProgress {
-        reused_calls: AtomicUsize,
-        reused_chunks: AtomicUsize,
-        reused_bytes: AtomicU64,
+        calls: AtomicUsize,
+        chunks: AtomicUsize,
+        bytes: AtomicU64,
     }
 
     impl DownloadProgress for ReuseRecordingProgress {
         fn on_resume_reused(&self, _name: &str, chunks: usize, bytes: u64) {
-            self.reused_calls.fetch_add(1, Ordering::SeqCst);
-            self.reused_chunks.store(chunks, Ordering::SeqCst);
-            self.reused_bytes.store(bytes, Ordering::SeqCst);
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.chunks.store(chunks, Ordering::SeqCst);
+            self.bytes.store(bytes, Ordering::SeqCst);
         }
     }
 
@@ -200,9 +198,9 @@ mod tests {
                     .enumerate()
                     .all(|(index, mac)| index == usize_from_u32(first.index) || mac.is_none())
             );
-            assert_eq!(progress.reused_calls.load(Ordering::SeqCst), 1);
-            assert_eq!(progress.reused_chunks.load(Ordering::SeqCst), 1);
-            assert_eq!(progress.reused_bytes.load(Ordering::SeqCst), first.length);
+            assert_eq!(progress.calls.load(Ordering::SeqCst), 1);
+            assert_eq!(progress.chunks.load(Ordering::SeqCst), 1);
+            assert_eq!(progress.bytes.load(Ordering::SeqCst), first.length);
             assert!(tokio::fs::try_exists(&sidecar_path).await.unwrap());
 
             harness.shutdown().await;
@@ -251,7 +249,7 @@ mod tests {
                 Some(expected_mac)
             );
 
-            let displaced_path = part_path.with_extension("part.displaced");
+            let displaced_path = part_path.with_added_extension("displaced");
             tokio::fs::rename(&part_path, &displaced_path)
                 .await
                 .unwrap();
@@ -316,9 +314,9 @@ mod tests {
 
             assert_eq!(prepared.trusted_bytes, 0);
             assert!(prepared.trusted_for_download.iter().all(Option::is_none));
-            assert_eq!(progress.reused_calls.load(Ordering::SeqCst), 0);
-            assert_eq!(progress.reused_chunks.load(Ordering::SeqCst), 0);
-            assert_eq!(progress.reused_bytes.load(Ordering::SeqCst), 0);
+            assert_eq!(progress.calls.load(Ordering::SeqCst), 0);
+            assert_eq!(progress.chunks.load(Ordering::SeqCst), 0);
+            assert_eq!(progress.bytes.load(Ordering::SeqCst), 0);
             assert!(!tokio::fs::try_exists(&sidecar_path).await.unwrap());
             let prepared = prepared.prepare_for_transfer(node.size()).await.unwrap();
             let mut first_bytes = [0xa5; 16];
@@ -373,7 +371,7 @@ mod tests {
 
             assert_eq!(prepared.trusted_bytes, 0);
             assert!(prepared.trusted_for_download.iter().all(Option::is_none));
-            assert_eq!(progress.reused_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(progress.calls.load(Ordering::SeqCst), 0);
             assert!(!tokio::fs::try_exists(&sidecar_path).await.unwrap());
 
             harness.shutdown().await;

@@ -1,5 +1,3 @@
-#![allow(clippy::cast_possible_truncation)]
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -66,8 +64,8 @@ mod property_tests {
             size in 0usize..(2 * 1280 * 1024 + 257),
         ) {
             let data = test_incompressible_plaintext(size);
-            let expected_calls: usize = mega::mega_chunk_boundaries_iter(data.len() as u64)
-                .map(|chunk| chunk.length.div_ceil(REVALIDATION_BUFFER_BYTES as u64) as usize)
+            let expected_calls: usize = mega::mega_chunk_boundaries_iter(u64::try_from(data.len()).unwrap())
+                .map(|chunk| usize::try_from(chunk.length.div_ceil(REVALIDATION_BUFFER_BYTES as u64)).unwrap())
                 .sum();
 
             let (actual, expected, total, network, calls, max_delta) = block_on_test(async {

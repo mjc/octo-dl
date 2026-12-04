@@ -1,5 +1,3 @@
-#![allow(clippy::too_many_lines, clippy::useless_let_if_seq)]
-
 #[cfg(test)]
 use crate::tui::event::DownloadEventSender;
 use std::future::Future;
@@ -478,6 +476,10 @@ impl App {
         self.status = message;
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The event dispatcher keeps lifecycle updates ordered by event variant"
+    )]
     pub(crate) fn handle_download_event(&mut self, event: DownloadEvent) {
         match event {
             DownloadEvent::LoginResult(outcome) => {
@@ -779,12 +781,12 @@ impl App {
         pid: Option<sysinfo::Pid>,
         publish_active_transfer_ticks: bool,
     ) -> bool {
-        let mut dashboard_dirty = false;
-
-        if tick_count.is_multiple_of(50) {
+        let mut dashboard_dirty = if tick_count.is_multiple_of(50) {
             self.refresh_resource_usage(sys, pid);
-            dashboard_dirty = true;
-        }
+            true
+        } else {
+            false
+        };
 
         dashboard_dirty |= self.drain_download_events(download_rx);
         dashboard_dirty |= publish_active_transfer_ticks && self.has_active_dashboard_transfer();
@@ -833,6 +835,10 @@ impl App {
         .await;
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The loop coordinates timeout, cancellation, actions, and download events"
+    )]
     async fn run_headless_until_shutdown_with_timeout<F>(
         &mut self,
         download_rx: &mut mpsc::Receiver<DownloadEvent>,
@@ -2287,6 +2293,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Exercises the complete 250 ms refresh and live snapshot flow"
+    )]
     async fn headless_250ms_tick_updates_speeds_and_publishes_live_snapshot() {
         let dir = tempdir().expect("temp dir should exist");
         let _guard = StateDirectoryGuard::set(dir.path());

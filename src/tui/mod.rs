@@ -94,7 +94,10 @@ struct ApiServerStartup {
     log_startup: bool,
 }
 
-#[allow(clippy::future_not_send)]
+#[expect(
+    clippy::future_not_send,
+    reason = "Configured API startup borrows the local TUI application state"
+)]
 async fn start_configured_api_server(
     app: &mut App,
     startup: ApiServerStartup,
@@ -144,7 +147,10 @@ async fn start_configured_api_server(
 ///
 /// # Errors
 /// Returns an error if terminal setup fails or TUI operations encounter I/O errors.
-#[allow(clippy::future_not_send, clippy::too_many_lines, clippy::unused_async)]
+#[expect(
+    clippy::future_not_send,
+    reason = "TUI startup coordinates terminal ownership, API startup, and the interactive loop"
+)]
 pub async fn run(
     api_host: ApiHostMode,
     config_path: Option<&Path>,
@@ -205,7 +211,10 @@ pub async fn run(
 /// # Errors
 /// Returns an error if configuration loading fails, server startup fails, or I/O operations fail.
 ///
-#[allow(clippy::future_not_send)]
+#[expect(
+    clippy::future_not_send,
+    reason = "API-only mode keeps shared TUI state on its owning task"
+)]
 pub async fn run_api_only(
     explicit_api_host: ApiHostMode,
     config_path: Option<&Path>,
@@ -259,7 +268,10 @@ pub async fn run_api_only(
 /// # Errors
 ///
 /// Returns an error if terminal setup or remote communication fails.
-#[allow(clippy::future_not_send)]
+#[expect(
+    clippy::future_not_send,
+    reason = "Attached terminal state is owned by the current task"
+)]
 pub async fn run_attach(addr: SocketAddr, config: AttachConfig) -> io::Result<()> {
     remote::run_attached_dashboard(addr, config).await
 }

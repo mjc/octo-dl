@@ -7,7 +7,7 @@ use crate::core::{
     PackageSnapshot, SessionSnapshot, SessionUrlSnapshot,
 };
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard};
 
 pub struct StateDirectoryGuard {
     _guard: crate::core::session::StateDirectoryTestGuard,
@@ -27,11 +27,13 @@ pub struct CurrentDirGuard {
 }
 
 impl CurrentDirGuard {
-    #[allow(clippy::disallowed_methods)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Tests need a serialized process-wide working-directory change"
+    )]
     pub fn set(path: &Path) -> Self {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        static LOCK: Mutex<()> = Mutex::new(());
         let lock = LOCK
-            .get_or_init(|| Mutex::new(()))
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous = std::env::current_dir().expect("current directory should resolve");
@@ -44,7 +46,10 @@ impl CurrentDirGuard {
 }
 
 impl Drop for CurrentDirGuard {
-    #[allow(clippy::disallowed_methods)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The guard restores the process working directory during drop"
+    )]
     fn drop(&mut self) {
         let _ = std::env::set_current_dir(&self.previous);
     }

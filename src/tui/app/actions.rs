@@ -1,9 +1,3 @@
-#![allow(
-    clippy::needless_pass_by_value,
-    clippy::option_if_let_else,
-    clippy::too_many_lines
-)]
-
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -40,6 +34,10 @@ fn reverify_target_for_core_file(file: &crate::core::FileState) -> Option<Verifi
     }
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Handlers take ownership of payloads already removed from the event queue"
+)]
 impl App {
     fn begin_explicit_reverification(
         &mut self,
@@ -816,8 +814,8 @@ impl App {
             if let Some(path) = overlay_artifact_path
                 && let Some(path) = self.rooted_download_path(&path)
             {
-                super::super::download::schedule_output_artifact_delete(path.clone());
-                super::super::download::schedule_resume_artifact_delete(path);
+                super::super::download::schedule_output_artifact_delete(&path);
+                super::super::download::schedule_resume_artifact_delete(&path);
             }
         }
         let mutation = self
@@ -1011,6 +1009,11 @@ impl App {
         });
     }
 
+    #[expect(
+        clippy::option_if_let_else,
+        clippy::too_many_lines,
+        reason = "Keeps the package verification decision and dispatch in one action"
+    )]
     pub(crate) fn perform_reverify_package_action(&mut self, package_id: PackageId) {
         let mut grouped_resume: Vec<(
             String,
