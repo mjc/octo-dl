@@ -30,24 +30,24 @@ required-features = ["tui"]
 [features]
 default = ["cli", "tui"]
 cli = ["dep:indicatif"]
-tui = ["dep:ratatui", "dep:crossterm", "dep:sysinfo", "dep:axum", "dep:bytes", "dep:tower-http", "dep:tokio-stream", "dep:tui-input"]
+tui = ["dep:ratatui", "dep:crossterm", "dep:sysinfo", "dep:axum", "dep:bytes", "dep:tower-http", "dep:tui-input", "dep:ctr", "dep:serde_json", "dep:tokio-tungstenite", "dep:unicode-width"]
 
 [dependencies]
 async-trait = "0.1"
 thiserror = "2.0"
 env_logger = "0.11.8"
-futures = "0.3.29"
 indicatif = { version = "0.18.6", features = ["tokio", "improved_unicode"], optional = true }
 log = "0.4.27"
 mega = { version = "0.8.0", git = "https://github.com/mjc/mega-rs.git", rev = "f109210a34e756851da506e302e71faf2c7ce6b3", default-features = false, features = ["rustls-tls", "http2", "parallel"] }
 reqwest = { version = "0.12.19", default-features = false, features = ["charset", "http2", "macos-system-configuration"] }
-tokio = { version = "1.33.0", features = ["full"] }
-tokio-util = { version = "0.7.10", features = ["full"] }
+tokio = { version = "1.33.0", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "0.7.10", features = ["rt"] }
+futures-util = "0.3"
 base64 = "0.22"
 aes = "0.8"
 aes-gcm = "0.10"
 cbc = "0.1"
-ctr = "0.9"
+ctr = { version = "0.9", optional = true }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 dirs = "6"
@@ -59,20 +59,15 @@ ratatui = { version = "0.30", optional = true, features = ["unstable-backend-wri
 crossterm = { version = "0.29", optional = true }
 tui-input = { version = "0.15.0", optional = true }
 uuid = { version = "1", features = ["serde", "v4", "v5"] }
-hostname = "0.4"
-whoami = "1"
 axum = { version = "0.8", features = ["ws", "http1"], optional = true }
 bytes = { version = "1", optional = true }
 sysinfo = { version = "0.38", optional = true }
 regex = "1"
-serde_json = "1"
+serde_json = { version = "1", optional = true }
 smallvec = "1"
 tower-http = { version = "0.6", features = ["cors"], optional = true }
-tokio-stream = { version = "0.1", features = ["sync"], optional = true }
-parking_lot = "0.12"
-futures-util = "0.3"
-tokio-tungstenite = "0.29.0"
-unicode-width = "0.2.0"
+tokio-tungstenite = { version = "0.29.0", optional = true }
+unicode-width = { version = "0.2.0", optional = true }
 # sha2 with target-specific asm optimizations (not available on Windows)
 [target.'cfg(all(any(target_arch = "x86_64", target_arch = "x86"), not(target_os = "windows")))'.dependencies]
 sha2 = { version = "0.10.8", features = ["asm"] }
@@ -89,6 +84,8 @@ sha2 = "0.10.8"
 [dev-dependencies]
 axum = { version = "0.8", features = ["ws", "http1"] }
 bytes = "1"
+ctr = "0.9"
+serde_json = "1"
 tempfile = "3.24.0"
 proptest = "1.5.0"
 divan = "0.1.21"

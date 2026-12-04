@@ -31,7 +31,7 @@ impl DownloadProgress for RecordingProgress {
 
 async fn expected_condensed_mac(data: &[u8]) -> [u8; 8] {
     mega::compute_condensed_mac(
-        futures::io::Cursor::new(data),
+        futures_util::io::Cursor::new(data),
         data.len() as u64,
         &TEST_AES_KEY,
         &TEST_AES_IV,

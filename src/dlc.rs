@@ -1,7 +1,10 @@
 //! DLC file parsing for `JDownloader2` encrypted containers.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
+
+#[cfg(test)]
+use std::sync::Arc;
 
 use aes::Aes128;
 use aes::cipher::{BlockDecryptMut, KeyInit, KeyIvInit};
@@ -40,14 +43,14 @@ pub fn expand_dlc_path(path: &str) -> std::result::Result<String, String> {
 
 /// Shared cache for decryption keys to avoid duplicate service calls
 pub struct DlcKeyCache {
-    cache: Arc<Mutex<HashMap<String, String>>>,
+    cache: Mutex<HashMap<String, String>>,
 }
 
 impl DlcKeyCache {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            cache: Arc::new(Mutex::new(HashMap::new())),
+            cache: Mutex::new(HashMap::new()),
         }
     }
 

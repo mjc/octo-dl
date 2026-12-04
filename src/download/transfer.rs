@@ -2,7 +2,7 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
-use futures::future::{AbortHandle, Abortable};
+use futures_util::future::{AbortHandle, Abortable};
 use tokio_util::sync::CancellationToken;
 
 use crate::fs::FileSystem;

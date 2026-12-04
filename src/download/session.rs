@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use futures::{StreamExt, stream};
+use futures_util::{StreamExt, stream};
 
 use crate::error::Result;
 use crate::fs::FileSystem;

@@ -9,7 +9,7 @@ use crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event};
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use parking_lot::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use thiserror::Error;
 use tokio::sync::mpsc;
 
@@ -185,7 +185,7 @@ impl Drop for TerminalGuard {
 }
 
 pub struct TerminalPanicHookGuard {
-    _lock: parking_lot::MutexGuard<'static, ()>,
+    _lock: MutexGuard<'static, ()>,
     previous_hook: Option<Arc<PanicHook>>,
     active: Arc<AtomicBool>,
 }
@@ -208,7 +208,9 @@ impl TerminalPanicHookGuard {
     }
 
     pub(crate) fn install_with_cleanup(cleanup: Arc<dyn Fn() + Send + Sync + 'static>) -> Self {
-        let lock = TERMINAL_PANIC_HOOK_LOCK.lock();
+        let lock = TERMINAL_PANIC_HOOK_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous_hook = Arc::new(PanicHook(panic::take_hook()));
         let previous_for_hook = Arc::clone(&previous_hook);
         let active = Arc::new(AtomicBool::new(true));

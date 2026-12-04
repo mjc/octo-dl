@@ -236,8 +236,7 @@ mod tests {
     };
     use crate::tui::app::{FileEntry, FileStatus, VerificationTarget};
     use crate::tui::terminal_support::TerminalPanicHookGuard;
-    use parking_lot::Mutex;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use tempfile::tempdir;
 
     use crate::test_support::{StateDirectoryGuard, package_id};
@@ -246,18 +245,18 @@ mod tests {
 
     #[test]
     fn terminal_panic_hook_runs_cleanup_before_previous_hook() {
-        let _lock = TEST_PANIC_HOOK_LOCK.lock();
+        let _lock = TEST_PANIC_HOOK_LOCK.lock().unwrap();
         let original_hook = panic::take_hook();
         let events = Arc::new(Mutex::new(Vec::new()));
         let cleanup_events = Arc::clone(&events);
         let previous_events = Arc::clone(&events);
 
         panic::set_hook(Box::new(move |_| {
-            previous_events.lock().push("previous");
+            previous_events.lock().unwrap().push("previous");
         }));
 
         let hook_guard = TerminalPanicHookGuard::install_with_cleanup(Arc::new(move || {
-            cleanup_events.lock().push("cleanup");
+            cleanup_events.lock().unwrap().push("cleanup");
         }));
 
         let _ = panic::catch_unwind(|| panic!("boom"));
@@ -265,24 +264,24 @@ mod tests {
         drop(hook_guard);
         panic::set_hook(original_hook);
 
-        let events = events.lock();
+        let events = events.lock().unwrap();
         assert_eq!(events.as_slice(), ["cleanup", "previous"]);
     }
 
     #[test]
     fn terminal_panic_hook_restores_previous_hook_after_drop() {
-        let _lock = TEST_PANIC_HOOK_LOCK.lock();
+        let _lock = TEST_PANIC_HOOK_LOCK.lock().unwrap();
         let original_hook = panic::take_hook();
         let events = Arc::new(Mutex::new(Vec::new()));
         let cleanup_events = Arc::clone(&events);
         let previous_events = Arc::clone(&events);
 
         panic::set_hook(Box::new(move |_| {
-            previous_events.lock().push("previous");
+            previous_events.lock().unwrap().push("previous");
         }));
 
         let hook_guard = TerminalPanicHookGuard::install_with_cleanup(Arc::new(move || {
-            cleanup_events.lock().push("cleanup");
+            cleanup_events.lock().unwrap().push("cleanup");
         }));
         drop(hook_guard);
 
@@ -290,25 +289,25 @@ mod tests {
 
         panic::set_hook(original_hook);
 
-        let events = events.lock();
+        let events = events.lock().unwrap();
         assert_eq!(events.as_slice(), ["previous"]);
     }
 
     #[test]
     fn terminal_panic_hook_does_not_leak_after_a_caught_panic() {
-        let _lock = TEST_PANIC_HOOK_LOCK.lock();
+        let _lock = TEST_PANIC_HOOK_LOCK.lock().unwrap();
         let original_hook = panic::take_hook();
         let events = Arc::new(Mutex::new(Vec::new()));
         let cleanup_events = Arc::clone(&events);
         let previous_events = Arc::clone(&events);
 
         panic::set_hook(Box::new(move |_| {
-            previous_events.lock().push("previous");
+            previous_events.lock().unwrap().push("previous");
         }));
 
         let _ = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             let _hook_guard = TerminalPanicHookGuard::install_with_cleanup(Arc::new(move || {
-                cleanup_events.lock().push("cleanup");
+                cleanup_events.lock().unwrap().push("cleanup");
             }));
             panic!("caught inner panic");
         }));
@@ -317,7 +316,7 @@ mod tests {
 
         panic::set_hook(original_hook);
 
-        let events = events.lock();
+        let events = events.lock().unwrap();
         assert_eq!(events.as_slice(), ["cleanup", "previous", "previous"]);
     }
 

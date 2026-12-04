@@ -14,7 +14,6 @@ use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use cbc::Encryptor;
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -494,7 +493,7 @@ impl MegaChunkRun {
 
 #[derive(Default)]
 struct ChunkClaimCursor {
-    next: Mutex<usize>,
+    next: AtomicUsize,
 }
 
 impl ChunkClaimCursor {
@@ -503,17 +502,19 @@ impl ChunkClaimCursor {
         chunks: &[mega::MegaChunk],
         max_chunks_per_request: usize,
     ) -> Option<MegaChunkRun> {
-        let (start, end) = {
-            let mut next = self.next.lock();
-            if *next >= chunks.len() {
-                return None;
-            }
-            let start = *next;
-            let end = chunks.len().min(start + max_chunks_per_request.max(1));
-            *next = end;
-            drop(next);
-            (start, end)
-        };
+        let start = self
+            .next
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                (next < chunks.len()).then(|| {
+                    chunks
+                        .len()
+                        .min(next.saturating_add(max_chunks_per_request.max(1)))
+                })
+            })
+            .ok()?;
+        let end = chunks
+            .len()
+            .min(start.saturating_add(max_chunks_per_request.max(1)));
         Some(MegaChunkRun { start, end })
     }
 }
