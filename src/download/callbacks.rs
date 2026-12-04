@@ -1,8 +1,29 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::core::ProgressDelta;
-use crate::progress::CumulativeProgress;
 use crate::stats::{DownloadStatsTracker, FileStats};
+
+/// Tracks a cumulative byte counter and yields monotonic deltas.
+#[derive(Debug, Default)]
+struct CumulativeProgress {
+    high_water: AtomicU64,
+}
+
+impl CumulativeProgress {
+    #[must_use]
+    const fn with_high_water(high_water: u64) -> Self {
+        Self {
+            high_water: AtomicU64::new(high_water),
+        }
+    }
+
+    #[must_use]
+    fn delta(&self, cumulative: u64) -> u64 {
+        let previous = self.high_water.fetch_max(cumulative, Ordering::Relaxed);
+        cumulative.saturating_sub(previous)
+    }
+}
 
 use super::resume_tracker::ResumeTracker;
 use super::sidecar_writer::{LazySidecarWriter, SidecarWriterShutdown};

@@ -39,9 +39,7 @@ const fn is_condensed_mac_mismatch(error: &Error) -> bool {
         Error::Mega(_)
         | Error::Dlc(_)
         | Error::Io(_)
-        | Error::FileExists { .. }
         | Error::Download(_)
-        | Error::InvalidDownloadConfig(_)
         | Error::InvalidSessionSnapshot(_)
         | Error::Http(_)
         | Error::Cancelled => false,
@@ -129,15 +127,7 @@ impl<F: FileSystem> Downloader<F> {
             .await
             .inspect_err(|error| ctx.progress.on_error(logical_path, &error.to_string()))?;
 
-        let file_stats = FileStats {
-            size: ctx.node.size(),
-            network_bytes: ctx.stats.downloaded_bytes(),
-            reused_bytes: ctx.reused_bytes,
-            elapsed: ctx.stats.elapsed(),
-            average_speed: ctx.stats.average_speed(),
-            peak_speed: ctx.stats.peak_speed(),
-            ramp_up_time: ctx.stats.time_to_80pct(),
-        };
+        let file_stats = ctx.stats.to_file_stats(ctx.node.size(), ctx.reused_bytes);
         ctx.progress.on_file_complete(logical_path, &file_stats);
         Ok(file_stats)
     }

@@ -10,33 +10,16 @@ use octo_dl::cli_flags::{CLI_BARE_FLAGS, CLI_VALUE_FLAGS};
 use octo_dl::config::ApiKey;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UiMode {
-    Headless,
+enum HelpTopic {
+    General,
     Tui,
-}
-
-impl UiMode {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Headless => "headless",
-            Self::Tui => "tui",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct RuntimeOptions {
-    ui: Option<UiMode>,
-    tui_listen: Option<String>,
-    tui_attach: Option<String>,
-    api_key: Option<ApiKey>,
-    host: Option<String>,
-    config_path: Option<PathBuf>,
+    Headless,
 }
 
 /// The complete set of startup modes after command-line validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum StartupPlan {
+    Help(HelpTopic),
     Cli,
     Tui {
         host: Option<String>,
@@ -53,6 +36,23 @@ enum StartupPlan {
         config_path: Option<PathBuf>,
         api_key: Option<ApiKey>,
     },
+}
+
+impl StartupPlan {
+    const fn startup_log_mode(&self) -> Option<&'static str> {
+        match self {
+            Self::Cli => Some("cli"),
+            Self::Headless { .. } => Some("headless"),
+            Self::Tui { .. } | Self::Attach { .. } | Self::Help(_) => None,
+        }
+    }
+
+    const fn detaches_native_tui_logs(&self) -> bool {
+        match self {
+            Self::Tui { .. } => true,
+            Self::Cli | Self::Headless { .. } | Self::Attach { .. } | Self::Help(_) => false,
+        }
+    }
 }
 
 fn print_usage() {
@@ -104,39 +104,24 @@ fn print_headless_usage() {
     eprintln!("  -h, --help          Show this help");
 }
 
-fn help_requested(args: &[String]) -> bool {
-    args.iter().any(|arg| arg == "-h" || arg == "--help")
-}
-
-const fn startup_log_mode(options: &RuntimeOptions) -> Option<&'static str> {
-    match options.ui {
-        Some(UiMode::Tui) => None,
-        Some(UiMode::Headless) => Some(UiMode::Headless.as_str()),
-        None => Some("cli"),
-    }
-}
-
-fn init_logger(options: &RuntimeOptions) {
+fn init_logger(plan: &StartupPlan) {
     let mut builder =
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("octo_dl=info"));
-    if let Some(writer) = log_writer(options) {
+    if let Some(writer) = log_writer(plan) {
         builder.target(Target::Pipe(writer));
     }
     builder.init();
 }
 
-fn log_writer(options: &RuntimeOptions) -> Option<Box<dyn Write + Send>> {
-    let primary_writer = match options.ui {
-        Some(UiMode::Headless) => Some(headless_log_writer()),
-        Some(UiMode::Tui) if native_tui_log_detachment_required(options) => {
-            Some(native_tui_log_writer())
-        }
-        _ => None,
+fn log_writer(plan: &StartupPlan) -> Option<Box<dyn Write + Send>> {
+    let primary_writer = match plan {
+        StartupPlan::Headless { .. } => Some(headless_log_writer()),
+        StartupPlan::Tui { .. } => Some(native_tui_log_writer()),
+        StartupPlan::Cli | StartupPlan::Attach { .. } | StartupPlan::Help(_) => None,
     };
-    let debug_file_writer = (debug_logging_enabled()
-        && native_tui_log_detachment_required(options))
-    .then(debug_log_file_writer)
-    .flatten();
+    let debug_file_writer = (debug_logging_enabled() && plan.detaches_native_tui_logs())
+        .then(debug_log_file_writer)
+        .flatten();
 
     match (primary_writer, debug_file_writer) {
         (None, None) => None,
@@ -186,18 +171,33 @@ impl Write for TeeWriter {
     }
 }
 
-fn native_tui_log_detachment_required(options: &RuntimeOptions) -> bool {
-    options.ui == Some(UiMode::Tui) && options.tui_attach.is_none()
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelectedMode {
+    Headless,
+    Tui,
 }
 
-fn set_ui_mode(options: &mut RuntimeOptions, mode: UiMode, flag: &str) -> Result<(), String> {
-    match options.ui {
+impl SelectedMode {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Headless => "headless",
+            Self::Tui => "tui",
+        }
+    }
+}
+
+fn set_mode(
+    selected: &mut Option<SelectedMode>,
+    mode: SelectedMode,
+    flag: &str,
+) -> Result<(), String> {
+    match *selected {
         Some(existing) if existing != mode => Err(format!(
             "{flag} conflicts with previously selected mode {}; choose one of --tui, --headless, or --ui",
             existing.as_str()
         )),
         _ => {
-            options.ui = Some(mode);
+            *selected = Some(mode);
             Ok(())
         }
     }
@@ -210,13 +210,25 @@ fn next_flag_value<'a>(
     iter.next().ok_or_else(|| message.to_string())
 }
 
-fn parse_runtime_options(args: &[String]) -> Result<RuntimeOptions, String> {
-    let mut options = RuntimeOptions::default();
+fn parse_startup_plan(args: &[String]) -> Result<StartupPlan, String> {
+    let mut mode: Option<SelectedMode> = None;
+    let mut tui_listen: Option<String> = None;
+    let mut tui_attach: Option<String> = None;
+    let mut api_key: Option<ApiKey> = None;
+    let mut host: Option<String> = None;
+    let mut config_path: Option<PathBuf> = None;
+    let mut saw_help = false;
+    let mut only_help = true;
+
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
-            "--tui" => set_ui_mode(&mut options, UiMode::Tui, "--tui")?,
-            "--headless" => set_ui_mode(&mut options, UiMode::Headless, "--headless")?,
+            "-h" | "--help" => {
+                saw_help = true;
+                continue;
+            }
+            "--tui" => set_mode(&mut mode, SelectedMode::Tui, "--tui")?,
+            "--headless" => set_mode(&mut mode, SelectedMode::Headless, "--headless")?,
             "--api" | "--web" => {
                 return Err(format!(
                     "{arg} has been removed; use --headless/--tui or --ui headless|tui, plus --tui-listen/--tui-attach"
@@ -224,31 +236,30 @@ fn parse_runtime_options(args: &[String]) -> Result<RuntimeOptions, String> {
             }
             "--ui" => {
                 let value = next_flag_value(&mut iter, "--ui requires headless or tui")?;
-                let mode = match value.as_str() {
-                    "headless" => UiMode::Headless,
-                    "tui" => UiMode::Tui,
+                let parsed = match value.as_str() {
+                    "headless" => SelectedMode::Headless,
+                    "tui" => SelectedMode::Tui,
                     _ => return Err(format!("invalid --ui value {value:?}; use headless or tui")),
                 };
-                set_ui_mode(&mut options, mode, "--ui")?;
+                set_mode(&mut mode, parsed, "--ui")?;
             }
             "--tui-listen" => {
-                options.tui_listen =
+                tui_listen =
                     Some(next_flag_value(&mut iter, "--tui-listen requires IP:PORT")?.clone());
             }
             "--tui-attach" => {
-                options.tui_attach =
+                tui_attach =
                     Some(next_flag_value(&mut iter, "--tui-attach requires IP:PORT")?.clone());
             }
             "--api-key" => {
                 let value = next_flag_value(&mut iter, "--api-key requires a value")?;
-                options.api_key =
-                    Some(ApiKey::new(value.as_str()).map_err(|error| error.to_string())?);
+                api_key = Some(ApiKey::new(value.as_str()).map_err(|error| error.to_string())?);
             }
             "--host" => {
-                options.host = Some(next_flag_value(&mut iter, "--host requires a value")?.clone());
+                host = Some(next_flag_value(&mut iter, "--host requires a value")?.clone());
             }
             "--config" => {
-                options.config_path = Some(PathBuf::from(next_flag_value(
+                config_path = Some(PathBuf::from(next_flag_value(
                     &mut iter,
                     "--config requires a path",
                 )?));
@@ -258,57 +269,85 @@ fn parse_runtime_options(args: &[String]) -> Result<RuntimeOptions, String> {
                     return Err(format!("{flag} requires a value"));
                 }
             }
-            flag if CLI_BARE_FLAGS.contains(&flag) || flag == "-h" || flag == "--help" => {}
+            flag if CLI_BARE_FLAGS.contains(&flag) => {}
             arg if arg.starts_with('-') => return Err(format!("unknown option {arg}")),
             _ => {}
         }
+        only_help = false;
     }
 
-    if options.tui_attach.is_some() {
-        if options.tui_listen.is_some() {
-            return Err("--tui-attach cannot be combined with --tui-listen".to_string());
-        }
-        if options.ui == Some(UiMode::Headless) {
-            return Err("--tui-attach requires TUI mode (--tui or --ui tui)".to_string());
-        }
-        if options.ui.is_none() {
-            options.ui = Some(UiMode::Tui);
-        }
-        return Ok(options);
-    }
-
-    if options.ui.is_none() && options.tui_listen.is_some() {
-        options.ui = Some(UiMode::Headless);
-    }
-
-    Ok(options)
+    finalize_startup_plan(
+        mode,
+        tui_listen.as_deref(),
+        tui_attach.as_deref(),
+        api_key,
+        host,
+        config_path,
+        saw_help,
+        only_help,
+        args.is_empty(),
+    )
 }
 
-fn startup_plan(options: RuntimeOptions) -> Result<StartupPlan, String> {
-    let host = options.host;
-    let listen = options
-        .tui_listen
-        .as_deref()
+#[allow(clippy::too_many_arguments)]
+fn finalize_startup_plan(
+    mut mode: Option<SelectedMode>,
+    tui_listen: Option<&str>,
+    tui_attach: Option<&str>,
+    api_key: Option<ApiKey>,
+    host: Option<String>,
+    config_path: Option<PathBuf>,
+    saw_help: bool,
+    only_help: bool,
+    args_empty: bool,
+) -> Result<StartupPlan, String> {
+    if tui_attach.is_some() {
+        if tui_listen.is_some() {
+            return Err("--tui-attach cannot be combined with --tui-listen".to_string());
+        }
+        if mode == Some(SelectedMode::Headless) {
+            return Err("--tui-attach requires TUI mode (--tui or --ui tui)".to_string());
+        }
+        if mode.is_none() {
+            mode = Some(SelectedMode::Tui);
+        }
+    } else if mode.is_none() && tui_listen.is_some() {
+        mode = Some(SelectedMode::Headless);
+    }
+
+    if saw_help {
+        match mode {
+            Some(SelectedMode::Tui) => return Ok(StartupPlan::Help(HelpTopic::Tui)),
+            Some(SelectedMode::Headless) => return Ok(StartupPlan::Help(HelpTopic::Headless)),
+            None if only_help => return Ok(StartupPlan::Help(HelpTopic::General)),
+            None => {}
+        }
+    }
+    if args_empty {
+        return Ok(StartupPlan::Help(HelpTopic::General));
+    }
+
+    let listen = tui_listen
         .map(octo_dl::config::parse_loopback_addr)
         .transpose()?;
 
-    if let Some(value) = options.tui_attach {
+    if let Some(value) = tui_attach {
         return Ok(StartupPlan::Attach {
-            addr: octo_dl::config::parse_loopback_addr(&value)?,
-            config_path: options.config_path,
-            api_key: options.api_key,
+            addr: octo_dl::config::parse_loopback_addr(value)?,
+            config_path,
+            api_key,
         });
     }
 
-    Ok(match options.ui {
-        Some(UiMode::Tui) => StartupPlan::Tui {
+    Ok(match mode {
+        Some(SelectedMode::Tui) => StartupPlan::Tui {
             host,
-            config_path: options.config_path,
+            config_path,
             listen,
         },
-        Some(UiMode::Headless) => StartupPlan::Headless {
+        Some(SelectedMode::Headless) => StartupPlan::Headless {
             host,
-            config_path: options.config_path,
+            config_path,
             listen,
         },
         None => StartupPlan::Cli,
@@ -355,7 +394,7 @@ impl RotatingLogWriter {
         let rotated = self.rotated_path();
         if self.path.exists() {
             std::fs::rename(&self.path, &rotated)?;
-            set_owner_only_file_permissions(&rotated)?;
+            set_owner_only_permissions(&rotated)?;
         }
         self.file = open_private_file(&self.path, true)?;
         self.written = 0;
@@ -395,24 +434,15 @@ fn open_private_file(path: &std::path::Path, truncate: bool) -> io::Result<File>
         options.mode(0o600);
     }
     let file = options.open(path)?;
-    set_owner_only_permissions_on_file(&file)?;
-    Ok(file)
-}
-
-fn set_owner_only_permissions_on_file(file: &File) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-    }
-    Ok(())
+    Ok(file)
 }
 
-fn set_owner_only_file_permissions(path: &std::path::Path) -> io::Result<()> {
+fn set_owner_only_permissions(path: &std::path::Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -436,36 +466,8 @@ fn native_tui_log_path() -> PathBuf {
     octo_dl::SessionSnapshot::app_state_dir().join("native-tui.log")
 }
 
-fn handle_help(args: &[String], ui: Option<UiMode>) {
-    if !help_requested(args) {
-        return;
-    }
-
-    match ui {
-        Some(UiMode::Tui) => {
-            print_tui_usage();
-            std::process::exit(0);
-        }
-        Some(UiMode::Headless) => {
-            print_headless_usage();
-            std::process::exit(0);
-        }
-        None => {
-            if args.iter().all(|arg| arg == "-h" || arg == "--help") {
-                print_usage();
-                std::process::exit(0);
-            }
-        }
-    }
-}
-
-#[cfg(all(feature = "tui", test))]
-fn load_attach_config(options: &RuntimeOptions) -> io::Result<octo_dl::tui::AttachConfig> {
-    load_attach_config_values(options.config_path.as_deref(), options.api_key.clone())
-}
-
 #[cfg(feature = "tui")]
-fn load_attach_config_values(
+fn load_attach_config(
     config_path: Option<&std::path::Path>,
     api_key: Option<ApiKey>,
 ) -> io::Result<octo_dl::tui::AttachConfig> {
@@ -478,27 +480,27 @@ fn load_attach_config_values(
 
 #[tokio::main]
 async fn main() -> octo_dl::Result<()> {
-    // Scan for global flags without consuming — sub-modules re-parse for their own flags
     let args: Vec<String> = env::args().skip(1).collect();
-    let options = parse_runtime_options(&args).unwrap_or_else(|error| {
+    let plan = parse_startup_plan(&args).unwrap_or_else(|error| {
         eprintln!("Error: {error}");
         std::process::exit(1);
     });
-    init_logger(&options);
+    if let StartupPlan::Help(topic) = plan {
+        match topic {
+            HelpTopic::General => print_usage(),
+            HelpTopic::Tui => print_tui_usage(),
+            HelpTopic::Headless => print_headless_usage(),
+        }
+        return Ok(());
+    }
 
-    handle_help(&args, options.ui);
-
-    let log_mode = startup_log_mode(&options);
-    let plan = startup_plan(options).unwrap_or_else(|error| {
-        eprintln!("Error: {error}");
-        std::process::exit(1);
-    });
-
-    if let Some(mode) = log_mode {
+    init_logger(&plan);
+    if let Some(mode) = plan.startup_log_mode() {
         log::info!("Starting octo in {mode} mode");
     }
 
     match plan {
+        StartupPlan::Help(_) => unreachable!("help exits before dispatch"),
         StartupPlan::Attach {
             addr,
             config_path,
@@ -506,7 +508,7 @@ async fn main() -> octo_dl::Result<()> {
         } => {
             #[cfg(feature = "tui")]
             {
-                let attach_config = load_attach_config_values(config_path.as_deref(), api_key)
+                let attach_config = load_attach_config(config_path.as_deref(), api_key)
                     .unwrap_or_else(|error| {
                         eprintln!("Error loading attach configuration: {error}");
                         std::process::exit(1);
@@ -561,11 +563,6 @@ async fn main() -> octo_dl::Result<()> {
             }
         }
         StartupPlan::Cli => {
-            if args.is_empty() {
-                print_usage();
-                std::process::exit(0);
-            }
-
             #[cfg(feature = "cli")]
             {
                 octo_dl::cli::run().await
@@ -583,136 +580,156 @@ async fn main() -> octo_dl::Result<()> {
 mod tests {
     use super::*;
 
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
     #[test]
-    fn help_requested_matches_global_help_flags() {
-        assert!(help_requested(&["--tui".to_string(), "--help".to_string()]));
-        assert!(help_requested(&["-h".to_string()]));
-        assert!(!help_requested(&["--tui".to_string()]));
+    fn help_flags_select_matching_help_topic() {
+        assert_eq!(
+            parse_startup_plan(&args(&["--tui", "--help"])).unwrap(),
+            StartupPlan::Help(HelpTopic::Tui)
+        );
+        assert_eq!(
+            parse_startup_plan(&args(&["--headless", "-h"])).unwrap(),
+            StartupPlan::Help(HelpTopic::Headless)
+        );
+        assert_eq!(
+            parse_startup_plan(&args(&["-h"])).unwrap(),
+            StartupPlan::Help(HelpTopic::General)
+        );
+        assert_eq!(
+            parse_startup_plan(&[]).unwrap(),
+            StartupPlan::Help(HelpTopic::General)
+        );
+        assert_eq!(
+            parse_startup_plan(&args(&["--chunks", "4", "--help"])).unwrap(),
+            StartupPlan::Cli
+        );
     }
 
     #[test]
     fn native_tui_log_detachment_only_applies_to_local_tui() {
-        assert!(native_tui_log_detachment_required(&RuntimeOptions {
-            ui: Some(UiMode::Tui),
-            ..RuntimeOptions::default()
-        }));
-        assert!(!native_tui_log_detachment_required(&RuntimeOptions {
-            ui: Some(UiMode::Headless),
-            ..RuntimeOptions::default()
-        }));
-        assert!(!native_tui_log_detachment_required(&RuntimeOptions {
-            ui: Some(UiMode::Tui),
-            tui_attach: Some("127.0.0.1:9724".to_string()),
-            ..RuntimeOptions::default()
-        }));
+        assert!(
+            StartupPlan::Tui {
+                host: None,
+                config_path: None,
+                listen: None,
+            }
+            .detaches_native_tui_logs()
+        );
+        assert!(
+            !StartupPlan::Headless {
+                host: None,
+                config_path: None,
+                listen: None,
+            }
+            .detaches_native_tui_logs()
+        );
+        assert!(
+            !StartupPlan::Attach {
+                addr: "127.0.0.1:9724".parse().unwrap(),
+                config_path: None,
+                api_key: None,
+            }
+            .detaches_native_tui_logs()
+        );
     }
 
     #[test]
     fn startup_log_mode_skips_tui_and_labels_non_tui_modes() {
-        assert_eq!(startup_log_mode(&RuntimeOptions::default()), Some("cli"));
+        assert_eq!(StartupPlan::Cli.startup_log_mode(), Some("cli"));
         assert_eq!(
-            startup_log_mode(&RuntimeOptions {
-                ui: Some(UiMode::Headless),
-                ..RuntimeOptions::default()
-            }),
+            StartupPlan::Headless {
+                host: None,
+                config_path: None,
+                listen: None,
+            }
+            .startup_log_mode(),
             Some("headless")
         );
         assert_eq!(
-            startup_log_mode(&RuntimeOptions {
-                ui: Some(UiMode::Tui),
-                ..RuntimeOptions::default()
-            }),
+            StartupPlan::Tui {
+                host: None,
+                config_path: None,
+                listen: None,
+            }
+            .startup_log_mode(),
             None
         );
     }
 
     #[test]
-    fn runtime_options_reject_old_mode_flags() {
-        assert!(parse_runtime_options(&["--api".to_string()]).is_err());
-        assert!(parse_runtime_options(&["--web".to_string()]).is_err());
-    }
-
-    #[test]
-    fn runtime_options_reject_unknown_flags() {
-        let error = parse_runtime_options(&["--definitely-not-a-flag".to_string()])
+    fn startup_plan_rejects_old_mode_and_unknown_flags() {
+        assert!(parse_startup_plan(&args(&["--api"])).is_err());
+        assert!(parse_startup_plan(&args(&["--web"])).is_err());
+        let error = parse_startup_plan(&args(&["--definitely-not-a-flag"]))
             .expect_err("unknown runtime flags should be rejected");
         assert!(error.contains("unknown option"));
     }
 
     #[test]
-    fn runtime_options_allow_cli_owned_flags() {
-        let options = parse_runtime_options(&[
-            "--parallel".to_string(),
-            "3".to_string(),
-            "--chunks".to_string(),
-            "2".to_string(),
-        ])
-        .expect("CLI-owned flags should reach the CLI parser");
-        assert_eq!(options, RuntimeOptions::default());
-    }
-
-    #[test]
-    fn runtime_options_parse_new_ui_modes() {
-        let options =
-            parse_runtime_options(&["--tui".to_string()]).expect("--tui should select TUI mode");
-        assert_eq!(options.ui, Some(UiMode::Tui));
-
-        let options = parse_runtime_options(&["--headless".to_string()])
-            .expect("--headless should select headless mode");
-        assert_eq!(options.ui, Some(UiMode::Headless));
-
-        let options = parse_runtime_options(&[
-            "--ui".to_string(),
-            "tui".to_string(),
-            "--tui-listen".to_string(),
-            "127.0.0.1:9724".to_string(),
-        ])
-        .expect("new mode flags should parse");
-        assert_eq!(options.ui, Some(UiMode::Tui));
-        assert_eq!(options.tui_listen.as_deref(), Some("127.0.0.1:9724"));
-
-        let options =
-            parse_runtime_options(&["--tui-attach".to_string(), "127.0.0.1:9724".to_string()])
-                .expect("attach should parse");
-        assert_eq!(options.ui, Some(UiMode::Tui));
-        assert_eq!(options.tui_attach.as_deref(), Some("127.0.0.1:9724"));
-
-        let options = parse_runtime_options(&[
-            "--headless".to_string(),
-            "--host".to_string(),
-            "0.0.0.0".to_string(),
-        ])
-        .expect("headless host override should parse");
-        assert_eq!(options.ui, Some(UiMode::Headless));
-        assert_eq!(options.host.as_deref(), Some("0.0.0.0"));
-    }
-
-    #[test]
-    fn runtime_options_parse_attach_api_key() {
-        let args = vec![
-            "--tui-attach".to_string(),
-            "127.0.0.1:9724".to_string(),
-            "--api-key".to_string(),
-            "attach-secret".to_string(),
-        ];
-
-        let options = parse_runtime_options(&args).expect("attach API key should parse");
-
+    fn startup_plan_allows_cli_owned_flags() {
         assert_eq!(
-            options.api_key.as_ref().map(ApiKey::expose_secret),
-            Some("attach-secret")
+            parse_startup_plan(&args(&["--parallel", "3", "--chunks", "2"])).unwrap(),
+            StartupPlan::Cli
         );
     }
 
     #[test]
-    fn runtime_options_reject_missing_attach_api_key() {
-        let error = parse_runtime_options(&[
-            "--tui-attach".to_string(),
-            "127.0.0.1:9724".to_string(),
-            "--api-key".to_string(),
-        ])
-        .expect_err("an API key value is required");
+    fn startup_plan_parses_ui_modes_and_attach_options() {
+        assert_eq!(
+            parse_startup_plan(&args(&["--tui"])).unwrap(),
+            StartupPlan::Tui {
+                host: None,
+                config_path: None,
+                listen: None,
+            }
+        );
+        assert_eq!(
+            parse_startup_plan(&args(&["--headless", "--host", "0.0.0.0"])).unwrap(),
+            StartupPlan::Headless {
+                host: Some("0.0.0.0".to_string()),
+                config_path: None,
+                listen: None,
+            }
+        );
+        assert_eq!(
+            parse_startup_plan(&args(&[
+                "--ui",
+                "tui",
+                "--host",
+                "127.0.0.1",
+                "--tui-listen",
+                "[::1]:9724",
+            ]))
+            .unwrap(),
+            StartupPlan::Tui {
+                host: Some("127.0.0.1".to_string()),
+                config_path: None,
+                listen: Some("[::1]:9724".parse().unwrap()),
+            }
+        );
+        assert_eq!(
+            parse_startup_plan(&args(&[
+                "--tui-attach",
+                "127.0.0.1:9724",
+                "--api-key",
+                "attach-secret",
+            ]))
+            .unwrap(),
+            StartupPlan::Attach {
+                addr: "127.0.0.1:9724".parse().unwrap(),
+                config_path: None,
+                api_key: Some(ApiKey::new("attach-secret").unwrap()),
+            }
+        );
+    }
 
+    #[test]
+    fn startup_plan_rejects_missing_attach_api_key() {
+        let error = parse_startup_plan(&args(&["--tui-attach", "127.0.0.1:9724", "--api-key"]))
+            .expect_err("an API key value is required");
         assert!(error.contains("--api-key requires a value"));
     }
 
@@ -727,12 +744,8 @@ mod tests {
         )
         .expect("config should be writable");
 
-        let options = RuntimeOptions {
-            config_path: Some(config_path),
-            ..RuntimeOptions::default()
-        };
-
-        let config = load_attach_config(&options).expect("attach config should load");
+        let config =
+            load_attach_config(Some(&config_path), None).expect("attach config should load");
 
         assert_eq!(
             config.api_key.as_ref().map(ApiKey::expose_secret),
@@ -751,13 +764,11 @@ mod tests {
         )
         .expect("config should be writable");
 
-        let options = RuntimeOptions {
-            api_key: Some(ApiKey::new("explicit-secret").expect("test API key")),
-            config_path: Some(config_path),
-            ..RuntimeOptions::default()
-        };
-
-        let config = load_attach_config(&options).expect("explicit key should be accepted");
+        let config = load_attach_config(
+            Some(&config_path),
+            Some(ApiKey::new("explicit-secret").expect("test API key")),
+        )
+        .expect("explicit key should be accepted");
 
         assert_eq!(
             config.api_key.as_ref().map(ApiKey::expose_secret),
@@ -766,76 +777,37 @@ mod tests {
     }
 
     #[test]
-    fn runtime_options_reject_conflicting_mode_flags() {
-        let error = parse_runtime_options(&["--tui".to_string(), "--headless".to_string()])
+    fn startup_plan_rejects_conflicting_modes_and_invalid_addresses() {
+        let error = parse_startup_plan(&args(&["--tui", "--headless"]))
             .expect_err("conflicting aliases should reject");
         assert!(error.contains("conflicts"));
 
-        let error = parse_runtime_options(&[
-            "--headless".to_string(),
-            "--ui".to_string(),
-            "tui".to_string(),
-        ])
-        .expect_err("mixed explicit/conflicting modes should reject");
+        let error = parse_startup_plan(&args(&["--headless", "--ui", "tui"]))
+            .expect_err("mixed explicit/conflicting modes should reject");
         assert!(error.contains("conflicts"));
-    }
 
-    #[test]
-    fn runtime_options_reject_attach_combinations() {
-        let error = parse_runtime_options(&[
-            "--tui-attach".to_string(),
-            "127.0.0.1:9724".to_string(),
-            "--ui".to_string(),
-            "headless".to_string(),
-        ])
+        let error = parse_startup_plan(&args(&[
+            "--tui-attach",
+            "127.0.0.1:9724",
+            "--ui",
+            "headless",
+        ]))
         .expect_err("attach cannot run in headless mode");
         assert!(error.contains("requires TUI mode"));
 
-        let error = parse_runtime_options(&[
-            "--tui-attach".to_string(),
-            "127.0.0.1:9724".to_string(),
-            "--tui-listen".to_string(),
-            "127.0.0.1:9725".to_string(),
-        ])
+        let error = parse_startup_plan(&args(&[
+            "--tui-attach",
+            "127.0.0.1:9724",
+            "--tui-listen",
+            "127.0.0.1:9725",
+        ]))
         .expect_err("attach cannot listen");
         assert!(error.contains("cannot be combined"));
-    }
 
-    #[test]
-    fn startup_plan_owns_validated_mode_inputs() {
-        let options = parse_runtime_options(&[
-            "--tui".to_string(),
-            "--host".to_string(),
-            "127.0.0.1".to_string(),
-            "--tui-listen".to_string(),
-            "[::1]:9724".to_string(),
-        ])
-        .expect("TUI options should parse");
-
-        assert_eq!(
-            startup_plan(options).expect("startup plan should validate"),
-            StartupPlan::Tui {
-                host: Some("127.0.0.1".to_string()),
-                config_path: None,
-                listen: Some("[::1]:9724".parse().unwrap()),
-            }
+        assert!(
+            parse_startup_plan(&args(&["--headless", "--tui-listen", "192.168.1.5:9724"])).is_err()
         );
-    }
-
-    #[test]
-    fn startup_plan_rejects_non_loopback_attach_and_listen_addresses() {
-        let options = parse_runtime_options(&[
-            "--headless".to_string(),
-            "--tui-listen".to_string(),
-            "192.168.1.5:9724".to_string(),
-        ])
-        .expect("mode parsing should defer address validation");
-        assert!(startup_plan(options).is_err());
-
-        let options =
-            parse_runtime_options(&["--tui-attach".to_string(), "192.168.1.5:9724".to_string()])
-                .expect("attach parsing should defer address validation");
-        assert!(startup_plan(options).is_err());
+        assert!(parse_startup_plan(&args(&["--tui-attach", "192.168.1.5:9724"])).is_err());
     }
 
     #[test]

@@ -223,7 +223,6 @@ impl<F: FileSystem> Downloader<F> {
         path: &str,
         progress: Option<&dyn DownloadProgress>,
     ) -> Result<CompletedFileVerify> {
-        self.validate_config()?;
         let target = self.resolve_output_target(path)?;
         self.verify_completed_file_target(node, &target, progress)
             .await

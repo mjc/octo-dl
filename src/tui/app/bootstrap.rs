@@ -18,7 +18,7 @@ use crate::DownloadConfig;
 use crate::config::{ApiKey, CredentialKey, prepare_download_root};
 use crate::{
     ServiceConfig,
-    core::{DownloadState, SavedMegaSession, SessionMeta, SessionSnapshot},
+    core::{DownloadState, SavedMegaSession, SessionMeta},
 };
 
 use crate::tui::dashboard::{DashboardUiMode, SharedDashboardSnapshot};
@@ -68,13 +68,13 @@ fn parse_api_port_override(raw: Option<&str>) -> Option<u16> {
 }
 
 fn state_dir_service_config_path() -> PathBuf {
-    SessionSnapshot::app_state_dir().join("config.toml")
+    crate::config::state_config_path()
 }
 
 fn default_service_config_path() -> PathBuf {
     env::current_dir().map_or_else(
         |_| state_dir_service_config_path(),
-        |dir| lexical_user_path(dir).join("config.toml"),
+        |dir| lexical_user_path(dir).join(crate::config::CONFIG_FILE_NAME),
     )
 }
 
@@ -577,7 +577,7 @@ impl App {
                 log::info!("Loaded credentials from config file");
                 credentials_from_config = self.login.set_credentials(email, password, mfa);
 
-                if !service_config.credentials.is_v3_encrypted() {
+                if !service_config.credentials.is_encrypted() {
                     log::info!("Encrypting plaintext credentials in config file");
                     service_config.credentials = crate::ServiceCredentials::plaintext(
                         self.login.email(),
@@ -687,7 +687,7 @@ fn absolute_config_path(path: &Path) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod credential_tests {
     use super::*;
-    use crate::core::{SavedCredentials, SessionUrlSnapshot};
+    use crate::core::{SavedCredentials, SessionSnapshot, SessionUrlSnapshot};
     use crate::test_support::{CurrentDirGuard, StateDirectoryGuard};
 
     #[test]

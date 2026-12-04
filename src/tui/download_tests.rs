@@ -867,24 +867,6 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
     server.shutdown().await.expect("fake server should stop");
 }
 
-#[test]
-fn expand_dlc_path_expands_tilde_prefix() {
-    let home = dirs::home_dir().expect("home dir should exist for test");
-    let expanded = crate::expand_dlc_path("~/Downloads/example.dlc").unwrap();
-
-    assert_eq!(
-        expanded,
-        format!("{}/Downloads/example.dlc", home.to_string_lossy())
-    );
-}
-
-#[test]
-fn expand_dlc_path_leaves_absolute_paths_unchanged() {
-    let path = "/tmp/example.dlc";
-
-    assert_eq!(crate::expand_dlc_path(path).unwrap(), path);
-}
-
 mod property_tests {
     use super::*;
     use proptest::prelude::*;
@@ -1768,18 +1750,6 @@ fn resolved_url_direct_uses_same_source_and_submission() {
 
     assert_eq!(resolved.source_url, "https://mega.nz/file/test");
     assert_eq!(resolved.submitted_url, "https://mega.nz/file/test");
-}
-
-#[test]
-fn expand_dlc_path_leaves_non_filesystem_inputs_unchanged() {
-    assert_eq!(
-        crate::expand_dlc_path("bundle.dlc").unwrap(),
-        "bundle.dlc".to_string()
-    );
-    assert_eq!(
-        crate::expand_dlc_path("/tmp/archive.dlc").unwrap(),
-        "/tmp/archive.dlc".to_string()
-    );
 }
 
 #[test]

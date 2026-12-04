@@ -55,10 +55,6 @@ impl Downloader<TokioFileSystem> {
 }
 
 impl<F: FileSystem> Downloader<F> {
-    pub(super) fn validate_config(&self) -> Result<()> {
-        self.config.validate().map_err(Error::from)
-    }
-
     /// Validates an output path and resolves its direct filesystem target in a
     /// single pass without allowing it to escape the configured download root.
     pub(super) fn resolve_output_target<'a>(

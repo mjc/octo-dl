@@ -1203,18 +1203,7 @@ async fn resolve_dlc_urls(
         "Processing DLC: {url}"
     )));
 
-    let dlc_path = match crate::expand_dlc_path(url) {
-        Ok(path) => path,
-        Err(error) => {
-            let _ = tx.send(DownloadEvent::ScopeError {
-                scope: super::event::ErrorScope::SourceUrl(url.to_string()),
-                error,
-            });
-            return Vec::new();
-        }
-    };
-
-    match crate::parse_dlc_file(&dlc_path, http, dlc_cache).await {
+    match crate::parse_dlc_file(url, http, dlc_cache).await {
         Ok(dlc_urls) => {
             let _ = tx.send(DownloadEvent::StatusMessage(format!(
                 "DLC {url}: {} MEGA link(s)",

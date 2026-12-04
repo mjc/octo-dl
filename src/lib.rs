@@ -44,7 +44,6 @@ pub mod error;
 pub mod fake_mega;
 pub mod format;
 pub mod fs;
-pub(crate) mod progress;
 pub mod stats;
 #[cfg(test)]
 mod test_support;
@@ -58,7 +57,7 @@ pub use config::{
 pub use core::{
     FileState, PackageSnapshot, SavedCredentials, SavedMegaSession, SessionId, SessionSnapshot,
 };
-pub use dlc::{DlcKeyCache, expand_dlc_path, parse_dlc_data, parse_dlc_file};
+pub use dlc::{DlcKeyCache, parse_dlc_data, parse_dlc_file};
 pub use download::{
     CollectedFiles, CompletedFileVerify, DownloadItem, DownloadProgress, Downloader, FileStatus,
     NoProgress, OwnedDownloadItem, ResumeReuseSource, ResumeReverify, delete_download_artifacts,

@@ -35,7 +35,6 @@ impl<F: FileSystem> Downloader<F> {
         path: &str,
         progress: Option<&dyn DownloadProgress>,
     ) -> Result<ResumeReverify> {
-        self.validate_config()?;
         let target = self.resolve_output_target(path)?;
         let expected_condensed_mac = expected_mac(node)?;
         let boundaries = mega::mega_chunk_boundaries(node.size());

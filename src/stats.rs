@@ -99,7 +99,6 @@ pub struct DownloadStatsTracker {
     start_time: Instant,
     total_bytes: u64,
     downloaded: AtomicU64,
-    peak_speed: AtomicU64,
     peak_tracker: Mutex<PeakTracker>,
 }
 
@@ -111,7 +110,6 @@ impl DownloadStatsTracker {
             start_time: Instant::now(),
             total_bytes,
             downloaded: AtomicU64::new(0),
-            peak_speed: AtomicU64::new(0),
             peak_tracker: Mutex::new(PeakTracker::default()),
         }
     }
@@ -140,7 +138,6 @@ impl DownloadStatsTracker {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if speed > tracker.peak {
             tracker.peak = speed;
-            self.peak_speed.store(speed, Ordering::Relaxed);
             // Record only new peak samples; the earliest sample at >= 80% of the
             // final peak must also be a running peak.
             let ms = self
@@ -153,59 +150,33 @@ impl DownloadStatsTracker {
         }
     }
 
-    /// Returns the elapsed time since the download started.
+    /// Snapshots final file statistics using a single elapsed-time reading.
     #[must_use]
-    pub fn elapsed(&self) -> Duration {
-        self.start_time.elapsed()
-    }
-
-    /// Returns the average speed in bytes per second.
-    #[must_use]
-    pub fn average_speed(&self) -> u64 {
-        compute_average_speed(self.total_bytes, self.elapsed())
-    }
-
-    /// Returns bytes recorded as fetched from the network.
-    #[must_use]
-    pub fn downloaded_bytes(&self) -> u64 {
-        self.downloaded.load(Ordering::Relaxed)
-    }
-
-    /// Returns the peak speed recorded.
-    #[must_use]
-    pub fn peak_speed(&self) -> u64 {
-        self.peak_speed.load(Ordering::Relaxed)
-    }
-
-    /// Returns the time to reach 80% of peak speed, if achieved.
-    #[must_use]
-    pub fn time_to_80pct(&self) -> Option<Duration> {
-        let tracker = self
-            .peak_tracker
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if tracker.peak == 0 {
-            return None;
-        }
-        tracker
-            .history
-            .iter()
-            .find(|(speed, _)| u128::from(*speed) * 5 >= u128::from(tracker.peak) * 4)
-            .map(|(_, ms)| Duration::from_millis(*ms))
-    }
-
-    /// Converts this tracker into final file statistics.
-    #[must_use]
-    pub fn into_file_stats(self) -> FileStats {
-        let elapsed = self.elapsed();
+    pub(crate) fn to_file_stats(&self, size: u64, reused_bytes: u64) -> FileStats {
+        let elapsed = self.start_time.elapsed();
+        let network_bytes = self.downloaded.load(Ordering::Relaxed);
+        let (peak_speed, ramp_up_time) = {
+            let tracker = self
+                .peak_tracker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let ramp_up_time = (tracker.peak > 0).then(|| {
+                tracker
+                    .history
+                    .iter()
+                    .find(|(speed, _)| u128::from(*speed) * 5 >= u128::from(tracker.peak) * 4)
+                    .map(|(_, ms)| Duration::from_millis(*ms))
+            });
+            (tracker.peak, ramp_up_time.flatten())
+        };
         FileStats {
-            size: self.total_bytes,
-            network_bytes: self.downloaded.load(Ordering::Relaxed),
-            reused_bytes: 0,
+            size,
+            network_bytes,
+            reused_bytes,
             elapsed,
             average_speed: compute_average_speed(self.total_bytes, elapsed),
-            peak_speed: self.peak_speed(),
-            ramp_up_time: self.time_to_80pct(),
+            peak_speed,
+            ramp_up_time,
         }
     }
 }
@@ -371,7 +342,7 @@ mod tests {
         tracker.update_speed(100);
         tracker.update_speed(500);
         tracker.update_speed(300);
-        assert_eq!(tracker.peak_speed(), 500);
+        assert_eq!(tracker.to_file_stats(1000, 0).peak_speed, 500);
     }
 
     #[test]
@@ -382,17 +353,17 @@ mod tests {
                 .expect("a newly created instant should support a short subtraction"),
             total_bytes: 1000,
             downloaded: AtomicU64::new(0),
-            peak_speed: AtomicU64::new(0),
             peak_tracker: Mutex::new(PeakTracker::default()),
         };
         tracker.update_speed(10);
         tracker.update_speed(400);
         let ramp_up = tracker
-            .time_to_80pct()
+            .to_file_stats(1000, 0)
+            .ramp_up_time
             .expect("400 should reach 80% of peak");
         tracker.update_speed(500);
 
-        assert_eq!(tracker.time_to_80pct(), Some(ramp_up));
+        assert_eq!(tracker.to_file_stats(1000, 0).ramp_up_time, Some(ramp_up));
     }
 
     #[test]
@@ -512,7 +483,8 @@ mod tests {
         }));
 
         tracker.update_speed(200);
-        assert_eq!(tracker.peak_speed(), 200);
-        assert!(tracker.time_to_80pct().is_some());
+        let stats = tracker.to_file_stats(1024, 0);
+        assert_eq!(stats.peak_speed, 200);
+        assert!(stats.ramp_up_time.is_some());
     }
 }

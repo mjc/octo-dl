@@ -172,8 +172,8 @@ fn effective_resume_config(saved: &DownloadConfig, cli: &CliConfig) -> DownloadC
 }
 
 fn default_cli_config_path() -> crate::Result<PathBuf> {
-    let local = std::env::current_dir()?.join("config.toml");
-    let state = SessionSnapshot::app_state_dir().join("config.toml");
+    let local = std::env::current_dir()?.join(crate::config::CONFIG_FILE_NAME);
+    let state = crate::config::state_config_path();
     Ok(if local.exists() || !state.exists() {
         local
     } else {
@@ -936,10 +936,7 @@ pub async fn run() -> crate::Result<()> {
         let dlc_cache = DlcKeyCache::new();
         for dlc_path in &config.dlc_files {
             print!("  {dlc_path} ... ");
-            let expanded_path = crate::expand_dlc_path(dlc_path)
-                .map_err(crate::Error::Download)
-                .inspect_err(|_| println!())?;
-            let urls = crate::parse_dlc_file(&expanded_path, &http, &dlc_cache)
+            let urls = crate::parse_dlc_file(dlc_path, &http, &dlc_cache)
                 .await
                 .inspect_err(|_| println!())?;
             println!("{} MEGA link(s)", urls.len());

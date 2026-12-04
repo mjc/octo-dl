@@ -18,9 +18,3 @@ pub const CLI_VALUE_FLAGS: &[&str] = &["-j", "--chunks", "-p", "--parallel"];
 
 /// Bare CLI downloader flags without a trailing value.
 pub const CLI_BARE_FLAGS: &[&str] = &["-f", "--force", "-r", "--resume"];
-
-/// Returns `true` if `flag` consumes the next argv token as its value.
-#[must_use]
-pub fn takes_value(flag: &str) -> bool {
-    GLOBAL_VALUE_FLAGS.contains(&flag) || CLI_VALUE_FLAGS.contains(&flag)
-}

@@ -5,6 +5,12 @@ use thiserror::Error;
 /// DLC parsing and decryption service failures.
 #[derive(Error, Debug)]
 pub enum DlcError {
+    /// The DLC file path uses an unsupported `~user` home prefix.
+    #[error("unsupported home directory prefix in DLC path: {0}")]
+    UnsupportedHomePrefix(String),
+    /// The current user's home directory could not be determined for `~` expansion.
+    #[error("could not determine home directory")]
+    MissingHomeDirectory,
     /// The DLC file could not be read.
     #[error("failed to read DLC file")]
     ReadFile(#[source] std::io::Error),
@@ -66,20 +72,9 @@ pub enum Error {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
-    /// File already exists and force overwrite is disabled.
-    #[error("File already exists: {path}")]
-    FileExists {
-        /// Path to the existing file.
-        path: String,
-    },
-
     /// Download operation failed.
     #[error("Download failed: {0}")]
     Download(String),
-
-    /// Download configuration cannot be used for a transfer.
-    #[error("Invalid download configuration: {0}")]
-    InvalidDownloadConfig(#[from] crate::config::DownloadConfigError),
 
     /// A persisted session snapshot violates its invariants.
     #[error("Invalid session snapshot: {0}")]
@@ -102,9 +97,7 @@ impl Error {
             Self::Mega(_)
             | Self::Dlc(_)
             | Self::Io(_)
-            | Self::FileExists { .. }
             | Self::Download(_)
-            | Self::InvalidDownloadConfig(_)
             | Self::InvalidSessionSnapshot(_)
             | Self::Http(_) => false,
         }

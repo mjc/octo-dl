@@ -60,9 +60,6 @@ impl AttachConfig {
     }
 }
 
-#[cfg(test)]
-pub use crate::config::parse_loopback_addr;
-
 #[must_use]
 pub fn socket_host(addr: SocketAddr) -> String {
     addr.ip().to_string()
@@ -1089,10 +1086,10 @@ mod tests {
 
     #[test]
     fn loopback_validation_rejects_non_loopback_listeners() {
-        assert!(parse_loopback_addr("127.0.0.1:9723").is_ok());
-        assert!(parse_loopback_addr("[::1]:9723").is_ok());
-        assert!(parse_loopback_addr("0.0.0.0:9723").is_err());
-        assert!(parse_loopback_addr("192.168.1.10:9723").is_err());
+        assert!(crate::config::parse_loopback_addr("127.0.0.1:9723").is_ok());
+        assert!(crate::config::parse_loopback_addr("[::1]:9723").is_ok());
+        assert!(crate::config::parse_loopback_addr("0.0.0.0:9723").is_err());
+        assert!(crate::config::parse_loopback_addr("192.168.1.10:9723").is_err());
     }
 
     fn collapsed_package_dashboard() -> AttachedDashboard {

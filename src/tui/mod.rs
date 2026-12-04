@@ -301,19 +301,17 @@ fn attach_api_key_from_env(
     }
 
     let path = config_path.map(PathBuf::from).or_else(|| {
-        let local = PathBuf::from("config.toml");
+        let local = PathBuf::from(crate::config::CONFIG_FILE_NAME);
         if local.exists() {
             return Some(local);
         }
-        let state = crate::core::SessionSnapshot::app_state_dir().join("config.toml");
+        let state = crate::config::state_config_path();
         state.exists().then_some(state)
     });
     path.map_or(Ok(None), |path| {
         ServiceConfig::load(&path).map(|config| config.api.api_key)
     })
 }
-
-pub use crate::config::parse_loopback_addr;
 
 #[cfg(test)]
 mod tests;

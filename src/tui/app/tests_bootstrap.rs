@@ -72,7 +72,7 @@ fn apply_service_config_reports_download_directory_path() {
     let config_path = dir.path().join("config.toml");
     let blocked_child = blocker.join("child");
     let config = ServiceConfig {
-        credentials: crate::ServiceCredentials::Unconfigured,
+        credentials: crate::ServiceCredentials::default(),
         credential_key: None,
         api: crate::ApiConfig::default(),
         download: crate::DownloadConfig {

@@ -55,7 +55,6 @@ impl<F: FileSystem> Downloader<F> {
         progress: &Arc<dyn DownloadProgress>,
         cancellation_token: Option<CancellationToken>,
     ) -> crate::error::Result<FileStats> {
-        self.validate_config()?;
         // A configured root makes the caller's output name a relative,
         // trusted path. With no configured root, preserve the historical
         // direct-path API for library callers.

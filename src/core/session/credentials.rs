@@ -17,6 +17,45 @@ const RANDOM_CREDENTIAL_VERSION_PREFIX: &str = "v3:";
 const SESSION_CREDENTIAL_VERSION_PREFIX: &str = "v4:";
 
 impl CredentialKey {
+    /// Encrypts a credential string using this key.
+    ///
+    /// # Panics
+    ///
+    /// Panics only if the authenticated-encryption implementation rejects the
+    /// generated nonce and plaintext combination.
+    #[must_use]
+    pub fn encrypt(&self, plaintext: &str) -> String {
+        let cipher = Aes128Gcm::new(self.as_bytes().into());
+        let mut nonce_bytes = [0_u8; 12];
+        OsRng.fill_bytes(&mut nonce_bytes);
+        let ciphertext = cipher
+            .encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_bytes())
+            .expect("AES-GCM encryption should succeed");
+        let mut encoded = Vec::with_capacity(nonce_bytes.len() + ciphertext.len());
+        encoded.extend_from_slice(&nonce_bytes);
+        encoded.extend_from_slice(&ciphertext);
+        format!(
+            "{RANDOM_CREDENTIAL_VERSION_PREFIX}{}",
+            BASE64.encode(encoded)
+        )
+    }
+
+    /// Decrypts a versioned credential string using this key.
+    #[must_use]
+    pub fn decrypt(&self, encrypted: &str) -> Option<String> {
+        let encoded = encrypted.strip_prefix(RANDOM_CREDENTIAL_VERSION_PREFIX)?;
+        let data = BASE64.decode(encoded).ok()?;
+        if data.len() < 13 {
+            return None;
+        }
+        let (nonce_bytes, ciphertext) = data.split_at(12);
+        let cipher = Aes128Gcm::new(self.as_bytes().into());
+        let plaintext = cipher
+            .decrypt(Nonce::from_slice(nonce_bytes), ciphertext)
+            .ok()?;
+        String::from_utf8(plaintext).ok()
+    }
+
     fn session_key_id(&self) -> String {
         format!("{:x}", Sha256::digest(self.as_bytes()))
     }
@@ -105,51 +144,6 @@ impl std::fmt::Debug for SavedMegaSession {
     }
 }
 
-/// Decodes a persisted service-config credential key.
-#[must_use]
-pub fn decode_credential_key(encoded: &str) -> Option<[u8; 16]> {
-    let bytes = BASE64.decode(encoded).ok()?;
-    bytes.try_into().ok()
-}
-
-/// Encrypts a credential using an explicitly supplied key.
-///
-/// # Panics
-///
-/// Panics only if the authenticated-encryption implementation rejects the
-/// generated nonce and plaintext combination.
-#[must_use]
-pub fn encrypt_credential_with_key(plaintext: &str, key: &CredentialKey) -> String {
-    let cipher = Aes128Gcm::new(key.as_bytes().into());
-    let mut nonce_bytes = [0_u8; 12];
-    OsRng.fill_bytes(&mut nonce_bytes);
-    let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_bytes())
-        .expect("AES-GCM encryption should succeed");
-    let mut encoded = Vec::with_capacity(nonce_bytes.len() + ciphertext.len());
-    encoded.extend_from_slice(&nonce_bytes);
-    encoded.extend_from_slice(&ciphertext);
-    format!(
-        "{RANDOM_CREDENTIAL_VERSION_PREFIX}{}",
-        BASE64.encode(encoded)
-    )
-}
-
-#[must_use]
-pub fn decrypt_credential_with_key(encrypted: &str, key: &CredentialKey) -> Option<String> {
-    let encoded = encrypted.strip_prefix(RANDOM_CREDENTIAL_VERSION_PREFIX)?;
-    let data = BASE64.decode(encoded).ok()?;
-    if data.len() < 13 {
-        return None;
-    }
-    let (nonce_bytes, ciphertext) = data.split_at(12);
-    let cipher = Aes128Gcm::new(key.as_bytes().into());
-    let plaintext = cipher
-        .decrypt(Nonce::from_slice(nonce_bytes), ciphertext)
-        .ok()?;
-    String::from_utf8(plaintext).ok()
-}
-
 impl SavedCredentials {
     #[must_use]
     pub fn encrypt_with_key(
@@ -164,10 +158,10 @@ impl SavedCredentials {
             email: format!(
                 "{SESSION_CREDENTIAL_VERSION_PREFIX}{}:{}",
                 key.session_key_id(),
-                encrypt_credential_with_key(email, key)
+                key.encrypt(email)
             ),
-            password: encrypt_credential_with_key(password, key),
-            mfa: mfa.map(|value| encrypt_credential_with_key(value, key)),
+            password: key.encrypt(password),
+            mfa: mfa.map(|value| key.encrypt(value)),
         }
     }
 
@@ -186,10 +180,10 @@ impl SavedCredentials {
             } else {
                 &self.email
             };
-        let email = decrypt_credential_with_key(email, key)?;
-        let password = decrypt_credential_with_key(&self.password, key)?;
+        let email = key.decrypt(email)?;
+        let password = key.decrypt(&self.password)?;
         let mfa = match self.mfa.as_deref() {
-            Some(value) => Some(decrypt_credential_with_key(value, key)?),
+            Some(value) => Some(key.decrypt(value)?),
             None => None,
         };
         Some((email, password, mfa))
@@ -263,17 +257,14 @@ impl SavedMegaSession {
     #[must_use]
     pub fn encrypt(email: &str, session: &str, key: &CredentialKey) -> Self {
         Self {
-            email: encrypt_credential_with_key(email, key),
-            session: encrypt_credential_with_key(session, key),
+            email: key.encrypt(email),
+            session: key.encrypt(session),
         }
     }
 
     #[must_use]
     pub fn decrypt_with_key(&self, key: &CredentialKey) -> Option<(String, String)> {
-        Some((
-            decrypt_credential_with_key(&self.email, key)?,
-            decrypt_credential_with_key(&self.session, key)?,
-        ))
+        Some((key.decrypt(&self.email)?, key.decrypt(&self.session)?))
     }
 }
 
@@ -309,8 +300,8 @@ mod tests {
     #[test]
     fn unversioned_and_legacy_v2_credential_decryption_are_rejected() {
         let key = CredentialKey::generate();
-        assert!(decrypt_credential_with_key("old-secret", &key).is_none());
-        assert!(decrypt_credential_with_key("v2:legacy-ciphertext", &key).is_none());
+        assert!(key.decrypt("old-secret").is_none());
+        assert!(key.decrypt("v2:legacy-ciphertext").is_none());
     }
 
     #[test]
@@ -380,9 +371,9 @@ mod tests {
         let key = CredentialKey::generate();
         // Historical postcard layout: two strings and Option<String>, no key ID field.
         let historical = (
-            encrypt_credential_with_key("old-user", &key),
-            encrypt_credential_with_key("old-password", &key),
-            Some(encrypt_credential_with_key("old-mfa", &key)),
+            key.encrypt("old-user"),
+            key.encrypt("old-password"),
+            Some(key.encrypt("old-mfa")),
         );
         let bytes = postcard::to_stdvec(&historical).unwrap();
         let saved: SavedCredentials = postcard::from_bytes(&bytes).unwrap();

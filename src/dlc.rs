@@ -1,6 +1,7 @@
 //! DLC file parsing for `JDownloader2` encrypted containers.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
 #[cfg(test)]
@@ -29,31 +30,24 @@ const MAX_RETRY_COUNT: u32 = 3;
 static URL_TAG_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"<url>([^<]+)</url>").expect("valid regex"));
 
-/// Expands a leading tilde in a DLC path using the current user's home directory.
-///
-/// # Errors
-///
-/// Returns an error when a leading tilde is present and the home directory cannot be found.
-pub fn expand_dlc_path(path: &str) -> std::result::Result<String, String> {
+fn expand_dlc_path(path: &str) -> std::result::Result<PathBuf, DlcError> {
     let Some(rest) = path.strip_prefix('~') else {
-        return Ok(path.to_string());
+        return Ok(PathBuf::from(path));
     };
     if !rest.is_empty() && !rest.starts_with(['/', '\\']) {
-        return Err(format!(
-            "Unsupported home directory prefix in DLC path: {path}"
-        ));
+        return Err(DlcError::UnsupportedHomePrefix(path.to_string()));
     }
 
     let Some(home) = dirs::home_dir() else {
-        return Err("Could not determine home directory".to_string());
+        return Err(DlcError::MissingHomeDirectory);
     };
 
-    Ok(format!("{}{rest}", home.to_string_lossy()))
+    Ok(PathBuf::from(format!("{}{rest}", home.to_string_lossy())))
 }
 
 /// Shared cache for decryption keys to avoid duplicate service calls
 pub struct DlcKeyCache {
-    cache: Mutex<HashMap<String, String>>,
+    cache: Mutex<HashMap<String, [u8; 16]>>,
 }
 
 impl DlcKeyCache {
@@ -64,18 +58,15 @@ impl DlcKeyCache {
         }
     }
 
-    fn get(&self, key: &str) -> Option<String> {
+    fn get(&self, key: &str) -> Option<[u8; 16]> {
         self.cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(key)
-            .cloned()
+            .copied()
     }
 
-    pub(crate) fn set(&self, key: String, value: String) {
-        if value.is_empty() {
-            return;
-        }
+    pub(crate) fn set(&self, key: String, value: [u8; 16]) {
         self.cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -94,7 +85,7 @@ impl Default for DlcKeyCache {
 /// # Errors
 ///
 /// Returns an error if:
-/// - The file cannot be read
+/// - The file path has an invalid home prefix or cannot be read
 /// - The file is too small or missing the encryption key
 /// - The encryption key or data is not valid base64
 /// - The decryption service is unavailable
@@ -104,7 +95,8 @@ pub async fn parse_dlc_file(
     http_client: &reqwest::Client,
     cache: &DlcKeyCache,
 ) -> Result<Vec<String>> {
-    let content = tokio::fs::read_to_string(path)
+    let expanded = expand_dlc_path(path)?;
+    let content = tokio::fs::read_to_string(&expanded)
         .await
         .map_err(DlcError::ReadFile)?;
     parse_dlc_data(&content, http_client, cache).await
@@ -178,7 +170,7 @@ async fn get_decryption_key(
     dlc_key: &str,
     http_client: &reqwest::Client,
     cache: &DlcKeyCache,
-) -> std::result::Result<String, DlcError> {
+) -> std::result::Result<[u8; 16], DlcError> {
     // Check cache first
     if let Some(cached) = cache.get(dlc_key) {
         return Ok(cached);
@@ -188,7 +180,7 @@ async fn get_decryption_key(
     loop {
         match call_decryption_service(dlc_key, http_client).await {
             Ok(key) => {
-                cache.set(dlc_key.to_string(), key.clone());
+                cache.set(dlc_key.to_string(), key);
                 return Ok(key);
             }
             Err(error) if retry < MAX_RETRY_COUNT => {
@@ -212,7 +204,7 @@ async fn get_decryption_key(
 async fn call_decryption_service(
     dlc_key: &str,
     http_client: &reqwest::Client,
-) -> std::result::Result<String, DlcError> {
+) -> std::result::Result<[u8; 16], DlcError> {
     // Build parameters matching JDownloader's actual format
     let params = [("destType", "jdtc6"), ("srcType", "dlc"), ("data", dlc_key)];
 
@@ -249,7 +241,7 @@ async fn call_decryption_service(
 }
 
 /// Decrypt the service response key using AES/ECB with `JDownloader`'s key
-fn decrypt_service_key(encrypted_key: &str) -> std::result::Result<String, DlcError> {
+fn decrypt_service_key(encrypted_key: &str) -> std::result::Result<[u8; 16], DlcError> {
     use aes::cipher::BlockDecrypt;
     use aes::cipher::generic_array::GenericArray;
 
@@ -296,31 +288,28 @@ fn decrypt_service_key(encrypted_key: &str) -> std::result::Result<String, DlcEr
             source,
         })?;
 
-    // Convert to string and take first 16 ASCII bytes
-    let mut key_str = String::from_utf8(final_key).map_err(|source| DlcError::InvalidUtf8 {
+    // Validate UTF-8 and extract the first 16 ASCII bytes.
+    let key_str = String::from_utf8(final_key).map_err(|source| DlcError::InvalidUtf8 {
         component: "decrypted service key",
         source: source.utf8_error(),
     })?;
-    if key_str.len() < 16 || !key_str.as_bytes()[..16].is_ascii() {
-        return Err(DlcError::DecryptionFailed);
-    }
-    key_str.truncate(16);
-    Ok(key_str)
+    let key_bytes: [u8; 16] = key_str
+        .as_bytes()
+        .get(..16)
+        .filter(|slice| slice.is_ascii())
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or(DlcError::DecryptionFailed)?;
+    Ok(key_bytes)
 }
 
 /// Decrypt AES-128 CBC encrypted data
-fn decrypt_aes_cbc(encrypted: &[u8], key_str: &str) -> std::result::Result<String, DlcError> {
+fn decrypt_aes_cbc(
+    encrypted: &[u8],
+    key_bytes: &[u8; 16],
+) -> std::result::Result<String, DlcError> {
     use aes::cipher::generic_array::GenericArray;
 
-    // The key is the raw UTF-8 bytes of the 16-character string
     // Both key and IV are the same (as per JDownloader's d5 function)
-    let key_bytes = key_str.as_bytes();
-
-    if key_bytes.len() != 16 {
-        return Err(DlcError::DecryptionFailed);
-    }
-
-    // Key and IV are the same
     let key = GenericArray::from_slice(key_bytes);
     let iv = GenericArray::from_slice(key_bytes);
 
@@ -350,7 +339,7 @@ fn decrypt_aes_cbc(encrypted: &[u8], key_str: &str) -> std::result::Result<Strin
     let clean_bytes = &decrypted_bytes[..content_end];
 
     // The decrypted content is base64 encoded, decode it
-    let decoded_content = base64::engine::general_purpose::STANDARD
+    let decoded_content = BASE64
         .decode(clean_bytes)
         .map_err(|source| DlcError::InvalidBase64 {
             component: "decrypted content",
@@ -371,7 +360,7 @@ fn extract_mega_links_from_xml(xml: &str) -> Vec<String> {
         let Some(encoded) = cap.get(1).map(|m| m.as_str()) else {
             continue;
         };
-        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
+        let Ok(bytes) = BASE64.decode(encoded) else {
             continue;
         };
         let Ok(raw_url) = std::str::from_utf8(&bytes) else {
@@ -382,11 +371,6 @@ fn extract_mega_links_from_xml(xml: &str) -> Vec<String> {
         }
     }
     urls.into_iter().collect()
-}
-
-#[cfg(test)]
-fn is_valid_base64(s: &str) -> bool {
-    base64::engine::general_purpose::STANDARD.decode(s).is_ok()
 }
 
 #[cfg(test)]
@@ -401,11 +385,9 @@ mod tests {
     #[test]
     fn cache_stores_and_retrieves_keys() {
         let cache = DlcKeyCache::new();
-        cache.set("dlc_key_abc".to_string(), "decryption_key_xyz".to_string());
-        assert_eq!(
-            cache.get("dlc_key_abc"),
-            Some("decryption_key_xyz".to_string())
-        );
+        let value = *b"0123456789abcdef";
+        cache.set("dlc_key_abc".to_string(), value);
+        assert_eq!(cache.get("dlc_key_abc"), Some(value));
     }
 
     #[test]
@@ -417,58 +399,15 @@ mod tests {
     #[test]
     fn cache_overwrites_existing_keys() {
         let cache = DlcKeyCache::new();
-        cache.set("key".to_string(), "value1".to_string());
-        cache.set("key".to_string(), "value2".to_string());
-        assert_eq!(cache.get("key"), Some("value2".to_string()));
+        cache.set("key".to_string(), *b"1111111111111111");
+        cache.set("key".to_string(), *b"2222222222222222");
+        assert_eq!(cache.get("key"), Some(*b"2222222222222222"));
     }
 
     #[test]
     fn cache_default_creates_empty_cache() {
         let cache = DlcKeyCache::default();
         assert_eq!(cache.get("any_key"), None);
-    }
-
-    // =========================================================================
-    // Base64 validation tests
-    // =========================================================================
-
-    #[test]
-    fn valid_base64_standard_padding() {
-        assert!(is_valid_base64("SGVsbG8gV29ybGQ="));
-    }
-
-    #[test]
-    fn valid_base64_double_padding() {
-        assert!(is_valid_base64("SGVsbG8=")); // "Hello"
-    }
-
-    #[test]
-    fn valid_base64_no_padding_rejected_by_standard() {
-        // STANDARD base64 requires padding - this should fail validation
-        assert!(!is_valid_base64("SGVsbG8")); // "Hello" without padding
-    }
-
-    #[test]
-    fn invalid_base64_special_chars() {
-        assert!(!is_valid_base64("not!!base64"));
-    }
-
-    #[test]
-    fn invalid_base64_spaces() {
-        assert!(!is_valid_base64("SGVs bG8=")); // Space in middle
-    }
-
-    #[test]
-    fn valid_base64_empty_string() {
-        assert!(is_valid_base64("")); // Empty is technically valid
-    }
-
-    #[test]
-    fn valid_base64_long_string() {
-        // A longer base64 string (encodes "The quick brown fox jumps over the lazy dog")
-        assert!(is_valid_base64(
-            "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw=="
-        ));
     }
 
     // =========================================================================
@@ -625,26 +564,11 @@ mod tests {
     // =========================================================================
 
     #[test]
-    fn decrypt_aes_cbc_rejects_wrong_key_length() {
-        let encrypted = vec![0u8; 32]; // Dummy encrypted data
-        let short_key = "short"; // Only 5 chars, need 16
-        assert!(decrypt_aes_cbc(&encrypted, short_key).is_err());
-    }
-
-    #[test]
-    fn decrypt_aes_cbc_rejects_long_key() {
-        let encrypted = vec![0u8; 32];
-        let long_key = "this_key_is_way_too_long_for_aes128";
-        assert!(decrypt_aes_cbc(&encrypted, long_key).is_err());
-    }
-
-    #[test]
-    fn decrypt_aes_cbc_accepts_16_char_key() {
+    fn decrypt_aes_cbc_accepts_16_byte_key() {
         // This won't decrypt to valid content, but should not panic
         let encrypted = vec![0u8; 32];
-        let key = "0123456789abcdef"; // Exactly 16 chars
-        // Result may be None due to invalid padding/content, but shouldn't panic
-        let _ = decrypt_aes_cbc(&encrypted, key);
+        let key = *b"0123456789abcdef";
+        let _ = decrypt_aes_cbc(&encrypted, &key);
     }
 
     // =========================================================================
@@ -689,14 +613,29 @@ mod tests {
     #[test]
     fn expand_dlc_path_rejects_named_user_tilde() {
         let error = expand_dlc_path("~alice/foo.dlc").expect_err("named-user tilde must fail");
-        assert!(error.contains("Unsupported home directory prefix"));
+        assert!(matches!(error, DlcError::UnsupportedHomePrefix(_)));
     }
 
     #[test]
-    fn dlc_key_cache_ignores_empty_service_keys() {
-        let cache = DlcKeyCache::new();
-        cache.set("key-1".to_string(), String::new());
-        assert_eq!(cache.get("key-1"), None);
+    fn expand_dlc_path_expands_tilde_prefix() {
+        let home = dirs::home_dir().expect("home dir should exist");
+        let expanded = expand_dlc_path("~/Downloads/example.dlc").unwrap();
+        assert_eq!(
+            expanded,
+            PathBuf::from(format!("{}/Downloads/example.dlc", home.to_string_lossy()))
+        );
+    }
+
+    #[test]
+    fn expand_dlc_path_leaves_plain_and_absolute_paths_unchanged() {
+        assert_eq!(
+            expand_dlc_path("bundle.dlc").unwrap(),
+            PathBuf::from("bundle.dlc")
+        );
+        assert_eq!(
+            expand_dlc_path("/tmp/archive.dlc").unwrap(),
+            PathBuf::from("/tmp/archive.dlc")
+        );
     }
 
     // =========================================================================
@@ -764,8 +703,8 @@ mod tests {
         let cache2 = Arc::clone(&cache);
 
         let t1 = thread::spawn(move || {
-            for i in 0..100 {
-                cache1.set(format!("key{i}"), format!("value{i}"));
+            for i in 0..100u8 {
+                cache1.set(format!("key{i}"), [i; 16]);
             }
         });
 

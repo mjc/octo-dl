@@ -27,10 +27,7 @@ use codec::{
     decode_snapshot, encode_snapshot, is_canonical_session_path, should_replace_session_candidate,
     temporary_save_path,
 };
-pub use credentials::{
-    SavedCredentials, SavedMegaSession, decode_credential_key, decrypt_credential_with_key,
-    encrypt_credential_with_key,
-};
+pub use credentials::{SavedCredentials, SavedMegaSession};
 
 #[cfg(test)]
 thread_local! {

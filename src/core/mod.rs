@@ -22,7 +22,5 @@ pub use restart::{
 pub(crate) use session::SessionCompletionFacts;
 pub use session::{
     PackageSnapshot, SavedCredentials, SavedMegaSession, SessionId, SessionSnapshot,
-    SessionUrlSnapshot, SnapshotValidationError, decode_credential_key,
-    decrypt_credential_with_key, encrypt_credential_with_key, queued_file_snapshot,
-    validate_snapshot,
+    SessionUrlSnapshot, SnapshotValidationError, queued_file_snapshot, validate_snapshot,
 };
