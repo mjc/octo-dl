@@ -1,21 +1,29 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::path::{artifact_path, has_reserved_artifact_name};
+use super::path::{artifact_path_for_path, has_reserved_artifact_name};
 use super::resume_validation::CURRENT_RESUME_SIDECAR_VERSION;
 use super::sidecar_store::{ResumeSidecar, load_sidecar, load_sidecar_sync};
 use super::sidecar_writer::sidecar_tmp_path;
 
-pub fn part_path(path: &str) -> PathBuf {
-    let mut part = artifact_path(path).into_os_string();
+pub(super) fn part_path_for_path(path: &Path) -> PathBuf {
+    let mut part = artifact_path_for_path(path).into_os_string();
     part.push(".part");
     PathBuf::from(part)
 }
 
-pub fn sidecar_path(path: &str) -> PathBuf {
-    let mut sidecar = part_path(path).into_os_string();
+pub(super) fn sidecar_path_from_part(part_path: &Path) -> PathBuf {
+    let mut sidecar = part_path.as_os_str().to_os_string();
     sidecar.push(".postcard");
     PathBuf::from(sidecar)
+}
+
+pub fn part_path(path: &str) -> PathBuf {
+    part_path_for_path(Path::new(path))
+}
+
+pub fn sidecar_path(path: &str) -> PathBuf {
+    sidecar_path_from_part(&part_path(path))
 }
 
 pub fn has_resume_sidecar(path: &str) -> bool {
@@ -111,8 +119,10 @@ pub fn resume_sidecar_verified_bytes(path: &str) -> Option<u64> {
     verified_bytes_from_sidecar(&sidecar)
 }
 
-pub(super) async fn resume_sidecar_verified_bytes_async(path: &str) -> Option<u64> {
-    let sidecar = load_sidecar(&sidecar_path(path)).await?;
+pub(super) async fn resume_sidecar_verified_bytes_for_sidecar_async(
+    sidecar_path: &Path,
+) -> Option<u64> {
+    let sidecar = load_sidecar(sidecar_path).await?;
     verified_bytes_from_sidecar(&sidecar)
 }
 

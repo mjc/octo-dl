@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::super::NoProgress;
+use super::super::sidecar::{part_path, sidecar_path};
 use super::super::test_support::*;
 use super::*;
 use crate::config::DownloadConfig;
@@ -32,12 +33,8 @@ async fn ensure_parent_dir_creates_missing_ancestors() {
         .join("deep")
         .join("tree")
         .join("payload.bin");
-    let output_path_string = output_path.to_string_lossy().into_owned();
 
-    downloader
-        .ensure_parent_dir(&output_path_string)
-        .await
-        .unwrap();
+    downloader.ensure_parent_dir(&output_path).await.unwrap();
 
     assert!(
         tokio::fs::try_exists(output_path.parent().unwrap())

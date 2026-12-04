@@ -10,20 +10,18 @@ use crate::stats::{DownloadStatsTracker, FileStats};
 use super::callbacks::ChunkVerifiedState;
 use super::callbacks::DownloadProgress;
 use super::downloader::Downloader;
+use super::path::ResolvedOutputTarget;
 use super::sidecar::delete_sidecar;
 use super::sidecar_writer::SidecarWriterShutdown;
 
 pub(super) struct DownloadFinishContext<'a> {
     pub(super) node: &'a mega::Node,
-    pub(super) path: &'a str,
-    pub(super) part_path: &'a Path,
+    pub(super) target: &'a ResolvedOutputTarget,
     pub(super) part_file: &'a tokio::fs::File,
-    pub(super) sidecar_path: &'a Path,
     pub(super) reused_bytes: u64,
     pub(super) stats: &'a DownloadStatsTracker,
     pub(super) chunk_verified: &'a ChunkVerifiedState,
     pub(super) progress: &'a Arc<dyn DownloadProgress>,
-    pub(super) name: &'a str,
 }
 
 const fn is_condensed_mac_mismatch(error: &Error) -> bool {
@@ -65,11 +63,16 @@ impl<F: FileSystem> Downloader<F> {
     }
 
     fn report_part_path_mismatch(ctx: &DownloadFinishContext<'_>, error: Error) -> Error {
-        ctx.progress.on_error(ctx.name, &error.to_string());
+        ctx.progress
+            .on_error(ctx.target.logical_path(), &error.to_string());
         error
     }
 
     async fn finish_verified_download(&self, ctx: DownloadFinishContext<'_>) -> Result<FileStats> {
+        let logical_path = ctx.target.logical_path();
+        let direct_path = ctx.target.direct_path();
+        let part_path = ctx.target.part_path();
+        let sidecar_path = ctx.target.sidecar_path();
         if let Err(error) = ctx
             .chunk_verified
             .finish_sidecar_writer(SidecarWriterShutdown::Abort)
@@ -78,37 +81,31 @@ impl<F: FileSystem> Downloader<F> {
             log::warn!("Resume sidecar writer reported an earlier failure: {error}");
         }
         if let Err(error) = self
-            .ensure_part_path_matches_handle(ctx.part_path, ctx.part_file)
+            .ensure_part_path_matches_handle(part_path, ctx.part_file)
             .await
         {
             return Err(Self::report_part_path_mismatch(&ctx, error));
         }
-        self.fs
-            .rename_file(ctx.part_path, Path::new(ctx.path))
-            .await?;
+        self.fs.rename_file(part_path, direct_path).await?;
         // Rename publishes the output path; this sync is the separate
         // durability acknowledgement required before completion.
-        let output_parent = crate::fs::parent_or_current_dir(Path::new(ctx.path));
+        let output_parent = crate::fs::parent_or_current_dir(direct_path);
         self.fs
             .sync_directory(output_parent)
             .await
             .map_err(|error| {
                 Error::Io(crate::fs::contextualize_io_error(
                     &format!(
-                        "output rename completed but durability acknowledgement failed for {}",
-                        ctx.path
+                        "output rename completed but durability acknowledgement failed for {logical_path}"
                     ),
                     output_parent,
                     error,
                 ))
             })?;
-        delete_sidecar(ctx.sidecar_path).await.map_err(|error| {
+        delete_sidecar(sidecar_path).await.map_err(|error| {
             Error::Io(crate::fs::contextualize_io_error(
-                &format!(
-                    "output {} is durable, but resume sidecar cleanup failed for",
-                    ctx.path
-                ),
-                ctx.sidecar_path,
+                &format!("output {logical_path} is durable, but resume sidecar cleanup failed for"),
+                sidecar_path,
                 error,
             ))
         })?;
@@ -122,7 +119,7 @@ impl<F: FileSystem> Downloader<F> {
             peak_speed: ctx.stats.peak_speed(),
             ramp_up_time: ctx.stats.time_to_80pct(),
         };
-        ctx.progress.on_file_complete(ctx.name, &file_stats);
+        ctx.progress.on_file_complete(logical_path, &file_stats);
         Ok(file_stats)
     }
 
@@ -131,6 +128,9 @@ impl<F: FileSystem> Downloader<F> {
         ctx: DownloadFinishContext<'_>,
         download_result: Result<()>,
     ) -> Result<FileStats> {
+        let part_path = ctx.target.part_path();
+        let sidecar_path = ctx.target.sidecar_path();
+        let logical_path = ctx.target.logical_path();
         match download_result {
             Ok(()) => self.finish_verified_download(ctx).await,
             Err(e) => {
@@ -142,14 +142,14 @@ impl<F: FileSystem> Downloader<F> {
                     {
                         log::warn!("Failed to stop resume sidecar writer: {error}");
                     }
-                    let _ = self.fs.remove_file(ctx.part_path).await;
-                    if let Err(error) = delete_sidecar(ctx.sidecar_path).await {
+                    let _ = self.fs.remove_file(part_path).await;
+                    if let Err(error) = delete_sidecar(sidecar_path).await {
                         log::warn!(
                             "Failed to clean resume sidecar after download failure: {error}"
                         );
                     }
                 } else {
-                    match self.fs.sync_file(ctx.part_path).await {
+                    match self.fs.sync_file(part_path).await {
                         Ok(()) => {
                             ctx.chunk_verified
                                 .finish_sidecar_writer(SidecarWriterShutdown::Flush)
@@ -166,13 +166,13 @@ impl<F: FileSystem> Downloader<F> {
                                 });
                             log::warn!(
                                 "Failed to sync partial file {} before saving resume sidecar: {sync_err}",
-                                ctx.part_path.display()
+                                part_path.display()
                             );
                         }
                     }
                 }
                 if !e.is_cancelled() {
-                    ctx.progress.on_error(ctx.name, &e.to_string());
+                    ctx.progress.on_error(logical_path, &e.to_string());
                 }
                 Err(e)
             }
@@ -266,20 +266,18 @@ mod tests {
                     Arc::new(super::super::callbacks::NoProgress);
                 let stats = DownloadStatsTracker::new(node.size());
 
+                let target = super::super::path::ResolvedOutputTarget::direct(&output_path_string);
                 let result = harness
                     .downloader
                     .finish_download_result(
                         DownloadFinishContext {
                             node,
-                            path: &output_path_string,
-                            part_path: &part_path,
+                            target: &target,
                             part_file: &part_file,
-                            sidecar_path: &sidecar_path,
                             reused_bytes: 0,
                             stats: &stats,
                             chunk_verified: &chunk_verified,
                             progress: &progress,
-                            name: &output_path_string,
                         },
                         Ok(()),
                     )
@@ -333,20 +331,18 @@ mod tests {
             Arc::new(super::super::callbacks::NoProgress);
         let stats = DownloadStatsTracker::new(node.size());
 
+        let target = super::super::path::ResolvedOutputTarget::direct(&output);
         let result = harness
             .downloader
             .finish_download_result(
                 DownloadFinishContext {
                     node,
-                    path: &output,
-                    part_path: &part_path,
+                    target: &target,
                     part_file: &part_file,
-                    sidecar_path: &sidecar_path,
                     reused_bytes: 0,
                     stats: &stats,
                     chunk_verified: &chunk_verified,
                     progress: &progress,
-                    name: &output,
                 },
                 Ok(()),
             )
@@ -401,19 +397,17 @@ mod tests {
             progress.clone();
         let stats = DownloadStatsTracker::new(node.size());
 
+        let target = super::super::path::ResolvedOutputTarget::direct(&output);
         let result = downloader
             .finish_download_result(
                 DownloadFinishContext {
                     node,
-                    path: &output,
-                    part_path: &part_path,
+                    target: &target,
                     part_file: &part_file,
-                    sidecar_path: &sidecar_path,
                     reused_bytes: 0,
                     stats: &stats,
                     chunk_verified: &chunk_verified,
                     progress: &progress_callback,
-                    name: &output,
                 },
                 Ok(()),
             )
@@ -469,19 +463,17 @@ mod tests {
             progress.clone();
         let stats = DownloadStatsTracker::new(node.size());
 
+        let target = super::super::path::ResolvedOutputTarget::direct(&output);
         let result = downloader
             .finish_download_result(
                 DownloadFinishContext {
                     node,
-                    path: &output,
-                    part_path: &part_path,
+                    target: &target,
                     part_file: &part_file,
-                    sidecar_path: &sidecar_path,
                     reused_bytes: 0,
                     stats: &stats,
                     chunk_verified: &chunk_verified,
                     progress: &progress_callback,
-                    name: &output,
                 },
                 Ok(()),
             )

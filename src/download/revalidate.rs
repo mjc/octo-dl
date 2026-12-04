@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use tokio_util::sync::CancellationToken;
 
 use crate::core::ProgressDelta;
@@ -8,6 +6,7 @@ use crate::fs::FileSystem;
 
 use super::callbacks::DownloadProgress;
 use super::downloader::Downloader;
+use super::path::ResolvedOutputTarget;
 use super::resume_validation::{
     CURRENT_RESUME_SIDECAR_VERSION, ResumeValidation, SidecarValidationInput,
     TrustedResumeChunkCandidate, mark_sidecar_source_if_trusted, resume_fingerprint_is_complete,
@@ -19,15 +18,14 @@ use super::sidecar_store::load_sidecar;
 impl<F: FileSystem> Downloader<F> {
     #[expect(
         clippy::too_many_arguments,
-        reason = "Resume validation needs the file, sidecar, integrity, progress, and cancellation inputs together"
+        reason = "Resume validation needs the file, target, integrity, progress, and cancellation inputs together"
     )]
     pub(super) async fn revalidate_resume_chunks(
         &self,
         node: &mega::Node,
         boundaries: &[mega::MegaChunk],
-        part_path: &Path,
+        target: &ResolvedOutputTarget,
         part_file: Option<&tokio::fs::File>,
-        sidecar_path: &Path,
         expected_condensed_mac: [u8; 8],
         progress: Option<(&str, &dyn DownloadProgress)>,
         cancellation_token: Option<&CancellationToken>,
@@ -35,7 +33,7 @@ impl<F: FileSystem> Downloader<F> {
         if cancellation_token.is_some_and(CancellationToken::is_cancelled) {
             return Err(Error::Cancelled);
         }
-        let Some(sidecar) = load_sidecar(sidecar_path).await else {
+        let Some(sidecar) = load_sidecar(target.sidecar_path()).await else {
             return Ok(ResumeValidation::empty(boundaries.len()));
         };
         let aes_iv = node.aes_iv().ok_or(mega::Error::MissingNodeAesIv)?;
@@ -43,7 +41,7 @@ impl<F: FileSystem> Downloader<F> {
         Box::pin(self.revalidate_sidecar_chunks(
             SidecarValidationInput {
                 boundaries,
-                part_path,
+                part_path: target.part_path(),
                 part_file,
                 sidecar: &sidecar,
                 file_size: node.size(),

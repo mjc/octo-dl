@@ -484,13 +484,16 @@ impl FileSystem for TokioFileSystem {
         path: &Path,
         file: &tokio::fs::File,
     ) -> std::io::Result<bool> {
-        let path = self.resolve_download_path(path)?;
+        let path = self.resolve_part_file_path(path)?;
         let open_file = file.metadata().await?;
         let path_file = match tokio::fs::symlink_metadata(path).await {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error),
         };
+        if path_file.file_type().is_symlink() {
+            return Ok(false);
+        }
         let open_fingerprint = FileFingerprint::from_metadata(&open_file);
         let path_fingerprint = FileFingerprint::from_metadata(&path_file);
 
@@ -564,7 +567,7 @@ impl FileSystem for TokioFileSystem {
     }
 
     async fn remove_file(&self, path: &Path) -> std::io::Result<()> {
-        let path = self.resolve_download_path(path)?;
+        let path = self.resolve_part_file_path(path)?;
         match tokio::fs::remove_file(path).await {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -795,6 +798,42 @@ mod tests {
             .expect_err("directory sync must remain inside the configured root");
 
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rooted_tokio_fs_does_not_follow_leaf_symlinks_on_remove_or_match() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("downloads");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let outside_file = outside.join("target.bin");
+        std::fs::write(&outside_file, b"keep outside file").unwrap();
+        let inside_file = root.join("real.part");
+        std::fs::write(&inside_file, b"open handle").unwrap();
+        let open = tokio::fs::File::open(&inside_file).await.unwrap();
+
+        let link_to_inside = root.join("link_inside.part");
+        std::os::unix::fs::symlink(&inside_file, &link_to_inside).unwrap();
+        let link_to_outside = root.join("link_outside.part");
+        std::os::unix::fs::symlink(&outside_file, &link_to_outside).unwrap();
+
+        let fs = TokioFileSystem::new().with_download_root(Some(root.clone()));
+
+        assert!(
+            !fs.path_matches_open_file(Path::new("link_inside.part"), &open)
+                .await
+                .unwrap(),
+            "leaf symlink must never match an open file handle"
+        );
+
+        fs.remove_file(Path::new("link_outside.part"))
+            .await
+            .expect("removing a leaf symlink inside download_root should unlink the symlink");
+        assert!(!link_to_outside.exists() && std::fs::symlink_metadata(&link_to_outside).is_err());
+        assert_eq!(std::fs::read(&outside_file).unwrap(), b"keep outside file");
     }
 
     mod property_tests {

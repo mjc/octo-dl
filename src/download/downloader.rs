@@ -13,7 +13,8 @@ use super::collect::{
 };
 use super::inspect::{InspectedLocalFile, inspect_local_file as inspect_local_file_with_fs};
 use super::path::{
-    DownloadRoot, RelativeOutputPath, ValidatedOutputPath, has_reserved_artifact_name,
+    DownloadRoot, RelativeOutputPath, ResolvedOutputTarget, ValidatedOutputPath,
+    has_reserved_artifact_name,
 };
 use super::sidecar;
 
@@ -112,6 +113,12 @@ impl<F: FileSystem> Downloader<F> {
         }
     }
 
+    pub(super) fn resolve_output_target(&self, path: &str) -> Result<ResolvedOutputTarget> {
+        let validated = self.validate_output_path(path)?;
+        let direct_path = self.resolve_output_path_for_direct_io(&validated)?;
+        Ok(ResolvedOutputTarget::from_direct_path(path, direct_path))
+    }
+
     /// Creates a new downloader with a custom file system implementation.
     #[must_use]
     pub const fn with_fs(client: mega::Client, config: DownloadConfig, fs: F) -> Self {
@@ -135,13 +142,27 @@ impl<F: FileSystem> Downloader<F> {
         &self.config
     }
 
+    /// Classifies a file's current status on disk for an already-resolved target.
+    pub(super) async fn inspect_local_file_target(
+        &self,
+        target: &ResolvedOutputTarget,
+        expected_size: u64,
+    ) -> InspectedLocalFile {
+        inspect_local_file_with_fs(&self.fs, target, expected_size, self.config.force_overwrite)
+            .await
+    }
+
     /// Classifies a file's current status on disk.
+    #[cfg(test)]
     pub(super) async fn inspect_local_file(
         &self,
         path: &str,
         expected_size: u64,
     ) -> InspectedLocalFile {
-        inspect_local_file_with_fs(&self.fs, path, expected_size, self.config.force_overwrite).await
+        let Ok(target) = self.resolve_output_target(path) else {
+            return InspectedLocalFile::default();
+        };
+        self.inspect_local_file_target(&target, expected_size).await
     }
 
     /// Collects files from nodes, checking which need to be downloaded.

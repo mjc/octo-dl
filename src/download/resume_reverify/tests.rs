@@ -92,19 +92,12 @@ async fn run_restart_revalidation_and_manual_reverify_parity_test() {
             .reverify_resume_file(node, &harness.output_path_string)
             .await
             .unwrap();
+        let target =
+            crate::download::path::ResolvedOutputTarget::direct(&harness.output_path_string);
         let automatic = harness
             .base
             .downloader
-            .revalidate_resume_chunks(
-                node,
-                &boundaries,
-                &harness.part_path,
-                None,
-                &harness.sidecar_path,
-                condensed_mac,
-                None,
-                None,
-            )
+            .revalidate_resume_chunks(node, &boundaries, &target, None, condensed_mac, None, None)
             .await
             .unwrap();
         (manual, automatic)

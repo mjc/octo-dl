@@ -415,13 +415,17 @@ async fn inspect_candidates<'a, F: FileSystem, M>(
 
     for candidate in candidates {
         let PureCollectedCandidate { mut item, meta } = candidate;
+        let Ok(target) = downloader.resolve_output_target(&item.path) else {
+            to_download.push(InspectedCandidate { item, meta });
+            continue;
+        };
         let local = downloader
-            .inspect_local_file(&item.path, item.node.size())
+            .inspect_local_file_target(&target, item.node.size())
             .await;
         match local.status {
             FileStatus::Complete => {
                 match downloader
-                    .complete_existing_file(item.node, &item.path, progress)
+                    .complete_existing_file(item.node, &target, progress)
                     .await
                 {
                     Ok(Some(_)) => {

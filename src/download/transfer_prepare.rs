@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
@@ -11,6 +10,7 @@ use super::callbacks::{
     ResumeValidationStatusProgress,
 };
 use super::downloader::Downloader;
+use super::path::ResolvedOutputTarget;
 use super::resume_tracker::ResumeTracker;
 use super::resume_validation::{ResumeValidation, should_reuse_resume_state};
 use super::sidecar::delete_sidecar;
@@ -39,13 +39,13 @@ impl<F: FileSystem> Downloader<F> {
     pub(super) async fn prepare_transfer_resume(
         &self,
         node: &mega::Node,
-        path: &str,
+        target: &ResolvedOutputTarget,
         progress: &Arc<dyn DownloadProgress>,
-        part_path: &Path,
-        sidecar_path: &Path,
         cancellation_token: Option<&CancellationToken>,
     ) -> Result<OwnedValidatedResume> {
-        self.validate_output_path(path)?;
+        let path = target.logical_path();
+        let part_path = target.part_path();
+        let sidecar_path = target.sidecar_path();
         let expected_condensed_mac = expected_mac(node)?;
         let part_file = self.fs.open_part_file_for_resume(part_path).await?;
         let boundaries = mega::mega_chunk_boundaries(node.size());
@@ -63,9 +63,8 @@ impl<F: FileSystem> Downloader<F> {
             self.revalidate_resume_chunks(
                 node,
                 &boundaries,
-                part_path,
+                target,
                 Some(&part_file),
-                sidecar_path,
                 expected_condensed_mac,
                 Some((path, &resume_status_progress)),
                 cancellation_token,
@@ -173,16 +172,10 @@ mod tests {
             let progress = Arc::new(ReuseRecordingProgress::default());
             let progress_obj: Arc<dyn DownloadProgress> = progress.clone();
 
+            let target = super::super::path::ResolvedOutputTarget::direct(&output_path_string);
             let prepared = harness
                 .downloader
-                .prepare_transfer_resume(
-                    node,
-                    &output_path_string,
-                    &progress_obj,
-                    &part_path,
-                    &sidecar_path,
-                    None,
-                )
+                .prepare_transfer_resume(node, &target, &progress_obj, None)
                 .await
                 .unwrap();
 
@@ -231,16 +224,10 @@ mod tests {
             let progress_obj: Arc<dyn DownloadProgress> =
                 Arc::new(ReuseRecordingProgress::default());
 
+            let target = super::super::path::ResolvedOutputTarget::direct(&output_path_string);
             let validated = harness
                 .downloader
-                .prepare_transfer_resume(
-                    node,
-                    &output_path_string,
-                    &progress_obj,
-                    &part_path,
-                    &sidecar_path,
-                    None,
-                )
+                .prepare_transfer_resume(node, &target, &progress_obj, None)
                 .await
                 .unwrap();
             assert_eq!(validated.trusted_bytes, first.length);
@@ -299,16 +286,10 @@ mod tests {
             let progress = Arc::new(ReuseRecordingProgress::default());
             let progress_obj: Arc<dyn DownloadProgress> = progress.clone();
 
+            let target = super::super::path::ResolvedOutputTarget::direct(&output_path_string);
             let prepared = harness
                 .downloader
-                .prepare_transfer_resume(
-                    node,
-                    &output_path_string,
-                    &progress_obj,
-                    &part_path,
-                    &sidecar_path,
-                    None,
-                )
+                .prepare_transfer_resume(node, &target, &progress_obj, None)
                 .await
                 .unwrap();
 
@@ -356,16 +337,10 @@ mod tests {
             let progress = Arc::new(ReuseRecordingProgress::default());
             let progress_obj: Arc<dyn DownloadProgress> = progress.clone();
 
+            let target = super::super::path::ResolvedOutputTarget::direct(&output_path_string);
             let prepared = harness
                 .downloader
-                .prepare_transfer_resume(
-                    node,
-                    &output_path_string,
-                    &progress_obj,
-                    &part_path,
-                    &sidecar_path,
-                    None,
-                )
+                .prepare_transfer_resume(node, &target, &progress_obj, None)
                 .await
                 .unwrap();
 

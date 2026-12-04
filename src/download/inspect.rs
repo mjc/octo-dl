@@ -2,7 +2,8 @@ use std::path::Path;
 
 use crate::fs::FileSystem;
 
-use super::sidecar::{part_path, resume_sidecar_verified_bytes_async, sidecar_path};
+use super::path::ResolvedOutputTarget;
+use super::sidecar::resume_sidecar_verified_bytes_for_sidecar_async;
 
 /// Classification of a file's current state on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,9 +102,9 @@ async fn probe_part_metadata<F: FileSystem>(
     fs.file_size(part_path).await.map(|size| (size, None))
 }
 
-pub async fn inspect_local_file<F: FileSystem>(
+pub(super) async fn inspect_local_file<F: FileSystem>(
     fs: &F,
-    path: &str,
+    target: &ResolvedOutputTarget,
     expected_size: u64,
     force_overwrite: bool,
 ) -> InspectedLocalFile {
@@ -111,7 +112,7 @@ pub async fn inspect_local_file<F: FileSystem>(
         return InspectedLocalFile::default();
     }
 
-    let final_size = fs.file_size(Path::new(path)).await;
+    let final_size = fs.file_size(target.direct_path()).await;
     if final_size == Some(expected_size) {
         return InspectedLocalFile {
             status: FileStatus::Complete,
@@ -119,15 +120,17 @@ pub async fn inspect_local_file<F: FileSystem>(
         };
     }
 
-    let part_path = part_path(path);
-    let Some((part_size, part_allocated_bytes)) = probe_part_metadata(fs, &part_path).await else {
+    let Some((part_size, part_allocated_bytes)) = probe_part_metadata(fs, target.part_path()).await
+    else {
         return InspectedLocalFile::default();
     };
 
-    let sidecar_path = sidecar_path(path);
-    let has_sidecar = fs.file_exists(&sidecar_path).await;
+    let sidecar_path = target.sidecar_path();
+    let has_sidecar = fs.file_exists(sidecar_path).await;
     let verified_resume_bytes = if has_sidecar {
-        resume_sidecar_verified_bytes_async(path).await.unwrap_or(0)
+        resume_sidecar_verified_bytes_for_sidecar_async(sidecar_path)
+            .await
+            .unwrap_or(0)
     } else {
         0
     };

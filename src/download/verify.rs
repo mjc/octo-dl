@@ -11,6 +11,7 @@ use crate::stats::FileStats;
 
 use super::callbacks::DownloadProgress;
 use super::downloader::Downloader;
+use super::path::ResolvedOutputTarget;
 
 pub(super) const REVALIDATION_BUFFER_BYTES: usize = 128 * 1024;
 
@@ -92,21 +93,21 @@ impl<F: FileSystem> Downloader<F> {
     pub(super) async fn complete_existing_file(
         &self,
         node: &mega::Node,
-        path: &str,
+        target: &ResolvedOutputTarget,
         progress: &Arc<dyn DownloadProgress>,
     ) -> Result<Option<FileStats>> {
         self.validate_config()?;
-        self.validate_output_path(path)?;
+        let logical_path = target.logical_path();
         if self.config.force_overwrite
             || self
                 .fs
-                .file_size(Path::new(path))
+                .file_size(target.direct_path())
                 .await
                 .is_none_or(|size| size != node.size())
         {
             return Ok(None);
         }
-        match self.verify_completed_file(node, path).await {
+        match self.verify_completed_file_target(node, target, None).await {
             Ok(verified) => {
                 let stats = FileStats {
                     size: verified.bytes,
@@ -117,12 +118,12 @@ impl<F: FileSystem> Downloader<F> {
                     peak_speed: 0,
                     ramp_up_time: None,
                 };
-                progress.on_file_complete(path, &stats);
+                progress.on_file_complete(logical_path, &stats);
                 Ok(Some(stats))
             }
             Err(error) => {
                 log::warn!(
-                    "Existing completed file {path} failed verification; keeping it and redownloading: {error}"
+                    "Existing completed file {logical_path} failed verification; keeping it and redownloading: {error}"
                 );
                 Ok(None)
             }
@@ -157,22 +158,33 @@ impl<F: FileSystem> Downloader<F> {
         progress: Option<&dyn DownloadProgress>,
     ) -> Result<CompletedFileVerify> {
         self.validate_config()?;
-        self.validate_output_path(path)?;
-        let final_path = Path::new(path);
+        let target = self.resolve_output_target(path)?;
+        self.verify_completed_file_target(node, &target, progress)
+            .await
+    }
+
+    async fn verify_completed_file_target(
+        &self,
+        node: &mega::Node,
+        target: &ResolvedOutputTarget,
+        progress: Option<&dyn DownloadProgress>,
+    ) -> Result<CompletedFileVerify> {
+        let logical_path = target.logical_path();
+        let final_path = target.direct_path();
         let size = self.fs.file_size(final_path).await.ok_or_else(|| {
             let mut message =
-                String::with_capacity("Completed file is missing: ".len() + path.len());
+                String::with_capacity("Completed file is missing: ".len() + logical_path.len());
             message.push_str("Completed file is missing: ");
-            message.push_str(path);
+            message.push_str(logical_path);
             Error::Download(message)
         })?;
         if size != node.size() {
             let mut message = String::with_capacity(
-                "Completed file size mismatch for : local= remote=".len() + path.len() + 40,
+                "Completed file size mismatch for : local= remote=".len() + logical_path.len() + 40,
             );
             let _ = write!(
                 message,
-                "Completed file size mismatch for {path}: local={size} remote={}",
+                "Completed file size mismatch for {logical_path}: local={size} remote={}",
                 node.size()
             );
             return Err(Error::Download(message));
@@ -183,7 +195,12 @@ impl<F: FileSystem> Downloader<F> {
             .condensed_mac()
             .ok_or(mega::Error::MissingCondensedMac)?;
         let actual_mac = self
-            .compute_completed_file_mac(final_path, node, *aes_iv, progress.map(|p| (path, p)))
+            .compute_completed_file_mac(
+                final_path,
+                node,
+                *aes_iv,
+                progress.map(|p| (logical_path, p)),
+            )
             .await?;
         if actual_mac != expected_mac {
             return Err(Error::Mega(mega::Error::CondensedMacMismatch));

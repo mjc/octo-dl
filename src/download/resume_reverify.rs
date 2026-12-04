@@ -7,7 +7,6 @@ use super::callbacks::DownloadProgress;
 use super::downloader::Downloader;
 use super::resume_tracker::ResumeTracker;
 use super::resume_validation::{ResumeReverify, ResumeValidation};
-use super::sidecar::{part_path, sidecar_path};
 use super::sidecar_store::save_sidecar_atomic;
 use super::verify::expected_mac;
 
@@ -38,31 +37,24 @@ impl<F: FileSystem> Downloader<F> {
         progress: Option<&dyn DownloadProgress>,
     ) -> Result<ResumeReverify> {
         self.validate_config()?;
-        let validated_output_path = self.validate_output_path(path)?;
-        let direct_output_path = self
-            .resolve_output_path_for_direct_io(&validated_output_path)?
-            .to_string_lossy()
-            .into_owned();
-        let part_path = part_path(&direct_output_path);
-        let sidecar_path = sidecar_path(&direct_output_path);
+        let target = self.resolve_output_target(path)?;
         let expected_condensed_mac = expected_mac(node)?;
         let boundaries = mega::mega_chunk_boundaries(node.size());
         let validation = Box::pin(self.revalidate_resume_chunks(
             node,
             &boundaries,
-            &part_path,
+            &target,
             None,
-            &sidecar_path,
             expected_condensed_mac,
-            progress.map(|progress| (path, progress)),
+            progress.map(|progress| (target.logical_path(), progress)),
             None,
         ))
         .await?;
         if validation.sidecar_loaded {
             persist_revalidated_sidecar(
                 &self.fs,
-                &sidecar_path,
-                &part_path,
+                target.sidecar_path(),
+                target.part_path(),
                 node.size(),
                 expected_condensed_mac,
                 &validation,

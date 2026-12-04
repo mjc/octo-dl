@@ -11,7 +11,6 @@ use crate::stats::FileStats;
 use super::callbacks::DownloadProgress;
 use super::downloader::Downloader;
 use super::finalize::DownloadFinishContext;
-use super::sidecar::{part_path, sidecar_path};
 
 async fn await_download_or_cancel<T, F>(
     download: F,
@@ -38,11 +37,8 @@ where
 
 impl<F: FileSystem> Downloader<F> {
     /// Ensures the parent directory exists for a file path.
-    async fn ensure_parent_dir(&self, path: &str) -> crate::error::Result<()> {
-        if let Some(parent) = Path::new(path)
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-        {
+    async fn ensure_parent_dir(&self, path: &Path) -> crate::error::Result<()> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             self.fs.create_dir_all(parent).await?;
         }
         Ok(())
@@ -74,20 +70,16 @@ impl<F: FileSystem> Downloader<F> {
         // A configured root makes the caller's output name a relative,
         // trusted path. With no configured root, preserve the historical
         // direct-path API for library callers.
-        let validated_output_path = self.validate_output_path(path)?;
-        if let Some(stats) = self.complete_existing_file(node, path, progress).await? {
+        let target = self.resolve_output_target(path)?;
+        if let Some(stats) = self.complete_existing_file(node, &target, progress).await? {
             return Ok(stats);
         }
 
-        self.ensure_parent_dir(path).await?;
-        progress.on_file_start(path, node.size());
+        self.ensure_parent_dir(target.direct_path()).await?;
+        progress.on_file_start(target.logical_path(), node.size());
 
-        let direct_output_path = self.resolve_output_path_for_direct_io(&validated_output_path)?;
-        let direct_output_path = direct_output_path.to_string_lossy();
-        let pp = part_path(&direct_output_path);
-        let sp = sidecar_path(&direct_output_path);
         let prepared = self
-            .prepare_transfer_resume(node, path, progress, &pp, &sp, cancellation_token.as_ref())
+            .prepare_transfer_resume(node, &target, progress, cancellation_token.as_ref())
             .await?;
 
         let prepared = prepared.prepare_for_transfer(node.size()).await?;
@@ -129,15 +121,12 @@ impl<F: FileSystem> Downloader<F> {
             .finish_download_result(
                 DownloadFinishContext {
                     node,
-                    path,
-                    part_path: &pp,
+                    target: &target,
                     part_file: &validated_part_file,
-                    sidecar_path: &sp,
                     reused_bytes: trusted_bytes,
                     stats: &callback_state.progress.stats,
                     chunk_verified: &callback_state.chunk_verified,
                     progress,
-                    name: path,
                 },
                 download_result,
             )

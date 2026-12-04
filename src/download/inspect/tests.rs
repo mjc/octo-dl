@@ -1,7 +1,9 @@
 use super::super::resume_validation::CURRENT_RESUME_SIDECAR_VERSION;
+use super::super::sidecar::{part_path, sidecar_path};
 use super::super::sidecar_store::{ResumeSidecar, VerifiedChunkRecord, save_sidecar_atomic};
 use super::super::test_support::*;
 use super::*;
+use crate::{DownloadConfig, Downloader};
 
 #[test]
 fn file_status_variants() {
@@ -386,9 +388,11 @@ impl FileSystem for CountingFs {
 async fn inspect_local_file_short_circuits_probes_for_overwrite_complete_missing_and_partial() {
     use std::path::PathBuf;
 
+    let target = ResolvedOutputTarget::direct("movie.mkv");
+
     // 1. force_overwrite = true makes zero filesystem probes.
     let overwrite_fs = CountingFs::new(MockFileSystem::new());
-    let local = inspect_local_file(&overwrite_fs, "movie.mkv", 1_000, true).await;
+    let local = inspect_local_file(&overwrite_fs, &target, 1_000, true).await;
     assert_eq!(local.status, FileStatus::Missing);
     assert!(overwrite_fs.exists_calls.lock().unwrap().is_empty());
     assert!(overwrite_fs.size_calls.lock().unwrap().is_empty());
@@ -398,7 +402,7 @@ async fn inspect_local_file_short_circuits_probes_for_overwrite_complete_missing
     let complete_inner = MockFileSystem::new();
     complete_inner.add_file("movie.mkv", 1_000);
     let complete_fs = CountingFs::new(complete_inner);
-    let local = inspect_local_file(&complete_fs, "movie.mkv", 1_000, false).await;
+    let local = inspect_local_file(&complete_fs, &target, 1_000, false).await;
     assert_eq!(local.status, FileStatus::Complete);
     assert_eq!(complete_fs.size_calls.lock().unwrap().len(), 1);
     assert!(complete_fs.fingerprint_calls.lock().unwrap().is_empty());
@@ -406,7 +410,7 @@ async fn inspect_local_file_short_circuits_probes_for_overwrite_complete_missing
 
     // 3. Missing final and part file performs zero sidecar existence probes.
     let missing_fs = CountingFs::new(MockFileSystem::new());
-    let local = inspect_local_file(&missing_fs, "movie.mkv", 1_000, false).await;
+    let local = inspect_local_file(&missing_fs, &target, 1_000, false).await;
     assert_eq!(local.status, FileStatus::Missing);
     assert!(missing_fs.exists_calls.lock().unwrap().is_empty());
 
@@ -417,7 +421,7 @@ async fn inspect_local_file_short_circuits_probes_for_overwrite_complete_missing
         fingerprint_with_allocated_bytes(500, Some(256)),
     );
     let partial_fs = CountingFs::new(partial_inner);
-    let local = inspect_local_file(&partial_fs, "movie.mkv", 1_000, false).await;
+    let local = inspect_local_file(&partial_fs, &target, 1_000, false).await;
     assert_eq!(local.status, FileStatus::Partial);
     assert_eq!(local.existing_partial_bytes, 256);
     assert_eq!(
@@ -428,4 +432,52 @@ async fn inspect_local_file_short_circuits_probes_for_overwrite_complete_missing
         partial_fs.fingerprint_calls.lock().unwrap().as_slice(),
         &[part_path("movie.mkv")]
     );
+}
+
+#[tokio::test]
+async fn inspect_local_file_reads_rooted_part_and_sidecar_not_cwd() {
+    let cwd_dir = tempfile::tempdir().unwrap();
+    let _cwd = crate::test_support::CurrentDirGuard::set(cwd_dir.path());
+    let root_dir = tempfile::tempdir().unwrap();
+    let file_size = 300_000_u64;
+    let boundaries = mega::mega_chunk_boundaries(file_size);
+
+    let config = DownloadConfig {
+        path: Some(root_dir.path().to_string_lossy().into_owned()),
+        ..DownloadConfig::default()
+    };
+    let http = mega::http_client_builder().unwrap().build().unwrap();
+    let client = mega::Client::builder().build(http).unwrap();
+    let downloader = Downloader::new(client, config);
+    let target = downloader.resolve_output_target("sub/movie.mkv").unwrap();
+    tokio::fs::create_dir_all(target.direct_path().parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::write(
+        target.part_path(),
+        vec![0u8; usize_from_u64(boundaries[0].length)],
+    )
+    .await
+    .unwrap();
+    let sidecar = ResumeSidecar {
+        version: CURRENT_RESUME_SIDECAR_VERSION,
+        file_size,
+        expected_condensed_mac: [9u8; 8],
+        verified_chunks: vec![VerifiedChunkRecord {
+            index: 0,
+            mac: [1u8; 16],
+        }]
+        .into(),
+        part_fingerprint: None,
+    };
+    save_sidecar_atomic(target.sidecar_path(), &sidecar)
+        .await
+        .unwrap();
+
+    let local = downloader
+        .inspect_local_file("sub/movie.mkv", file_size)
+        .await;
+    assert_eq!(local.status, FileStatus::Partial);
+    assert!(local.has_resume_sidecar);
+    assert_eq!(local.verified_resume_bytes, boundaries[0].length);
 }

@@ -171,9 +171,10 @@ async fn run_complete_existing_file_rejects_same_size_corrupt_final_file_test() 
 
     let existing = {
         let node = harness.node();
+        let target = ResolvedOutputTarget::direct(&output_path_string);
         harness
             .downloader
-            .complete_existing_file(node, &output_path_string, &progress)
+            .complete_existing_file(node, &target, &progress)
             .await
             .unwrap()
     };
@@ -185,6 +186,37 @@ async fn run_complete_existing_file_rejects_same_size_corrupt_final_file_test() 
     assert_eq!(tokio::fs::read(&output_path).await.unwrap(), corrupt);
 
     harness.shutdown().await;
+}
+
+#[test]
+fn verify_completed_file_reads_under_download_root_not_cwd() {
+    run_with_large_stack_current_thread_runtime("verify-rooted-file-test", || async {
+        let cwd_dir = tempfile::tempdir().unwrap();
+        let _cwd = crate::test_support::CurrentDirGuard::set(cwd_dir.path());
+        let root_dir = tempfile::tempdir().unwrap();
+        let config = DownloadConfig {
+            path: Some(root_dir.path().to_string_lossy().into_owned()),
+            ..DownloadConfig::default()
+        };
+        let harness = FakeMegaDownloadHarness::new(31, 300_000, config).await;
+        let node = harness.node();
+        let mut plaintext = vec![0u8; usize_from_u64(node.size())];
+        harness.fixture.fill_plaintext(0, &mut plaintext);
+        let rooted_file = root_dir.path().join("nested").join("complete.bin");
+        tokio::fs::create_dir_all(rooted_file.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&rooted_file, &plaintext).await.unwrap();
+
+        let verified = harness
+            .downloader
+            .verify_completed_file(node, "nested/complete.bin")
+            .await
+            .expect("verification should read from download_root rather than CWD");
+        assert_eq!(verified.bytes, node.size());
+
+        harness.shutdown().await;
+    });
 }
 
 use proptest::prelude::*;
