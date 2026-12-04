@@ -9,7 +9,7 @@ use crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event};
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 use thiserror::Error;
 use tokio::sync::mpsc;
 
@@ -185,7 +185,6 @@ impl Drop for TerminalGuard {
 }
 
 pub struct TerminalPanicHookGuard {
-    _lock: MutexGuard<'static, ()>,
     previous_hook: Option<Arc<PanicHook>>,
     active: Arc<AtomicBool>,
 }
@@ -208,7 +207,7 @@ impl TerminalPanicHookGuard {
     }
 
     pub(crate) fn install_with_cleanup(cleanup: Arc<dyn Fn() + Send + Sync + 'static>) -> Self {
-        let lock = TERMINAL_PANIC_HOOK_LOCK
+        let _lock = TERMINAL_PANIC_HOOK_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous_hook = Arc::new(PanicHook(panic::take_hook()));
@@ -222,7 +221,6 @@ impl TerminalPanicHookGuard {
             previous_for_hook.call(info);
         }));
         Self {
-            _lock: lock,
             previous_hook: Some(previous_hook),
             active,
         }
@@ -239,6 +237,9 @@ impl Drop for TerminalPanicHookGuard {
             self.previous_hook.take();
             return;
         }
+        let _lock = TERMINAL_PANIC_HOOK_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         drop(panic::take_hook());
         if let Some(previous_hook) = self.previous_hook.take().and_then(Arc::into_inner) {
             panic::set_hook(previous_hook.0);

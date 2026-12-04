@@ -364,10 +364,6 @@ impl App {
         })
     }
 
-    #[expect(
-        clippy::future_not_send,
-        reason = "The local API server owns TUI state that intentionally stays on the terminal thread"
-    )]
     pub(crate) async fn start_api_server(
         &self,
         host: String,

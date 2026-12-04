@@ -31,13 +31,27 @@ const PACKAGE_REVERIFY_CONCURRENCY: usize = 4;
 const VERIFICATION_PROGRESS_EVENT_BYTES: u64 = 8 * 1024 * 1024;
 
 pub fn schedule_resume_artifact_delete(path: &str) {
-    if let Err(error) = crate::download::delete_resume_artifacts_sync(path) {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        let path = path.to_string();
+        handle.spawn_blocking(move || {
+            if let Err(error) = crate::download::delete_resume_artifacts_sync(&path) {
+                log::warn!("Failed to delete resume artifacts for {path}: {error}");
+            }
+        });
+    } else if let Err(error) = crate::download::delete_resume_artifacts_sync(path) {
         log::warn!("Failed to delete resume artifacts for {path}: {error}");
     }
 }
 
 pub fn schedule_output_artifact_delete(path: &str) {
-    if let Err(error) = crate::download::delete_output_artifact_sync(path) {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        let path = path.to_string();
+        handle.spawn_blocking(move || {
+            if let Err(error) = crate::download::delete_output_artifact_sync(&path) {
+                log::warn!("Failed to delete output artifact {path}: {error}");
+            }
+        });
+    } else if let Err(error) = crate::download::delete_output_artifact_sync(path) {
         log::warn!("Failed to delete output artifact {path}: {error}");
     }
 }
@@ -695,13 +709,21 @@ pub(super) async fn run_download(channels: DownloadChannels, config: DownloadCon
                     &runtime,
                     &mut scheduler,
                     &tx,
+                    &task_cancellation,
                 )
                 .await
                 {
                     break;
                 }
-                if !start_pending_downloads(&runtime, &mut scheduler, &tx, &token_tx, &pause_rx)
-                    .await
+                if !start_pending_downloads(
+                    &runtime,
+                    &mut scheduler,
+                    &tx,
+                    &token_tx,
+                    &pause_rx,
+                    &task_cancellation,
+                )
+                .await
                 {
                     break;
                 }
@@ -713,11 +735,19 @@ pub(super) async fn run_download(channels: DownloadChannels, config: DownloadCon
                     &mut scheduler,
                     &tx,
                     &mut url_rx,
+                    &task_cancellation,
                 ).await {
                     break;
                 }
-                if !start_pending_downloads(&runtime, &mut scheduler, &tx, &token_tx, &pause_rx)
-                    .await
+                if !start_pending_downloads(
+                    &runtime,
+                    &mut scheduler,
+                    &tx,
+                    &token_tx,
+                    &pause_rx,
+                    &task_cancellation,
+                )
+                .await
                 {
                     break;
                 }
@@ -732,6 +762,7 @@ pub(super) async fn run_download(channels: DownloadChannels, config: DownloadCon
                         &mut scheduler,
                         &tx,
                         &mut url_rx,
+                        &task_cancellation,
                     ).await {
                         break;
                     }
@@ -741,6 +772,7 @@ pub(super) async fn run_download(channels: DownloadChannels, config: DownloadCon
                         &tx,
                         &token_tx,
                         &pause_rx,
+                        &task_cancellation,
                     )
                     .await
                     {
@@ -771,14 +803,18 @@ async fn handle_download_request_batch(
     runtime: &DownloadRuntime,
     scheduler: &mut SchedulerState,
     tx: &DownloadEventSender,
+    task_cancellation: &CancellationToken,
 ) -> bool {
     let mut pending = VecDeque::from([first_request]);
     loop {
+        if task_cancellation.is_cancelled() {
+            return false;
+        }
         drain_ready_requests(&mut pending, url_rx);
         let Some(request) = pending.pop_front() else {
             return true;
         };
-        if !handle_download_request(request, runtime, scheduler, tx).await {
+        if !handle_download_request(request, runtime, scheduler, tx, task_cancellation).await {
             return false;
         }
     }
@@ -789,9 +825,19 @@ async fn flush_ready_download_requests(
     scheduler: &mut SchedulerState,
     tx: &DownloadEventSender,
     url_rx: &mut mpsc::Receiver<DownloadRequest>,
+    task_cancellation: &CancellationToken,
 ) -> bool {
     while let Ok(request) = url_rx.try_recv() {
-        if !handle_download_request_batch(request, url_rx, runtime, scheduler, tx).await {
+        if !handle_download_request_batch(
+            request,
+            url_rx,
+            runtime,
+            scheduler,
+            tx,
+            task_cancellation,
+        )
+        .await
+        {
             return false;
         }
     }
@@ -841,7 +887,11 @@ async fn handle_download_request(
     runtime: &DownloadRuntime,
     scheduler: &mut SchedulerState,
     tx: &DownloadEventSender,
+    task_cancellation: &CancellationToken,
 ) -> bool {
+    if task_cancellation.is_cancelled() {
+        return false;
+    }
     match request {
         DownloadRequest::SubmitUrl { .. } | DownloadRequest::ResumeFileIds { .. } => {
             queue_download_request_events(&request, tx);
@@ -852,8 +902,12 @@ async fn handle_download_request(
                 &runtime.http,
                 &runtime.dlc_cache,
                 tx,
+                task_cancellation,
             )
             .await;
+            if task_cancellation.is_cancelled() {
+                return false;
+            }
             let collected = collect_batch(&resolved, &runtime.downloader, tx).await;
             let collected = scheduler.register_resolved_batch(collected);
             collected.emit_events(tx);
@@ -864,8 +918,9 @@ async fn handle_download_request(
             target: VerificationTarget::Resume,
             files,
         } => {
-            handle_reverify_request(source_url, files, runtime, scheduler, tx).await;
-            true
+            handle_reverify_request(source_url, files, runtime, scheduler, tx, task_cancellation)
+                .await;
+            !task_cancellation.is_cancelled()
         }
         DownloadRequest::VerifyFiles {
             source_url,
@@ -873,8 +928,16 @@ async fn handle_download_request(
             files,
         } => {
             let (file_ids, operation_ids) = split_verify_requests(files);
-            verify_completed_files(source_url, file_ids, operation_ids, runtime, tx).await;
-            true
+            verify_completed_files(
+                source_url,
+                file_ids,
+                operation_ids,
+                runtime,
+                tx,
+                task_cancellation,
+            )
+            .await;
+            !task_cancellation.is_cancelled()
         }
         DownloadRequest::SyncPendingOrder { file_ids } => {
             scheduler.sync_pending_order(file_ids);
@@ -903,6 +966,7 @@ async fn handle_reverify_request(
     runtime: &DownloadRuntime,
     scheduler: &mut SchedulerState,
     tx: &DownloadEventSender,
+    task_cancellation: &CancellationToken,
 ) {
     queue_download_request_events(
         &DownloadRequest::VerifyFiles {
@@ -939,8 +1003,15 @@ async fn handle_reverify_request(
         .map(|download| download.file_id.clone())
         .collect::<Vec<_>>();
     scheduler.mark_resume_priority_file_ids(&paused_ids);
-    let reverified =
-        reverify_resume_files(source_url, file_ids.clone(), operation_ids, runtime, tx).await;
+    let reverified = reverify_resume_files(
+        source_url,
+        file_ids.clone(),
+        operation_ids,
+        runtime,
+        tx,
+        task_cancellation,
+    )
+    .await;
     let reverified_ids = reverified.keys().cloned().collect::<HashSet<_>>();
     scheduler.clear_resume_priority_file_ids(
         paused
@@ -964,6 +1035,7 @@ async fn resolve_download_requests(
     http: &Arc<reqwest::Client>,
     dlc_cache: &Arc<DlcKeyCache>,
     tx: &DownloadEventSender,
+    task_cancellation: &CancellationToken,
 ) -> Vec<FetchedNodeSet> {
     resolve_download_requests_with_fetch(
         requests,
@@ -971,6 +1043,7 @@ async fn resolve_download_requests(
         http,
         dlc_cache,
         tx,
+        task_cancellation,
         |source| async move { fetch_node_set(&source, http).await },
     )
     .await
@@ -982,6 +1055,7 @@ async fn resolve_download_requests_with_fetch<F, Fut>(
     http: &Arc<reqwest::Client>,
     dlc_cache: &Arc<DlcKeyCache>,
     tx: &DownloadEventSender,
+    task_cancellation: &CancellationToken,
     fetch: F,
 ) -> Vec<FetchedNodeSet>
 where
@@ -1031,19 +1105,25 @@ where
 
     let mut resolved = Vec::new();
     for (submitted_url, (file_ids, attempt_ids, emit_url_resolved)) in by_source {
-        let sources = resolve_submitted_url(&submitted_url, http, dlc_cache, tx).await;
+        let sources = tokio::select! {
+            () = task_cancellation.cancelled() => break,
+            sources = resolve_submitted_url(&submitted_url, http, dlc_cache, tx) => sources,
+        };
         for source in sources {
             let requested_files = file_ids.clone();
             let requested_attempt_ids = attempt_ids.clone();
-            let nodes = match fetch(source.clone()).await {
-                Ok(nodes) => Some(nodes),
-                Err(error) => {
-                    let _ = tx.send(DownloadEvent::ScopeError {
-                        scope: super::event::ErrorScope::SourceUrl(source.source_url.clone()),
-                        error,
-                    });
-                    None
-                }
+            let nodes = tokio::select! {
+                () = task_cancellation.cancelled() => return resolved,
+                result = fetch(source.clone()) => match result {
+                    Ok(nodes) => Some(nodes),
+                    Err(error) => {
+                        let _ = tx.send(DownloadEvent::ScopeError {
+                            scope: super::event::ErrorScope::SourceUrl(source.source_url.clone()),
+                            error,
+                        });
+                        None
+                    }
+                },
             };
             resolved.push(FetchedNodeSet {
                 resolved: source,
@@ -1189,6 +1269,10 @@ async fn collect_verification_items(
     (requested, matched, items)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Verification batching coordinates target resolution, concurrency, progress, cancellation, and result emission"
+)]
 async fn run_verification_batch<T, F, Fut>(
     source_url: String,
     file_ids: Vec<FileId>,
@@ -1196,6 +1280,7 @@ async fn run_verification_batch<T, F, Fut>(
     target: VerificationTarget,
     runtime: &DownloadRuntime,
     tx: &DownloadEventSender,
+    task_cancellation: &CancellationToken,
     run_item: F,
 ) -> Vec<Option<T>>
 where
@@ -1214,35 +1299,48 @@ where
         + 'static,
     Fut: Future<Output = Result<Option<T>, (String, crate::Error)>> + Send,
 {
-    let (requested, matched, items) =
-        collect_verification_items(&source_url, file_ids, target, runtime, tx).await;
+    let (requested, matched, items) = tokio::select! {
+        () = task_cancellation.cancelled() => return Vec::new(),
+        collected = collect_verification_items(&source_url, file_ids, target, runtime, tx) => collected,
+    };
 
     let operation_ids = Arc::new(operation_ids);
     let operation_ids_for_items = Arc::clone(&operation_ids);
     let downloader = Arc::clone(&runtime.downloader);
     let tx_for_items = tx.clone();
-    let results =
-        for_each_verification_item(items, PACKAGE_REVERIFY_CONCURRENCY, move |(id, item)| {
+    let item_cancellation = task_cancellation.clone();
+    let results = tokio::select! {
+        () = task_cancellation.cancelled() => return Vec::new(),
+        results = for_each_verification_item(items, PACKAGE_REVERIFY_CONCURRENCY, move |(id, item)| {
             let downloader = Arc::clone(&downloader);
             let tx = tx_for_items.clone();
             let operation_ids = Arc::clone(&operation_ids_for_items);
             let run_item = run_item.clone();
+            let item_cancellation = item_cancellation.clone();
             async move {
+                if item_cancellation.is_cancelled() {
+                    return None;
+                }
                 let operation_id = operation_ids.get(&id).copied();
                 let progress = Arc::new(VerificationProgress::with_operation(
                     tx.clone(),
                     id.clone(),
                     operation_id,
                 ));
-                let outcome = run_item(
-                    downloader,
-                    id.clone(),
-                    item,
-                    operation_id,
-                    tx.clone(),
-                    Arc::clone(&progress),
-                )
-                .await;
+                let outcome = tokio::select! {
+                    () = item_cancellation.cancelled() => {
+                        progress.flush_pending();
+                        return None;
+                    }
+                    outcome = run_item(
+                        downloader,
+                        id.clone(),
+                        item,
+                        operation_id,
+                        tx.clone(),
+                        Arc::clone(&progress),
+                    ) => outcome,
+                };
                 progress.flush_pending();
                 match outcome {
                     Ok(value) => value,
@@ -1264,8 +1362,8 @@ where
                     }
                 }
             }
-        })
-        .await;
+        }) => results,
+    };
 
     let (empty_prefix, missing_error, completed_flag) = match target {
         VerificationTarget::Completed => (
@@ -1308,6 +1406,7 @@ async fn verify_completed_files(
     operation_ids: HashMap<FileId, VerificationOperationId>,
     runtime: &DownloadRuntime,
     tx: &DownloadEventSender,
+    task_cancellation: &CancellationToken,
 ) {
     let _ = run_verification_batch(
         source_url,
@@ -1316,6 +1415,7 @@ async fn verify_completed_files(
         VerificationTarget::Completed,
         runtime,
         tx,
+        task_cancellation,
         |downloader, id, item, operation_id, tx, progress| async move {
             let result = downloader
                 .verify_completed_file_with_progress(
@@ -1347,6 +1447,7 @@ async fn reverify_resume_files(
     operation_ids: HashMap<FileId, VerificationOperationId>,
     runtime: &DownloadRuntime,
     tx: &DownloadEventSender,
+    task_cancellation: &CancellationToken,
 ) -> HashMap<FileId, crate::ResumeReverify> {
     run_verification_batch(
         source_url,
@@ -1355,6 +1456,7 @@ async fn reverify_resume_files(
         VerificationTarget::Resume,
         runtime,
         tx,
+        task_cancellation,
         |downloader, id, item, operation_id, tx, progress| async move {
             match downloader
                 .reverify_resume_file_with_progress(&item.node, &item.path, Some(progress.as_ref()))
@@ -1439,8 +1541,9 @@ async fn start_pending_downloads(
     event_tx: &DownloadEventSender,
     token_tx: &mpsc::Sender<TokenMessage>,
     pause_rx: &watch::Receiver<bool>,
+    task_cancellation: &CancellationToken,
 ) -> bool {
-    if *pause_rx.borrow() {
+    if *pause_rx.borrow() || task_cancellation.is_cancelled() {
         return true;
     }
 
@@ -1457,15 +1560,21 @@ async fn start_pending_downloads(
         if !scheduler.claim_download(&file_id) {
             continue;
         }
-        let cancel_token =
-            match register_download_token(file_id.clone(), item.attempt_id, token_tx).await {
-                Ok(cancel_token) => cancel_token,
-                Err(error) => {
-                    scheduler.release_download_claim(file_id);
-                    log::warn!("Unable to register download cancellation token: {error}");
-                    return false;
-                }
-            };
+        let cancel_token = match register_download_token(
+            file_id.clone(),
+            item.attempt_id,
+            token_tx,
+            task_cancellation,
+        )
+        .await
+        {
+            Ok(cancel_token) => cancel_token,
+            Err(error) => {
+                scheduler.release_download_claim(file_id);
+                log::warn!("Unable to register download cancellation token: {error}");
+                return false;
+            }
+        };
         let attempt_id = item.attempt_id;
         let task_id = spawn_file_download(
             &mut scheduler.join_set,
@@ -1486,8 +1595,9 @@ async fn register_download_token(
     file_id: FileId,
     attempt_id: DownloadAttemptId,
     token_tx: &mpsc::Sender<TokenMessage>,
+    task_cancellation: &CancellationToken,
 ) -> Result<CancellationToken, mpsc::error::SendError<TokenMessage>> {
-    let cancel_token = CancellationToken::new();
+    let cancel_token = task_cancellation.child_token();
     token_tx
         .send(TokenMessage {
             file_id,

@@ -36,13 +36,22 @@ fn handle_terminal_input(
     outcome
 }
 
-fn finish_interactive_shutdown_if_ready(app: &mut App, shutting_down: &mut bool) -> bool {
+fn begin_interactive_shutdown(app: &mut App, shutting_down: &mut bool) -> bool {
     if app.should_quit && !*shutting_down {
         *shutting_down = true;
         app.drain_token_messages();
         app.skip_all_shutdown_verifications();
         let _waiting = app.begin_shutdown();
         app.clear_shutdown_pending();
+        return true;
+    }
+
+    false
+}
+
+#[cfg(test)]
+fn finish_interactive_shutdown_if_ready(app: &mut App, shutting_down: &mut bool) -> bool {
+    if begin_interactive_shutdown(app, shutting_down) {
         app.sync_session_for_shutdown();
         return true;
     }
@@ -92,10 +101,6 @@ pub async fn wait_for_shutdown_signal() {
     }
 }
 
-#[expect(
-    clippy::future_not_send,
-    reason = "Terminal rendering and input state remain on the current task"
-)]
 pub async fn run_interactive_tui(
     app: &mut App,
     download_rx: &mut mpsc::Receiver<DownloadEvent>,
@@ -224,7 +229,8 @@ async fn run_interactive_tui_loop(
                 dashboard_dirty = false;
             }
 
-            if finish_interactive_shutdown_if_ready(app, &mut shutting_down) {
+            if begin_interactive_shutdown(app, &mut shutting_down) {
+                app.sync_session_for_shutdown_async().await;
                 drain_late_shutdown_tokens(app).await;
                 app.await_download_task_stop(INTERACTIVE_SHUTDOWN_GRACE_PERIOD)
                     .await;
@@ -235,6 +241,7 @@ async fn run_interactive_tui_loop(
     }
     .await;
 
+    drop(input_rx);
     let operation = loop_result.and_then(|()| terminal.show_cursor());
     finish_terminal_lifecycle(operation, terminal_guard)
 }

@@ -177,6 +177,7 @@ async fn persist_revalidated_sidecar_writes_verified_chunks_and_current_fingerpr
         &TokioFileSystem::new(),
         &sidecar_path,
         &part_path,
+        None,
         file_size,
         expected_condensed_mac,
         &validation,

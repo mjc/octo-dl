@@ -398,14 +398,11 @@ pub fn dashboard_state_to_postcard(
     postcard::to_stdvec(state)
 }
 
-#[expect(
-    clippy::struct_field_names,
-    reason = "Field names mirror the dashboard JSON contract"
-)]
 pub struct DashboardChrome<'a> {
     pub url_input: &'a str,
     pub url_input_cursor: usize,
     pub url_input_active: bool,
+    pub status_override: Option<&'a str>,
 }
 
 impl DashboardChrome<'_> {
@@ -415,6 +412,7 @@ impl DashboardChrome<'_> {
             url_input: "",
             url_input_cursor: 0,
             url_input_active: false,
+            status_override: None,
         }
     }
 }

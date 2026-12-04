@@ -944,12 +944,12 @@ impl App {
                 }
             }
         }
-        self.flush_session_persistence();
         self.download_task.request_stop();
         self.await_download_task_stop(shutdown_timeout).await;
         while let Ok(event) = download_rx.try_recv() {
             self.handle_download_event(event);
         }
+        self.sync_session_for_shutdown_async().await;
     }
 }
 

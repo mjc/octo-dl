@@ -514,6 +514,7 @@ pub(super) fn draw_interactive_dashboard(frame: &mut Frame, app: &mut App) {
         url_input: app.url_input.value(),
         url_input_cursor: app.url_input.cursor(),
         url_input_active: app.url_input_active,
+        status_override: None,
     };
     draw_dashboard_view(frame, app, &chrome, &layout, viewport);
 }
@@ -654,10 +655,11 @@ fn draw_dashboard_view<V: DashboardView + ?Sized>(
 
     draw_dashboard_list_view(frame, view, viewport, layout.list);
 
-    let status_line = Paragraph::new(Line::from(dashboard_status_line_view(
+    let status_line = Paragraph::new(Line::from(dashboard_status_line_view_with_override(
         view,
         layout.status.width,
         viewport.selected,
+        chrome.status_override,
     )))
     .style(Style::default().fg(Color::White));
     frame.render_widget(status_line, layout.status);
@@ -1620,10 +1622,20 @@ pub(super) fn status_spans(segments: Vec<StatusSegment>) -> Vec<Span<'static>> {
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn dashboard_status_line_view<V: DashboardView + ?Sized>(
     view: &V,
     width: u16,
     selected: Option<usize>,
+) -> Vec<Span<'static>> {
+    dashboard_status_line_view_with_override(view, width, selected, None)
+}
+
+pub(super) fn dashboard_status_line_view_with_override<V: DashboardView + ?Sized>(
+    view: &V,
+    width: u16,
+    selected: Option<usize>,
+    status_override: Option<&str>,
 ) -> Vec<Span<'static>> {
     let counts = view.activity_counts();
     let totals = view.totals();
@@ -1632,7 +1644,7 @@ pub(super) fn dashboard_status_line_view<V: DashboardView + ?Sized>(
         width,
         view.authenticated(),
         view.logging_in(),
-        view.status(),
+        status_override.unwrap_or_else(|| view.status()),
         counts.file_count == 0,
         counts.file_count,
         totals.files_total,

@@ -1,9 +1,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+#[cfg(test)]
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::fs::FileFingerprint;
 
@@ -37,9 +36,29 @@ struct SidecarWriteRequest {
     allow_equal: bool,
 }
 
-enum SidecarWriterCommand {
-    Persist(SidecarWriteRequest),
-    Finish,
+#[derive(Default)]
+struct CoalescingQueue {
+    pending: Option<SidecarWriteRequest>,
+    finish_requested: bool,
+    abort_requested: bool,
+}
+
+impl CoalescingQueue {
+    fn push(&mut self, request: SidecarWriteRequest) {
+        if self.finish_requested || self.abort_requested {
+            return;
+        }
+        let replace = match &self.pending {
+            None => true,
+            Some(existing) => {
+                request.generation > existing.generation
+                    || (request.allow_equal && request.generation == existing.generation)
+            }
+        };
+        if replace {
+            self.pending = Some(request);
+        }
+    }
 }
 
 struct SidecarWriterWorker {
@@ -50,7 +69,7 @@ struct SidecarWriterWorker {
     persist_event_tx: PersistEventTx,
     #[cfg(test)]
     failure_injection: Option<SidecarFailureInjection>,
-    abort_requested: Arc<AtomicBool>,
+    queue: Arc<(Mutex<CoalescingQueue>, Condvar)>,
     failure: Arc<Mutex<Option<io::Error>>>,
 }
 
@@ -60,7 +79,7 @@ impl SidecarWriterWorker {
         part_path: PathBuf,
         #[cfg(test)] persist_event_tx: PersistEventTx,
         #[cfg(test)] failure_injection: Option<SidecarFailureInjection>,
-        abort_requested: Arc<AtomicBool>,
+        queue: Arc<(Mutex<CoalescingQueue>, Condvar)>,
         failure: Arc<Mutex<Option<io::Error>>>,
     ) -> Self {
         Self {
@@ -71,7 +90,7 @@ impl SidecarWriterWorker {
             persist_event_tx,
             #[cfg(test)]
             failure_injection,
-            abort_requested,
+            queue,
             failure,
         }
     }
@@ -140,50 +159,67 @@ impl SidecarWriterWorker {
         true
     }
 
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "The worker thread receives sole ownership of its writer state"
-    )]
-    fn run(mut self, rx: mpsc::Receiver<SidecarWriterCommand>) {
-        while let Ok(command) = rx.recv() {
-            if self.abort_requested.load(Ordering::Relaxed) {
-                break;
-            }
-            match command {
-                SidecarWriterCommand::Persist(request) => {
-                    #[cfg(test)]
-                    if let Err(error) = super::sidecar_store::inject_failure(
-                        self.failure_injection.as_ref(),
-                        SidecarFailurePoint::WorkerDisconnect,
-                    ) {
-                        let mut failure = self
-                            .failure
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if failure.is_none() {
-                            *failure = Some(error);
-                        }
-                        drop(failure);
-                        return;
-                    }
-                    if !self.persist_snapshot(
-                        request.generation,
-                        request.snapshot,
-                        request.allow_equal,
-                    ) {
-                        break;
-                    }
+    fn run(mut self) {
+        loop {
+            let request = {
+                let (lock, condvar) = &*self.queue;
+                let guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut guard = condvar
+                    .wait_while(guard, |queue| {
+                        queue.pending.is_none() && !queue.finish_requested && !queue.abort_requested
+                    })
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if guard.abort_requested {
+                    break;
                 }
-                SidecarWriterCommand::Finish => break,
+                if let Some(request) = guard.pending.take() {
+                    request
+                } else {
+                    // `finish_requested` is set and `pending` is empty.
+                    break;
+                }
+            };
+            #[cfg(test)]
+            if let Err(error) = super::sidecar_store::inject_failure(
+                self.failure_injection.as_ref(),
+                SidecarFailurePoint::WorkerDisconnect,
+            ) {
+                let mut failure = self
+                    .failure
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if failure.is_none() {
+                    *failure = Some(error);
+                }
+                drop(failure);
+                let mut queue = self
+                    .queue
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                queue.abort_requested = true;
+                drop(queue);
+                return;
+            }
+            if !self.persist_snapshot(request.generation, request.snapshot, request.allow_equal) {
+                let mut queue = self
+                    .queue
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                queue.abort_requested = true;
+                drop(queue);
+                break;
             }
         }
     }
 }
 
 pub(super) struct LazySidecarWriter {
-    tx: Mutex<Option<Sender<SidecarWriterCommand>>>,
+    queue: Arc<(Mutex<CoalescingQueue>, Condvar)>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
-    abort_requested: Arc<AtomicBool>,
     failure: Arc<Mutex<Option<io::Error>>>,
     #[cfg(test)]
     persist_event_rx: PersistEventRx,
@@ -219,14 +255,13 @@ impl LazySidecarWriter {
         part_path: PathBuf,
         #[cfg(test)] failure_injection: Option<SidecarFailureInjection>,
     ) -> io::Result<Self> {
-        let (tx, rx) = mpsc::channel();
-        let abort_requested = Arc::new(AtomicBool::new(false));
+        let queue = Arc::new((Mutex::new(CoalescingQueue::default()), Condvar::new()));
         let failure = Arc::new(Mutex::new(None));
         #[cfg(test)]
         let (persist_event_tx, persist_event_rx) = mpsc::channel();
         #[cfg(test)]
         let persist_event_rx = Arc::new(Mutex::new(persist_event_rx));
-        let worker_abort_requested = Arc::clone(&abort_requested);
+        let worker_queue = Arc::clone(&queue);
         let worker_failure = Arc::clone(&failure);
         let worker = std::thread::Builder::new()
             // Keep user-controlled paths out of the OS thread name. In
@@ -240,15 +275,14 @@ impl LazySidecarWriter {
                     persist_event_tx,
                     #[cfg(test)]
                     failure_injection,
-                    worker_abort_requested,
+                    worker_queue,
                     worker_failure,
                 )
-                .run(rx);
+                .run();
             })?;
         Ok(Self {
-            tx: Mutex::new(Some(tx)),
+            queue,
             worker: Mutex::new(Some(worker)),
-            abort_requested,
             failure,
             #[cfg(test)]
             persist_event_rx,
@@ -266,24 +300,16 @@ impl LazySidecarWriter {
         snapshot: ResumeSidecar,
         allow_equal: bool,
     ) {
-        let tx = self
-            .tx
+        self.queue
+            .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let Some(tx) = tx else {
-            return;
-        };
-        if tx
-            .send(SidecarWriterCommand::Persist(SidecarWriteRequest {
+            .push(SidecarWriteRequest {
                 generation,
                 snapshot,
                 allow_equal,
-            }))
-            .is_err()
-        {
-            log::warn!("Failed to queue resume sidecar write");
-        }
+            });
+        self.queue.1.notify_one();
     }
 
     pub(super) fn persist_verified_snapshot(
@@ -307,17 +333,24 @@ impl LazySidecarWriter {
             SidecarWriterShutdown::Abort => true,
             SidecarWriterShutdown::Flush => false,
         };
-        if abort {
-            self.abort_requested.store(true, Ordering::Relaxed);
-        }
-        if let Some(tx) = self
-            .tx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            && !abort
-            && tx.send(SidecarWriterCommand::Finish).is_err()
-        {
+        let exited_early = {
+            let mut queue = self
+                .queue
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let already_aborted = queue.abort_requested;
+            if abort {
+                queue.abort_requested = true;
+                queue.pending = None;
+            } else {
+                queue.finish_requested = true;
+            }
+            drop(queue);
+            self.queue.1.notify_all();
+            !abort && already_aborted
+        };
+        if exited_early {
             let mut failure = self
                 .failure
                 .lock()
@@ -325,7 +358,7 @@ impl LazySidecarWriter {
             if failure.is_none() {
                 *failure = Some(io::Error::new(
                     io::ErrorKind::BrokenPipe,
-                    "queue sidecar writer finish command",
+                    "sidecar writer worker exited before flush",
                 ));
             }
         }
@@ -346,7 +379,33 @@ impl LazySidecarWriter {
                 }
             }
         }
-        self.failure.lock().unwrap().take().map_or(Ok(()), Err)
+        self.failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .map_or(Ok(()), Err)
+    }
+}
+
+impl Drop for LazySidecarWriter {
+    fn drop(&mut self) {
+        let mut queue = self
+            .queue
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        queue.abort_requested = true;
+        queue.pending = None;
+        self.queue.1.notify_all();
+        drop(queue);
+        let worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(worker) = worker {
+            let _ = worker.join();
+        }
     }
 }
 

@@ -41,13 +41,33 @@ struct SaveWorkerContext<'a> {
     last_save_result: &'a mut Option<Result<DurableSaveAck, SessionFlushError>>,
 }
 
+enum FlushReply {
+    #[cfg(test)]
+    Sync(mpsc::Sender<Result<Option<DurableSaveAck>, SessionFlushError>>),
+    Async(tokio::sync::oneshot::Sender<Result<Option<DurableSaveAck>, SessionFlushError>>),
+}
+
+impl FlushReply {
+    fn send(self, result: Result<Option<DurableSaveAck>, SessionFlushError>) {
+        match self {
+            #[cfg(test)]
+            Self::Sync(tx) => {
+                let _ = tx.send(result);
+            }
+            Self::Async(tx) => {
+                let _ = tx.send(result);
+            }
+        }
+    }
+}
+
 enum SessionPersistenceRequest {
     Save {
         session: Box<SessionSnapshot>,
         path: PathBuf,
     },
     Remove(PathBuf),
-    Flush(mpsc::Sender<Result<Option<DurableSaveAck>, SessionFlushError>>),
+    Flush(FlushReply),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,8 +121,9 @@ pub enum SessionPersistenceError {
 }
 
 pub struct SessionPersistence {
-    request_tx: mpsc::Sender<SessionPersistenceRequest>,
-    error_rx: mpsc::Receiver<SessionPersistenceError>,
+    request_tx: std::sync::Mutex<Option<mpsc::Sender<SessionPersistenceRequest>>>,
+    worker: std::sync::Mutex<Option<thread::JoinHandle<()>>>,
+    error_rx: std::sync::Mutex<mpsc::Receiver<SessionPersistenceError>>,
     #[cfg(test)]
     save_call_count: SaveCallCount,
     #[cfg(test)]
@@ -123,7 +144,7 @@ impl SessionPersistence {
         let save_event_rx = Arc::new(Mutex::new(save_event_rx));
 
         let startup_error_tx = error_tx.clone();
-        let worker = thread::Builder::new()
+        let worker = match thread::Builder::new()
             .name("octo-session-persistence".to_string())
             .spawn(move || {
                 session_persistence_worker(
@@ -138,14 +159,18 @@ impl SessionPersistence {
                     #[cfg(not(test))]
                     (),
                 );
-            });
-        if let Err(error) = worker {
-            let _ = startup_error_tx.send(SessionPersistenceError::WorkerStart(error));
-        }
+            }) {
+            Ok(handle) => Some(handle),
+            Err(error) => {
+                let _ = startup_error_tx.send(SessionPersistenceError::WorkerStart(error));
+                None
+            }
+        };
 
         Self {
-            request_tx,
-            error_rx,
+            request_tx: std::sync::Mutex::new(Some(request_tx)),
+            worker: std::sync::Mutex::new(worker),
+            error_rx: std::sync::Mutex::new(error_rx),
             #[cfg(test)]
             save_call_count,
             #[cfg(test)]
@@ -153,48 +178,72 @@ impl SessionPersistence {
         }
     }
 
+    fn send_request(&self, request: SessionPersistenceRequest) -> bool {
+        let tx = self
+            .request_tx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        tx.is_some_and(|tx| tx.send(request).is_ok())
+    }
+
     pub(crate) fn save(&self, session: SessionSnapshot, path: PathBuf) {
-        let _ = self.request_tx.send(SessionPersistenceRequest::Save {
+        let _ = self.send_request(SessionPersistenceRequest::Save {
             session: Box::new(session),
             path,
         });
     }
 
     pub(crate) fn remove(&self, path: PathBuf) {
-        let _ = self
-            .request_tx
-            .send(SessionPersistenceRequest::Remove(path));
+        let _ = self.send_request(SessionPersistenceRequest::Remove(path));
     }
 
+    fn unavailable_flush_error(message: &str) -> SessionFlushError {
+        SessionFlushError {
+            id: "unknown".to_string(),
+            path: PathBuf::new(),
+            message: message.to_string(),
+            source: None,
+        }
+    }
+
+    pub(super) async fn flush_async(&self) -> Result<Option<DurableSaveAck>, SessionFlushError> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if !self.send_request(SessionPersistenceRequest::Flush(FlushReply::Async(tx))) {
+            return Err(Self::unavailable_flush_error(
+                "session persistence worker is unavailable",
+            ));
+        }
+        rx.await.unwrap_or_else(|_| {
+            Err(Self::unavailable_flush_error(
+                "session persistence worker stopped before acknowledging flush",
+            ))
+        })
+    }
+
+    #[cfg(test)]
     pub(super) fn flush(&self) -> Result<Option<DurableSaveAck>, SessionFlushError> {
         let (tx, rx) = mpsc::channel();
-        if self
-            .request_tx
-            .send(SessionPersistenceRequest::Flush(tx))
-            .is_ok()
-        {
+        if self.send_request(SessionPersistenceRequest::Flush(FlushReply::Sync(tx))) {
             rx.recv().unwrap_or_else(|_| {
-                Err(SessionFlushError {
-                    id: "unknown".to_string(),
-                    path: PathBuf::new(),
-                    message: "session persistence worker stopped before acknowledging flush"
-                        .to_string(),
-                    source: None,
-                })
+                Err(Self::unavailable_flush_error(
+                    "session persistence worker stopped before acknowledging flush",
+                ))
             })
         } else {
-            Err(SessionFlushError {
-                id: "unknown".to_string(),
-                path: PathBuf::new(),
-                message: "session persistence worker is unavailable".to_string(),
-                source: None,
-            })
+            Err(Self::unavailable_flush_error(
+                "session persistence worker is unavailable",
+            ))
         }
     }
 
     pub(crate) fn drain_errors(&self) -> Vec<SessionPersistenceError> {
+        let error_rx = self
+            .error_rx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut errors = Vec::new();
-        while let Ok(error) = self.error_rx.try_recv() {
+        while let Ok(error) = error_rx.try_recv() {
             errors.push(error);
         }
         errors
@@ -213,6 +262,25 @@ impl SessionPersistence {
     #[cfg(test)]
     fn save_event_listener(&self) -> SaveEventRx {
         self.save_event_rx.clone()
+    }
+}
+
+impl Drop for SessionPersistence {
+    fn drop(&mut self) {
+        self.request_tx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(worker) = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            && worker.thread().id() != thread::current().id()
+            && let Err(error) = worker.join()
+        {
+            log::error!("Session persistence worker panicked: {error:?}");
+        }
     }
 }
 
@@ -264,7 +332,7 @@ fn session_persistence_worker(
                 let result = last_save_result
                     .take()
                     .map_or(Ok(None), |result| result.map(Some));
-                let _ = done_tx.send(result);
+                done_tx.send(result);
             }
         }
     }
@@ -320,7 +388,7 @@ fn persist_latest_save_from(
                     .last_save_result
                     .take()
                     .map_or(Ok(None), |result| result.map(Some));
-                let _ = done_tx.send(result);
+                done_tx.send(result);
                 return None;
             }
             Ok(request) => {

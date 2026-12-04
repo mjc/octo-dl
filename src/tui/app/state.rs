@@ -875,7 +875,7 @@ impl App {
         self.save_session(session);
     }
 
-    pub(crate) fn sync_session_for_shutdown(&mut self) {
+    fn prepare_session_sync_for_shutdown(&mut self) {
         self.refresh_session_from_core_state();
         let visible: HashSet<String> = self
             .iter_visible_files()
@@ -887,7 +887,17 @@ impl App {
         if let Some(Err(error)) = mutation {
             self.set_alert_status(format!("Cannot update session for shutdown: {error}"));
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sync_session_for_shutdown(&mut self) {
+        self.prepare_session_sync_for_shutdown();
         self.flush_session_persistence();
+    }
+
+    pub(crate) async fn sync_session_for_shutdown_async(&mut self) {
+        self.prepare_session_sync_for_shutdown();
+        self.flush_session_persistence_async().await;
     }
 
     pub(crate) fn poll_session_persistence(&mut self) {
@@ -910,9 +920,18 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn flush_session_persistence(&mut self) {
         self.maybe_flush_pending_session_persistence(true);
         if let Err(error) = self.session_persistence.flush() {
+            self.set_alert_status(format!("Failed to flush session save: {error}"));
+        }
+        self.poll_session_persistence();
+    }
+
+    pub(crate) async fn flush_session_persistence_async(&mut self) {
+        self.maybe_flush_pending_session_persistence(true);
+        if let Err(error) = self.session_persistence.flush_async().await {
             self.set_alert_status(format!("Failed to flush session save: {error}"));
         }
         self.poll_session_persistence();

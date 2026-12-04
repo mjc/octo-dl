@@ -217,12 +217,14 @@ async fn resubmitted_deleted_download_uses_current_file_attempt_through_request_
             );
         }
         queue_download_request_events(&request, &event_tx);
+        let cancellation = CancellationToken::new();
         let resolved = resolve_download_requests_with_fetch(
             &[request],
             DownloadAttemptId::new(0),
             &http,
             &cache,
             &event_tx,
+            &cancellation,
             |source| {
                 let downloader = &downloader;
                 async move {
@@ -275,10 +277,14 @@ async fn register_download_token_delivers_token_to_application_channel() {
     let (token_tx, mut token_rx) = mpsc::channel(1);
     let file_id: FileId = "episode.mkv".into();
 
-    let cancel_token =
-        register_download_token(file_id.clone(), DownloadAttemptId::new(0), &token_tx)
-            .await
-            .expect("a live token channel should accept registration");
+    let cancel_token = register_download_token(
+        file_id.clone(),
+        DownloadAttemptId::new(0),
+        &token_tx,
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("a live token channel should accept registration");
     let message = token_rx
         .recv()
         .await
@@ -295,8 +301,13 @@ async fn register_download_token_reports_closed_application_channel() {
     let (token_tx, token_rx) = mpsc::channel(1);
     drop(token_rx);
 
-    let result =
-        register_download_token("episode.mkv".into(), DownloadAttemptId::new(0), &token_tx).await;
+    let result = register_download_token(
+        "episode.mkv".into(),
+        DownloadAttemptId::new(0),
+        &token_tx,
+        &CancellationToken::new(),
+    )
+    .await;
 
     assert!(result.is_err());
 }
@@ -373,7 +384,15 @@ async fn start_pending_downloads_registers_token_under_uuid_file_id() {
     };
 
     assert!(
-        start_pending_downloads(&runtime, &mut scheduler, &event_tx, &token_tx, &pause_rx).await
+        start_pending_downloads(
+            &runtime,
+            &mut scheduler,
+            &event_tx,
+            &token_tx,
+            &pause_rx,
+            &CancellationToken::new(),
+        )
+        .await
     );
     let token_msg = token_rx
         .recv()
@@ -792,7 +811,15 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
 
     server.fail_next_download_request();
     assert!(
-        start_pending_downloads(&runtime, &mut scheduler, &event_tx, &token_tx, &pause_rx).await
+        start_pending_downloads(
+            &runtime,
+            &mut scheduler,
+            &event_tx,
+            &token_tx,
+            &pause_rx,
+            &CancellationToken::new(),
+        )
+        .await
     );
     handle_download_join_result(
         scheduler
@@ -818,7 +845,15 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
     assert!(health.status().is_success());
 
     assert!(
-        start_pending_downloads(&runtime, &mut scheduler, &event_tx, &token_tx, &pause_rx).await
+        start_pending_downloads(
+            &runtime,
+            &mut scheduler,
+            &event_tx,
+            &token_tx,
+            &pause_rx,
+            &CancellationToken::new(),
+        )
+        .await
     );
     handle_download_join_result(
         scheduler

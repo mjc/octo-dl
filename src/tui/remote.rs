@@ -35,10 +35,10 @@ use crate::config::ApiKey;
 
 const DASHBOARD_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const DASHBOARD_READER_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
+const REMOTE_ACTION_TIMEOUT: Duration = Duration::from_secs(10);
 const ATTACHED_STATUS_TTL: Duration = Duration::from_secs(4);
 
 enum DashboardReaderMessage {
-    State(Box<DownloadDashboardState>),
     Status(String),
     Fatal {
         kind: io::ErrorKind,
@@ -67,10 +67,6 @@ pub fn socket_host(addr: SocketAddr) -> String {
     addr.ip().to_string()
 }
 
-#[expect(
-    clippy::future_not_send,
-    reason = "The attached dashboard future owns terminal state on its local task"
-)]
 pub async fn run_attached_dashboard(addr: SocketAddr, config: AttachConfig) -> io::Result<()> {
     let panic_hook_guard = TerminalPanicHookGuard::install();
     let guard = TerminalGuard::new()?;
@@ -111,6 +107,22 @@ async fn run_attached_dashboard_loop(addr: SocketAddr, config: AttachConfig) -> 
                         dashboard_error = Some(error);
                     }
                 }
+                state_changed = dashboard_reader.state_rx.changed() => {
+                    if state_changed.is_ok() {
+                        let next = dashboard_reader.state_rx.borrow_and_update().clone();
+                        if let Some(state) = next {
+                            app.replace_state(*state);
+                        }
+                    } else {
+                        let error = io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "dashboard reader stopped unexpectedly",
+                        );
+                        app.status = super::app::StatusBanner::Persistent(error.to_string());
+                        dashboard_error = Some(error);
+                        app.should_quit = true;
+                    }
+                }
                 message = dashboard_reader.receiver.recv() => match message {
                     Some(DashboardReaderMessage::Fatal { kind, message }) => {
                         let error = io::Error::new(kind, message);
@@ -138,11 +150,13 @@ async fn run_attached_dashboard_loop(addr: SocketAddr, config: AttachConfig) -> 
             draw_attached_dashboard(&mut terminal, &mut app, addr)?;
         }
 
+        drop(input);
         terminal.show_cursor()?;
         dashboard_error.map_or(Ok(()), Err)
     }
     .await;
 
+    remote_actions.shutdown().await;
     let reader_result = dashboard_reader.shutdown().await;
     match (loop_result, reader_result) {
         (Ok(()), Ok(())) => Ok(()),
@@ -162,10 +176,11 @@ fn draw_attached_dashboard(
         .draw(|frame| {
             app.terminal_area = frame.area();
             if let Some(state) = &app.state {
-                let mut state = state.clone();
-                if let Some(alert) = app.status.active_alert_at(std::time::Instant::now()) {
-                    state.status = alert.to_string();
-                } else {
+                let alert = app
+                    .status
+                    .active_alert_at(std::time::Instant::now())
+                    .map(str::to_owned);
+                if alert.is_none() {
                     app.status.clear();
                 }
                 let chrome = match &app.mode {
@@ -173,29 +188,29 @@ fn draw_attached_dashboard(
                         url_input: input.value(),
                         url_input_cursor: input.cursor(),
                         url_input_active: true,
+                        status_override: alert.as_deref(),
                     },
-                    AttachedMode::Browsing | AttachedMode::Confirming(_) => {
-                        DashboardChrome::read_only()
-                    }
+                    AttachedMode::Browsing | AttachedMode::Confirming(_) => DashboardChrome {
+                        status_override: alert.as_deref(),
+                        ..DashboardChrome::read_only()
+                    },
                 };
-                draw_dashboard(frame, &state, &chrome, &mut app.list_state);
+                draw_dashboard(frame, state, &chrome, &mut app.list_state);
                 if let AttachedMode::Confirming(confirmation) = &app.mode {
                     draw_attached_confirmation(frame, confirmation);
                 }
             } else {
-                let mut state = DownloadDashboardState::empty(
+                let state = DownloadDashboardState::empty(
                     DashboardUiMode::Attached,
                     false,
                     "Connecting...",
                     Some(addr.port()),
                 );
-                state.status = app.status.as_str().to_string();
-                draw_dashboard(
-                    frame,
-                    &state,
-                    &DashboardChrome::read_only(),
-                    &mut app.list_state,
-                );
+                let chrome = DashboardChrome {
+                    status_override: Some(app.status.as_str()),
+                    ..DashboardChrome::read_only()
+                };
+                draw_dashboard(frame, &state, &chrome, &mut app.list_state);
             }
         })
         .map(|_| ())
@@ -211,6 +226,7 @@ fn draw_attached_confirmation(frame: &mut ratatui::Frame, confirmation: &Attache
 }
 
 struct DashboardReader {
+    state_rx: tokio::sync::watch::Receiver<Option<Box<DownloadDashboardState>>>,
     receiver: tokio::sync::mpsc::UnboundedReceiver<DashboardReaderMessage>,
     status_tx: tokio::sync::mpsc::UnboundedSender<DashboardReaderMessage>,
     cancel: CancellationToken,
@@ -239,6 +255,7 @@ impl DashboardReader {
 }
 
 fn spawn_dashboard_reader(addr: SocketAddr, config: AttachConfig) -> DashboardReader {
+    let (state_tx, state_rx) = tokio::sync::watch::channel(None);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let status_tx = tx.clone();
     let cancel = CancellationToken::new();
@@ -254,7 +271,7 @@ fn spawn_dashboard_reader(addr: SocketAddr, config: AttachConfig) -> DashboardRe
             {
                 break;
             }
-            match dashboard_reader_session(&ws_url, &config, &tx, &task_cancel).await {
+            match dashboard_reader_session(&ws_url, &config, &state_tx, &tx, &task_cancel).await {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                     let _ = tx.send(DashboardReaderMessage::Fatal {
@@ -281,6 +298,7 @@ fn spawn_dashboard_reader(addr: SocketAddr, config: AttachConfig) -> DashboardRe
         }
     });
     DashboardReader {
+        state_rx,
         receiver: rx,
         status_tx,
         cancel,
@@ -291,6 +309,7 @@ fn spawn_dashboard_reader(addr: SocketAddr, config: AttachConfig) -> DashboardRe
 async fn dashboard_reader_session(
     ws_url: &str,
     config: &AttachConfig,
+    state_tx: &tokio::sync::watch::Sender<Option<Box<DownloadDashboardState>>>,
     tx: &tokio::sync::mpsc::UnboundedSender<DashboardReaderMessage>,
     cancel: &CancellationToken,
 ) -> io::Result<()> {
@@ -314,8 +333,13 @@ async fn dashboard_reader_session(
             continue;
         };
         state.ui_mode = DashboardUiMode::Attached;
-        tx.send(DashboardReaderMessage::State(Box::new(state)))
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "dashboard receiver closed"))?;
+        if state_tx.is_closed() {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "dashboard receiver closed",
+            ));
+        }
+        state_tx.send_replace(Some(Box::new(state)));
     }
     Err(io::Error::new(
         io::ErrorKind::UnexpectedEof,
@@ -328,10 +352,11 @@ struct RemoteActionTarget {
     api_key: Option<ApiKey>,
     status_tx: tokio::sync::mpsc::UnboundedSender<DashboardReaderMessage>,
     http_client: Option<reqwest::Client>,
+    in_flight: tokio::task::JoinSet<()>,
 }
 
 impl RemoteActionTarget {
-    const fn new(
+    fn new(
         addr: SocketAddr,
         api_key: Option<ApiKey>,
         status_tx: tokio::sync::mpsc::UnboundedSender<DashboardReaderMessage>,
@@ -341,7 +366,12 @@ impl RemoteActionTarget {
             api_key,
             status_tx,
             http_client: None,
+            in_flight: tokio::task::JoinSet::new(),
         }
+    }
+
+    async fn shutdown(&mut self) {
+        self.in_flight.shutdown().await;
     }
 
     fn http_client(&mut self) -> Result<reqwest::Client, String> {
@@ -371,6 +401,7 @@ impl RemoteActionTarget {
             set_attached_status(app, "Connected dashboard is read-only".to_string());
             return;
         }
+        while self.in_flight.try_join_next().is_some() {}
         let client = match self.http_client() {
             Ok(client) => client,
             Err(error) => {
@@ -384,22 +415,23 @@ impl RemoteActionTarget {
         let url = format!("http://{}/api/{endpoint}", self.addr);
         let api_key = self.api_key.clone();
         let status_tx = self.status_tx.clone();
-        tokio::spawn(async move {
+        self.in_flight.spawn(async move {
             let request = api_key.as_ref().map_or_else(
                 || client.post(&url),
                 |key| client.post(&url).header("x-api-key", key.expose_secret()),
             );
-            let result = match body {
-                Some(payload) => request.json(&payload).send().await,
-                None => request.send().await,
+            let future = match body {
+                Some(payload) => request.json(&payload).send(),
+                None => request.send(),
             };
-            let status = match result {
-                Ok(response) if response.status().is_success() => on_success(response).await,
-                Ok(response) => format!("{failure_prefix}: HTTP {}", response.status()),
-                Err(error) => {
+            let status = match timeout(REMOTE_ACTION_TIMEOUT, future).await {
+                Ok(Ok(response)) if response.status().is_success() => on_success(response).await,
+                Ok(Ok(response)) => format!("{failure_prefix}: HTTP {}", response.status()),
+                Ok(Err(error)) => {
                     log::error!("remote TUI request failed: {error}");
                     format!("{failure_prefix}: {error}")
                 }
+                Err(_) => format!("{failure_prefix}: request timed out"),
             };
             let _ = status_tx.send(DashboardReaderMessage::Status(status));
         });
@@ -473,9 +505,6 @@ fn dashboard_state_from_message(message: Message) -> io::Result<Option<DownloadD
 
 fn handle_dashboard_reader_message(app: &mut AttachedDashboard, message: DashboardReaderMessage) {
     match message {
-        DashboardReaderMessage::State(state) => {
-            app.replace_state(*state);
-        }
         DashboardReaderMessage::Status(status) => {
             set_attached_status(app, status);
         }

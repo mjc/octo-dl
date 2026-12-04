@@ -40,11 +40,15 @@ impl<F: FileSystem> Downloader<F> {
         let target = self.resolve_output_target(path)?;
         let expected_condensed_mac = expected_mac(node)?;
         let boundaries = mega::mega_chunk_boundaries(node.size());
+        let part_file = self
+            .fs
+            .open_existing_part_file_read(target.part_path())
+            .await?;
         let validation = Box::pin(self.revalidate_resume_chunks(
             node,
             &boundaries,
             &target,
-            None,
+            part_file.as_ref(),
             expected_condensed_mac,
             progress.map(|progress| (target.logical_path(), progress)),
             None,
@@ -55,6 +59,7 @@ impl<F: FileSystem> Downloader<F> {
                 &self.fs,
                 target.sidecar_path(),
                 target.part_path(),
+                part_file.as_ref(),
                 node.size(),
                 expected_condensed_mac,
                 &validation,
@@ -74,6 +79,7 @@ async fn persist_revalidated_sidecar<F: FileSystem>(
     fs: &F,
     sidecar_path: &Path,
     part_path: &Path,
+    part_file: Option<&tokio::fs::File>,
     file_size: u64,
     expected_condensed_mac: [u8; 8],
     validation: &ResumeValidation,
@@ -84,7 +90,10 @@ async fn persist_revalidated_sidecar<F: FileSystem>(
         validation.trusted_chunks.clone(),
     )
     .snapshot();
-    snapshot.part_fingerprint = fs.file_fingerprint(part_path).await;
+    snapshot.part_fingerprint = match part_file {
+        Some(file) => fs.fingerprint_open_file(file).await,
+        None => fs.file_fingerprint(part_path).await,
+    };
     save_sidecar_atomic(sidecar_path, &snapshot).await?;
     Ok(())
 }
