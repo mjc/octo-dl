@@ -1196,10 +1196,7 @@ fn reset_file_accepts_new_terminal_events_after_restart() {
     );
 
     app.handle_ui_action(UiAction::ResetFile("active.bin".to_string().into()));
-    let restarted_attempt_id = app
-        .attempt_id(&crate::core::FileId::from("active.bin"))
-        .copied()
-        .unwrap();
+    let restarted_attempt_id = app.attempt_id(&crate::core::FileId::from("active.bin"));
     assert_eq!(
         restarted_attempt_id,
         crate::tui::event::DownloadAttemptId::new(1)
@@ -1493,9 +1490,7 @@ fn scenario_reset_ignores_late_completion_until_restarted_attempt_emits_start() 
         .handle_ui_action(UiAction::ResetFile("active.bin".to_string().into()));
     let restarted_attempt_id = harness
         .app
-        .attempt_id(&crate::core::FileId::from("active.bin"))
-        .copied()
-        .unwrap();
+        .attempt_id(&crate::core::FileId::from("active.bin"));
     assert_eq!(
         restarted_attempt_id,
         crate::tui::event::DownloadAttemptId::new(1)

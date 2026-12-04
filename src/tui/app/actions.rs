@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::time::Instant;
 
@@ -9,9 +8,10 @@ use crate::{
 
 use super::{
     App, ConfigActivation, ConfigPersistence, ConfigUpdateOutcome, ConfigUpdateRejection,
-    ProgressDelta, QueuedFile, SessionAdapter, UiAction, VerificationTarget, VisibleFileContext,
+    ProgressDelta, QueuedFile, SessionAdapter, UiAction, VerificationOwner, VerificationTarget,
+    VisibleFileContext,
 };
-use crate::tui::event::{DownloadAttemptId, VerificationOperationId};
+use crate::tui::event::{DownloadAttemptId, VerificationOperationId, VerifyFileRequest};
 
 const MAX_UI_ACTIONS_PER_TICK: usize = 64;
 
@@ -49,10 +49,8 @@ impl App {
     ) {
         self.cancel_file_token(id);
         self.take_startup_resume_pending(id);
-        let attempt_id = self.bump_file_attempt_id(id);
-        debug_assert_eq!(attempt_id.raw(), operation_id.raw());
-        self.set_verifying(id.clone(), true);
-        self.track_verification_run(id, Some(operation_id), Some(target), false);
+        let _ = self.bump_file_attempt_id(id);
+        self.track_verification_run(id, target, VerificationOwner::Explicit(operation_id));
         if was_downloading {
             self.apply_core_event(CoreEvent::FileCancelled {
                 file_id: id.clone(),
@@ -88,10 +86,8 @@ impl App {
     }
 
     fn clear_verification_state(&mut self, id: &FileId) {
-        self.set_verifying(id, false);
         self.retire_inflight_verification(id);
-        self.take_startup_resume_pending(id);
-        self.take_reverify_pending(id);
+        self.clear_pending_start(id);
     }
 
     fn retire_inflight_verification(&mut self, id: &FileId) {
@@ -104,7 +100,18 @@ impl App {
         operation_id: VerificationOperationId,
     ) -> bool {
         self.verification_run(id)
-            .is_some_and(|run| run.verification_inflight && run.operation_id == Some(operation_id))
+            .is_some_and(|run| match run.verification.owner() {
+                Some(VerificationOwner::Explicit(active)) => active == operation_id,
+                Some(VerificationOwner::TransferAttempt(_)) | None => false,
+            })
+    }
+
+    fn verification_attempt_matches(&self, id: &FileId, attempt_id: DownloadAttemptId) -> bool {
+        self.verification_run(id)
+            .is_some_and(|run| match run.verification.owner() {
+                Some(VerificationOwner::TransferAttempt(active)) => active == attempt_id,
+                Some(VerificationOwner::Explicit(_)) | None => false,
+            })
     }
 
     pub(crate) fn forget_visible_file(&mut self, id: &FileId) {
@@ -243,8 +250,6 @@ impl App {
 
     pub(super) fn current_attempt_id(&self, id: &FileId) -> DownloadAttemptId {
         self.attempt_id(id)
-            .copied()
-            .unwrap_or(DownloadAttemptId::new(0))
     }
 
     fn bump_file_attempt_id(&mut self, id: &FileId) -> DownloadAttemptId {
@@ -306,8 +311,7 @@ impl App {
             log::info!("Ignoring stale download error after retry/reset: {id}");
             return;
         }
-        self.set_verifying(&id, false);
-        self.retire_inflight_verification(&id);
+        self.clear_verification_state(&id);
         self.take_cancellation_token(&id);
         self.resolve_shutdown_pending_file(&id);
         self.apply_core_event(CoreEvent::FileFailed {
@@ -467,7 +471,6 @@ impl App {
             return;
         }
         log::info!("Download started: {id} ({})", format_bytes(size));
-        self.set_verifying(&id, false);
         self.retire_inflight_verification(&id);
         self.set_reset_pending(&id, false);
         let preserve_resume_progress =
@@ -496,17 +499,28 @@ impl App {
             log::info!("Ignoring stale or terminal resume validation start: {id}");
             return;
         }
-        self.set_verifying(id.clone(), true);
         self.track_verification_run(
             &id,
-            Some(VerificationOperationId::new(attempt_id.raw())),
-            Some(VerificationTarget::Resume),
-            true,
+            VerificationTarget::Resume,
+            VerificationOwner::TransferAttempt(attempt_id),
         );
         self.apply_core_event(CoreEvent::FileVerificationStarted {
             file_id: id.clone(),
         });
         self.refresh_visible_core_file(&id);
+    }
+
+    pub(crate) fn handle_resume_validation_chunk_event(
+        &mut self,
+        id: FileId,
+        attempt_id: DownloadAttemptId,
+        bytes_delta: u64,
+    ) {
+        if !self.verification_attempt_matches(&id, attempt_id) {
+            log::info!("Ignoring stale resume validation progress for {id}");
+            return;
+        }
+        self.apply_verification_progress(&id, bytes_delta);
     }
 
     pub(crate) fn handle_file_progress_event(
@@ -524,7 +538,7 @@ impl App {
             .flatten();
         self.set_reset_pending(&id, false);
         if delta.network_bytes_delta > 0 {
-            self.set_verifying(&id, false);
+            self.clear_pending_start(&id);
             self.retire_inflight_verification(&id);
         }
         self.apply_core_progress_event(CoreEvent::FileProgress {
@@ -533,6 +547,25 @@ impl App {
             network_bytes_delta: delta.network_bytes_delta,
         });
         self.refresh_visible_progress_file(&id, Instant::now(), selected_row);
+    }
+
+    fn apply_verification_progress(&mut self, id: &FileId, bytes_delta: u64) {
+        if !self.is_verifying(id) || !self.verification_is_inflight(id) {
+            log::info!("Ignoring verification progress for skipped file: {id}");
+            return;
+        }
+        if !self.core_state.files().contains_key(id) {
+            log::info!("Ignoring verification progress for untracked file: {id}");
+            return;
+        }
+        let selected_row = (self.sort.key == crate::tui::app::SortKey::Percent)
+            .then(|| self.selected_row())
+            .flatten();
+        self.apply_core_progress_event(CoreEvent::FileVerificationProgress {
+            file_id: id.clone(),
+            bytes_delta,
+        });
+        self.refresh_visible_progress_file(id, Instant::now(), selected_row);
     }
 
     pub(crate) fn handle_verification_progress_event_with_operation(
@@ -547,33 +580,7 @@ impl App {
             log::info!("Ignoring stale verification progress operation for {id}");
             return;
         }
-        if !self.is_verifying(&id) {
-            log::info!("Ignoring verification progress for non-verifying file: {id}");
-            return;
-        }
-        if !self.verification_is_inflight(&id) {
-            log::info!("Ignoring verification progress for skipped file: {id}");
-            return;
-        }
-        if self
-            .verification_run(&id)
-            .is_none_or(|run| run.target.is_none())
-        {
-            log::info!("Ignoring verification progress without target: {id}");
-            return;
-        }
-        if !self.core_state.files().contains_key(&id) {
-            log::info!("Ignoring verification progress for untracked file: {id}");
-            return;
-        }
-        let selected_row = (self.sort.key == crate::tui::app::SortKey::Percent)
-            .then(|| self.selected_row())
-            .flatten();
-        self.apply_core_progress_event(CoreEvent::FileVerificationProgress {
-            file_id: id.clone(),
-            bytes_delta,
-        });
-        self.refresh_visible_progress_file(&id, Instant::now(), selected_row);
+        self.apply_verification_progress(&id, bytes_delta);
     }
 
     #[cfg(test)]
@@ -635,9 +642,6 @@ impl App {
             verified_chunks: chunks,
         });
         self.retire_inflight_verification(&id);
-        if !self.is_reverify_pending(&id) {
-            self.set_verifying(&id, false);
-        }
         self.refresh_visible_core_file(&id);
         log::info!(
             "Reverified {chunks} chunk(s) for {id} ({})",
@@ -667,7 +671,7 @@ impl App {
             log::info!("Ignoring stale completed-file verification for {id}");
             return;
         }
-        self.set_verifying(&id, false);
+        self.clear_pending_start(&id);
         self.retire_inflight_verification(&id);
         self.resolve_shutdown_pending_file(&id);
         if !self.core_state.files().contains_key(&id) {
@@ -762,8 +766,7 @@ impl App {
             log::info!("Ignoring stale download completion after retry/reset: {id}");
             return;
         }
-        self.set_verifying(&id, false);
-        self.retire_inflight_verification(&id);
+        self.clear_verification_state(&id);
         self.take_cancellation_token(&id);
         self.resolve_shutdown_pending_file(&id);
         self.apply_core_event(CoreEvent::FileCompleted {
@@ -1000,19 +1003,15 @@ impl App {
 
         let next_attempt_id =
             DownloadAttemptId::new(self.current_attempt_id(id).raw().saturating_add(1));
-        let operation_id = VerificationOperationId::new(next_attempt_id.raw());
-        let request = if target == VerificationTarget::Completed {
-            crate::tui::event::DownloadRequest::VerifyCompletedFileIdsWithOperations {
-                source_url,
-                file_ids: vec![id.clone()],
-                operation_ids: std::iter::once((id.clone(), operation_id)).collect(),
-            }
-        } else {
-            crate::tui::event::DownloadRequest::ReverifyFileIdsWithOperations {
-                source_url,
-                file_ids: vec![id.clone()],
-                operation_ids: std::iter::once((id.clone(), operation_id)).collect(),
-            }
+        let operation_id = self.allocate_verification_operation_id();
+        let request = crate::tui::event::DownloadRequest::VerifyFiles {
+            source_url,
+            target,
+            files: vec![VerifyFileRequest {
+                file: id.clone(),
+                operation: Some(operation_id),
+                resume_attempt: (target == VerificationTarget::Resume).then_some(next_attempt_id),
+            }],
         };
         let outcome = self.try_dispatch_request(request);
         if !outcome.is_accepted() {
@@ -1034,15 +1033,13 @@ impl App {
     }
 
     #[expect(
-        clippy::option_if_let_else,
         clippy::too_many_lines,
         reason = "Keeps the package verification decision and dispatch in one action"
     )]
     pub(crate) fn perform_reverify_package_action(&mut self, package_id: PackageId) {
         type VerificationGroup = (
             String,
-            Vec<FileId>,
-            HashMap<FileId, VerificationOperationId>,
+            Vec<VerifyFileRequest>,
             Vec<(FileId, VerificationTarget, VerificationOperationId, bool)>,
         );
         let mut skipped_stale_files = Vec::new();
@@ -1050,17 +1047,20 @@ impl App {
             .core_state
             .package_files(&package_id)
             .filter_map(|file| {
-                if let Some(target) = reverify_target_for_core_file(file) {
-                    Some((
-                        file.id.clone(),
-                        file.source_url.clone(),
-                        file.lifecycle.clone(),
-                        target,
-                    ))
-                } else {
-                    skipped_stale_files.push(file.id.clone());
-                    None
-                }
+                reverify_target_for_core_file(file).map_or_else(
+                    || {
+                        skipped_stale_files.push(file.id.clone());
+                        None
+                    },
+                    |target| {
+                        Some((
+                            file.id.clone(),
+                            file.source_url.clone(),
+                            file.lifecycle.clone(),
+                            target,
+                        ))
+                    },
+                )
             })
             .collect::<Vec<_>>();
 
@@ -1097,28 +1097,31 @@ impl App {
         let mut grouped_completed: Vec<VerificationGroup> = Vec::new();
 
         for (file_id, source_url, lifecycle, target) in files {
-            let operation_id = VerificationOperationId::new(
-                self.current_attempt_id(&file_id).raw().saturating_add(1),
-            );
+            let next_attempt_id =
+                DownloadAttemptId::new(self.current_attempt_id(&file_id).raw().saturating_add(1));
+            let operation_id = self.allocate_verification_operation_id();
             let is_downloading = lifecycle.is_downloading();
+            let entry = VerifyFileRequest {
+                file: file_id.clone(),
+                operation: Some(operation_id),
+                resume_attempt: (target == VerificationTarget::Resume).then_some(next_attempt_id),
+            };
 
             let grouped = if target == VerificationTarget::Completed {
                 &mut grouped_completed
             } else {
                 &mut grouped_resume
             };
-            if let Some((_, file_ids, operation_ids, members)) = grouped
+            if let Some((_, entries, members)) = grouped
                 .iter_mut()
-                .find(|(group_source_url, _, _, _)| group_source_url == &source_url)
+                .find(|(group_source_url, _, _)| group_source_url == &source_url)
             {
-                file_ids.push(file_id.clone());
-                operation_ids.insert(file_id.clone(), operation_id);
+                entries.push(entry);
                 members.push((file_id, target, operation_id, is_downloading));
             } else {
                 grouped.push((
                     source_url,
-                    vec![file_id.clone()],
-                    std::iter::once((file_id.clone(), operation_id)).collect(),
+                    vec![entry],
                     vec![(file_id, target, operation_id, is_downloading)],
                 ));
             }
@@ -1127,42 +1130,35 @@ impl App {
         let file_count = grouped_resume
             .iter()
             .chain(grouped_completed.iter())
-            .map(|(_, file_ids, _, _)| file_ids.len())
+            .map(|(_, entries, _)| entries.len())
             .sum::<usize>();
         if file_count == 0 {
             self.status = "No package file(s) have resume data to verify".to_string();
             return;
         }
-        for (source_url, file_ids, operation_ids, members) in grouped_resume {
-            let outcome = self.try_dispatch_request(
-                crate::tui::event::DownloadRequest::ReverifyFileIdsWithOperations {
-                    source_url,
-                    file_ids,
-                    operation_ids,
-                },
-            );
-            if !outcome.is_accepted() {
-                self.report_request_dispatch_failure(&outcome, "Verification");
-                return;
-            }
-            for (file_id, target, operation_id, is_downloading) in members {
-                self.begin_explicit_reverification(&file_id, target, operation_id, is_downloading);
-            }
-        }
-        for (source_url, file_ids, operation_ids, members) in grouped_completed {
-            let outcome = self.try_dispatch_request(
-                crate::tui::event::DownloadRequest::VerifyCompletedFileIdsWithOperations {
-                    source_url,
-                    file_ids,
-                    operation_ids,
-                },
-            );
-            if !outcome.is_accepted() {
-                self.report_request_dispatch_failure(&outcome, "Verification");
-                return;
-            }
-            for (file_id, target, operation_id, is_downloading) in members {
-                self.begin_explicit_reverification(&file_id, target, operation_id, is_downloading);
+        for (target, groups) in [
+            (VerificationTarget::Resume, grouped_resume),
+            (VerificationTarget::Completed, grouped_completed),
+        ] {
+            for (source_url, files, members) in groups {
+                let outcome =
+                    self.try_dispatch_request(crate::tui::event::DownloadRequest::VerifyFiles {
+                        source_url,
+                        target,
+                        files,
+                    });
+                if !outcome.is_accepted() {
+                    self.report_request_dispatch_failure(&outcome, "Verification");
+                    return;
+                }
+                for (file_id, member_target, operation_id, is_downloading) in members {
+                    self.begin_explicit_reverification(
+                        &file_id,
+                        member_target,
+                        operation_id,
+                        is_downloading,
+                    );
+                }
             }
         }
         self.status = format!("Verifying {file_count} package file(s), 4 at a time...");

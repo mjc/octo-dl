@@ -91,18 +91,32 @@ async fn verification_executor_limits_parallel_work_to_four() {
 #[test]
 fn drain_ready_requests_collects_follow_up_verification_requests_in_order() {
     let (tx, mut rx) = mpsc::channel(64);
-    let first = DownloadRequest::ReverifyFileIds {
+    let first = DownloadRequest::VerifyFiles {
         source_url: "https://mega.nz/folder/root".to_string(),
-        file_ids: vec!["resume-a.bin".into()],
+        target: VerificationTarget::Resume,
+        files: vec![VerifyFileRequest {
+            file: "resume-a.bin".into(),
+            operation: None,
+            resume_attempt: None,
+        }],
     };
-    let second = DownloadRequest::VerifyCompletedFileIdsWithOperations {
+    let second = DownloadRequest::VerifyFiles {
         source_url: "https://mega.nz/folder/root".to_string(),
-        file_ids: vec!["complete-a.bin".into()],
-        operation_ids: HashMap::new(),
+        target: VerificationTarget::Completed,
+        files: vec![VerifyFileRequest {
+            file: "complete-a.bin".into(),
+            operation: None,
+            resume_attempt: None,
+        }],
     };
-    let late = DownloadRequest::ReverifyFileIds {
+    let late = DownloadRequest::VerifyFiles {
         source_url: "https://mega.nz/folder/root".to_string(),
-        file_ids: vec!["resume-b.bin".into()],
+        target: VerificationTarget::Resume,
+        files: vec![VerifyFileRequest {
+            file: "resume-b.bin".into(),
+            operation: None,
+            resume_attempt: None,
+        }],
     };
     tx.try_send(second.clone())
         .expect("second request should queue");
@@ -116,7 +130,10 @@ fn drain_ready_requests_collects_follow_up_verification_requests_in_order() {
         .expect("first request should be pending");
     assert!(matches!(
         handled_first,
-        DownloadRequest::ReverifyFileIds { .. }
+        DownloadRequest::VerifyFiles {
+            target: VerificationTarget::Resume,
+            ..
+        }
     ));
     tx.try_send(late.clone())
         .expect("late request should queue");
@@ -345,9 +362,7 @@ async fn start_pending_downloads_registers_token_under_uuid_file_id() {
             was_partial: false,
         },
     };
-    scheduler
-        .available_downloads
-        .insert(remote_id.clone(), queued);
+    scheduler.insert_available_for_test(queued);
     scheduler.sync_pending_order(vec![remote_id.clone()]);
 
     let runtime = DownloadRuntime {
@@ -429,12 +444,12 @@ fn scheduler_claim_moves_a_file_to_active_state_as_one_transition() {
     let mut scheduler = SchedulerState::new();
     let file_id: FileId = "claimed.bin".into();
     scheduler.pending_queue.push_back(file_id.clone());
-    scheduler.resume_priority_set.insert(file_id.clone());
+    scheduler.insert_resume_priority_for_test(file_id.clone());
 
     assert!(scheduler.claim_download(&file_id));
     assert!(!scheduler.pending_queue.contains(&file_id));
-    assert!(!scheduler.resume_priority_set.contains(&file_id));
-    assert!(scheduler.active_downloads.contains(&file_id));
+    assert!(!scheduler.is_resume_priority(&file_id));
+    assert!(scheduler.has_active_download(&file_id));
     assert!(!scheduler.claim_download(&file_id));
 }
 
@@ -448,14 +463,14 @@ fn scheduler_claim_release_restores_queue_and_clears_both_active_indexes() {
     scheduler.release_download_claim(file_id.clone());
 
     assert_eq!(scheduler.pending_queue, VecDeque::from([file_id.clone()]));
-    assert!(!scheduler.active_downloads.contains(&file_id));
+    assert!(!scheduler.has_active_download(&file_id));
 }
 
 #[tokio::test]
 async fn panicked_download_task_releases_its_scheduler_slot() {
     let mut scheduler = SchedulerState::new();
     let file_id: FileId = "panic.bin".into();
-    scheduler.active_downloads.insert(file_id.clone());
+    scheduler.insert_active_for_test(file_id.clone());
     let handle = scheduler.join_set.spawn(async {
         panic!("download task panic");
         #[allow(unreachable_code)]
@@ -486,8 +501,8 @@ async fn panicked_download_task_releases_its_scheduler_slot() {
 
     handle_download_join_result(result, &mut scheduler, &event_tx);
 
-    assert!(!scheduler.active_downloads.contains(&file_id));
-    assert!(!scheduler.available_downloads.contains_key(&file_id));
+    assert!(!scheduler.has_active_download(&file_id));
+    assert!(!scheduler.has_available_download(&file_id));
     assert!(scheduler.active_task_files.is_empty());
 }
 
@@ -529,10 +544,8 @@ async fn finishing_old_attempt_keeps_newer_resolved_download_available() {
         attempt_id: crate::tui::event::DownloadAttemptId::new(1),
     };
     let mut scheduler = SchedulerState::new();
-    scheduler.active_downloads.insert(file_id.clone());
-    scheduler
-        .available_downloads
-        .insert(file_id.clone(), replacement);
+    scheduler.insert_active_for_test(file_id.clone());
+    scheduler.insert_available_for_test(replacement);
     scheduler.desired_pending.insert(file_id.clone());
     let task_file_id = file_id.clone();
     let handle = scheduler.join_set.spawn(async move {
@@ -572,8 +585,7 @@ async fn finishing_old_attempt_keeps_newer_resolved_download_available() {
 
     assert_eq!(
         scheduler
-            .available_downloads
-            .get("payload.bin")
+            .available_download(&FileId::from("payload.bin"))
             .map(|item| item.attempt_id),
         Some(crate::tui::event::DownloadAttemptId::new(1))
     );
@@ -585,7 +597,7 @@ async fn finishing_old_attempt_keeps_newer_resolved_download_available() {
 async fn panicked_download_task_is_removed_from_available_and_pending_state() {
     let mut scheduler = SchedulerState::new();
     let file_id: FileId = "panic-queued.bin".into();
-    scheduler.active_downloads.insert(file_id.clone());
+    scheduler.insert_active_for_test(file_id.clone());
     scheduler.desired_pending.insert(file_id.clone());
     scheduler.pending_queue.push_back(file_id.clone());
 
@@ -619,7 +631,7 @@ async fn panicked_download_task_is_removed_from_available_and_pending_state() {
 
     handle_download_join_result(result, &mut scheduler, &event_tx);
 
-    assert!(!scheduler.active_downloads.contains(&file_id));
+    assert!(!scheduler.has_active_download(&file_id));
     assert!(!scheduler.pending_queue.contains(&file_id));
     assert!(scheduler.active_task_files.is_empty());
 }
@@ -870,8 +882,6 @@ mod property_tests {
 
     fn current_attempt(app: &App, file_id: &FileId) -> crate::tui::event::DownloadAttemptId {
         app.attempt_id(file_id)
-            .copied()
-            .unwrap_or(crate::tui::event::DownloadAttemptId::new(0))
     }
 
     fn stale_attempt(
@@ -1206,12 +1216,12 @@ mod property_tests {
 
             let mut scheduler = SchedulerState::new();
             scheduler.pending_queue = pending_queue.clone();
-            scheduler
-                .resume_priority_set
-                .extend(resume_priority_set.iter().cloned());
-            scheduler
-                .active_downloads
-                .extend(active_set.iter().cloned());
+            scheduler.mark_resume_priority_file_ids(
+                &resume_priority_set.iter().cloned().collect::<Vec<_>>(),
+            );
+            for file_id in &active_set {
+                scheduler.insert_active_for_test(file_id.clone());
+            }
             let selected = scheduler
                 .select_startable_file_ids(capacity, |file_id| available_set.contains(file_id));
             let expected = expected_startable_file_ids(
@@ -1313,7 +1323,7 @@ fn pausing_active_reverify_keeps_desired_download_for_requeue() {
     let file_id: FileId = "active.bin".into();
     let mut scheduler = SchedulerState::new();
     scheduler.desired_pending.insert(file_id.clone());
-    scheduler.active_downloads.insert(file_id.clone());
+    scheduler.insert_active_for_test(file_id.clone());
 
     let paused = scheduler.pause_file_ids(std::slice::from_ref(&file_id));
 
@@ -1371,13 +1381,12 @@ fn resume_priority_targets_block_other_pending_downloads() {
     let mut scheduler = SchedulerState::new();
     scheduler.pending_queue = pending_queue;
     scheduler
-        .resume_priority_set
-        .extend(resume_priority_set.iter().cloned());
+        .mark_resume_priority_file_ids(&resume_priority_set.iter().cloned().collect::<Vec<_>>());
     let selected = scheduler.select_startable_file_ids(2, |file_id| available.contains(file_id));
 
     assert_eq!(selected, vec![resume_a.clone(), resume_b.clone()]);
 
-    scheduler.active_downloads.insert(resume_a);
+    scheduler.insert_active_for_test(resume_a);
     let selected_while_one_resume_active =
         scheduler.select_startable_file_ids(2, |file_id| available.contains(file_id));
 
@@ -1407,9 +1416,10 @@ fn unavailable_resume_priority_blocks_new_downloads_until_reverify_finishes() {
     let mut scheduler = SchedulerState::new();
     scheduler.pending_queue = pending_queue;
     scheduler
-        .resume_priority_set
-        .extend(resume_priority_set.iter().cloned());
-    scheduler.active_downloads.extend(active.iter().cloned());
+        .mark_resume_priority_file_ids(&resume_priority_set.iter().cloned().collect::<Vec<_>>());
+    for file_id in &active {
+        scheduler.insert_active_for_test(file_id.clone());
+    }
     let selected = scheduler.select_startable_file_ids(1, |file_id| available.contains(file_id));
 
     assert!(
@@ -1433,7 +1443,7 @@ fn reverify_for_unavailable_file_does_not_leave_ghost_resume_priority_entry() {
     scheduler.mark_resume_priority_file_ids(&paused_ids);
 
     assert!(
-        !scheduler.resume_priority_set.contains(&ghost),
+        !scheduler.is_resume_priority(&ghost),
         "failed or otherwise unavailable files must not leave behind resume-priority blockers"
     );
 }

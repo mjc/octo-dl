@@ -55,7 +55,10 @@ pub use self::types::{
 };
 
 use super::event::DownloadRequest;
-use super::event::{DownloadEvent, QueuedFile, TokenMessage};
+pub use super::event::VerificationTarget;
+use super::event::{
+    DownloadAttemptId, DownloadEvent, QueuedFile, TokenMessage, VerificationOperationId,
+};
 use super::session::SessionAdapter;
 use super::visible;
 
@@ -64,23 +67,90 @@ pub type FileIdSet = FxHashSet<FileId>;
 pub type ExpandedPackages = FxHashSet<PackageId>;
 pub type FileIdMap<V> = FxHashMap<FileId, V>;
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "These independent runtime latches record concurrent per-file activities"
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum VerificationOwner {
+    Explicit(VerificationOperationId),
+    TransferAttempt(DownloadAttemptId),
+}
+
+impl VerificationOwner {
+    pub(super) const fn blocks_shutdown(self) -> bool {
+        match self {
+            Self::Explicit(_) => false,
+            Self::TransferAttempt(_) => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum VerificationState {
+    #[default]
+    Idle,
+    Inflight {
+        target: VerificationTarget,
+        owner: VerificationOwner,
+    },
+}
+
+impl VerificationState {
+    pub(super) const fn target(self) -> Option<VerificationTarget> {
+        match self {
+            Self::Idle => None,
+            Self::Inflight { target, .. } => Some(target),
+        }
+    }
+
+    pub(super) const fn owner(self) -> Option<VerificationOwner> {
+        match self {
+            Self::Idle => None,
+            Self::Inflight { owner, .. } => Some(owner),
+        }
+    }
+
+    pub(super) const fn is_inflight(self) -> bool {
+        match self {
+            Self::Idle => false,
+            Self::Inflight { .. } => true,
+        }
+    }
+
+    pub(super) const fn blocks_shutdown(self) -> bool {
+        match self {
+            Self::Idle => false,
+            Self::Inflight { owner, .. } => owner.blocks_shutdown(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum PendingStartMode {
+    #[default]
+    None,
+    StartupResume,
+    Reverify,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct FileRuntimeState {
-    pub(super) attempt_id: Option<super::event::DownloadAttemptId>,
+    pub(super) attempt_id: DownloadAttemptId,
     pub(super) cancellation_token: Option<CancellationToken>,
     pub(super) shutdown_pending: bool,
     pub(super) reset_pending: bool,
-    pub(super) startup_resume_pending: bool,
-    pub(super) reverify_pending: bool,
-    pub(super) verifying: bool,
-    pub(super) verification_inflight: bool,
-    pub(super) operation_id: Option<super::event::VerificationOperationId>,
-    pub(super) target: Option<VerificationTarget>,
-    pub(super) blocks_shutdown: bool,
+    pub(super) pending_start: PendingStartMode,
+    pub(super) verification: VerificationState,
+}
+
+impl FileRuntimeState {
+    pub(super) const fn is_verifying(&self) -> bool {
+        self.verification.is_inflight() || matches_pending_reverify(self.pending_start)
+    }
+}
+
+const fn matches_pending_reverify(mode: PendingStartMode) -> bool {
+    match mode {
+        PendingStartMode::Reverify => true,
+        PendingStartMode::None | PendingStartMode::StartupResume => false,
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -180,6 +250,7 @@ pub(super) struct App {
     // Cancellation tokens for active downloads (maps file path to token)
     // Per-file lifecycle, cancellation and verification state.
     pub(super) file_runtime: FileIdMap<FileRuntimeState>,
+    pub(super) next_verification_operation_id: u64,
     // Session
     session_active: bool,
     pub(super) session_persistence: SessionPersistence,
@@ -233,43 +304,31 @@ impl App {
             .expect("download token sender should still be pending")
     }
 
+    pub(crate) const fn allocate_verification_operation_id(&mut self) -> VerificationOperationId {
+        let id = VerificationOperationId::new(self.next_verification_operation_id);
+        self.next_verification_operation_id = self.next_verification_operation_id.saturating_add(1);
+        id
+    }
+
     pub(crate) fn track_verification_run(
         &mut self,
         id: &FileId,
-        operation_id: Option<super::event::VerificationOperationId>,
-        target: Option<VerificationTarget>,
-        blocks_shutdown: bool,
+        target: VerificationTarget,
+        owner: VerificationOwner,
     ) {
         let state = self.file_runtime.entry(id.clone()).or_default();
-        state.verification_inflight = true;
-        state.operation_id = operation_id;
-        state.target = target;
-        state.blocks_shutdown = blocks_shutdown;
+        state.verification = VerificationState::Inflight { target, owner };
     }
 
     #[cfg(test)]
-    pub(crate) fn mark_verification_inflight(&mut self, id: FileId) {
-        self.file_runtime
-            .entry(id)
-            .or_default()
-            .verification_inflight = true;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_verification_target(&mut self, id: &FileId, target: VerificationTarget) {
-        self.file_runtime.entry(id.clone()).or_default().target = Some(target);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_verification_operation(
+    pub(crate) fn mark_verification_inflight(
         &mut self,
-        id: &FileId,
-        operation_id: super::event::VerificationOperationId,
+        id: FileId,
+        target: VerificationTarget,
+        owner: VerificationOwner,
     ) {
-        self.file_runtime
-            .entry(id.clone())
-            .or_default()
-            .operation_id = Some(operation_id);
+        self.file_runtime.entry(id).or_default().verification =
+            VerificationState::Inflight { target, owner };
     }
 
     pub(crate) fn clear_verification_run<Q>(&mut self, id: &Q)
@@ -278,10 +337,7 @@ impl App {
         Q: Hash + Eq + ?Sized,
     {
         if let Some(state) = self.file_runtime.get_mut(id) {
-            state.verification_inflight = false;
-            state.operation_id = None;
-            state.target = None;
-            state.blocks_shutdown = false;
+            state.verification = VerificationState::Idle;
         }
     }
 
@@ -293,22 +349,18 @@ impl App {
         self.file_runtime.get(id)
     }
 
-    pub(crate) fn attempt_id<Q>(&self, id: &Q) -> Option<&super::event::DownloadAttemptId>
+    pub(crate) fn attempt_id<Q>(&self, id: &Q) -> DownloadAttemptId
     where
         FileId: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
         self.file_runtime
             .get(id)
-            .and_then(|state| state.attempt_id.as_ref())
+            .map_or(DownloadAttemptId::new(0), |state| state.attempt_id)
     }
 
-    pub(crate) fn set_attempt_id(
-        &mut self,
-        id: FileId,
-        attempt_id: super::event::DownloadAttemptId,
-    ) {
-        self.file_runtime.entry(id).or_default().attempt_id = Some(attempt_id);
+    pub(crate) fn set_attempt_id(&mut self, id: FileId, attempt_id: DownloadAttemptId) {
+        self.file_runtime.entry(id).or_default().attempt_id = attempt_id;
     }
 
     pub(crate) fn set_cancellation_token(
@@ -357,13 +409,6 @@ impl App {
             .any(|state| state.cancellation_token.is_some())
     }
 
-    pub(crate) fn set_verifying(&mut self, id: impl Borrow<FileId>, verifying: bool) {
-        self.file_runtime
-            .entry(id.borrow().clone())
-            .or_default()
-            .verifying = verifying;
-    }
-
     pub(crate) fn is_verifying<Q>(&self, id: &Q) -> bool
     where
         FileId: Borrow<Q>,
@@ -371,12 +416,14 @@ impl App {
     {
         self.file_runtime
             .get(id)
-            .is_some_and(|state| state.verifying)
+            .is_some_and(FileRuntimeState::is_verifying)
     }
 
     #[cfg(test)]
     pub(crate) fn has_verifying_files(&self) -> bool {
-        self.file_runtime.values().any(|state| state.verifying)
+        self.file_runtime
+            .values()
+            .any(FileRuntimeState::is_verifying)
     }
 
     #[cfg(test)]
@@ -391,10 +438,14 @@ impl App {
     }
 
     pub(crate) fn set_reset_pending(&mut self, id: impl Borrow<FileId>, pending: bool) {
-        self.file_runtime
-            .entry(id.borrow().clone())
-            .or_default()
-            .reset_pending = pending;
+        if pending {
+            self.file_runtime
+                .entry(id.borrow().clone())
+                .or_default()
+                .reset_pending = true;
+        } else if let Some(state) = self.file_runtime.get_mut(id.borrow()) {
+            state.reset_pending = false;
+        }
     }
 
     pub(crate) fn is_reset_pending<Q>(&self, id: &Q) -> bool
@@ -408,15 +459,21 @@ impl App {
     }
 
     pub(crate) fn set_startup_resume_pending(&mut self, id: FileId, pending: bool) {
-        self.file_runtime
-            .entry(id)
-            .or_default()
-            .startup_resume_pending = pending;
+        if pending {
+            self.file_runtime.entry(id).or_default().pending_start =
+                PendingStartMode::StartupResume;
+        } else if let Some(state) = self.file_runtime.get_mut(&id)
+            && state.pending_start == PendingStartMode::StartupResume
+        {
+            state.pending_start = PendingStartMode::None;
+        }
     }
 
     pub(crate) fn replace_startup_resume_pending(&mut self, file_ids: &[FileId]) {
         for state in self.file_runtime.values_mut() {
-            state.startup_resume_pending = false;
+            if state.pending_start == PendingStartMode::StartupResume {
+                state.pending_start = PendingStartMode::None;
+            }
         }
         for id in file_ids {
             self.set_startup_resume_pending(id.clone(), true);
@@ -428,18 +485,31 @@ impl App {
         FileId: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.file_runtime
-            .get_mut(id)
-            .is_some_and(|state| std::mem::take(&mut state.startup_resume_pending))
+        let Some(state) = self.file_runtime.get_mut(id) else {
+            return false;
+        };
+        if state.pending_start == PendingStartMode::StartupResume {
+            state.pending_start = PendingStartMode::None;
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn set_reverify_pending(&mut self, id: impl Borrow<FileId>, pending: bool) {
-        self.file_runtime
-            .entry(id.borrow().clone())
-            .or_default()
-            .reverify_pending = pending;
+        if pending {
+            self.file_runtime
+                .entry(id.borrow().clone())
+                .or_default()
+                .pending_start = PendingStartMode::Reverify;
+        } else if let Some(state) = self.file_runtime.get_mut(id.borrow())
+            && state.pending_start == PendingStartMode::Reverify
+        {
+            state.pending_start = PendingStartMode::None;
+        }
     }
 
+    #[cfg(test)]
     pub(crate) fn is_reverify_pending<Q>(&self, id: &Q) -> bool
     where
         FileId: Borrow<Q>,
@@ -447,7 +517,7 @@ impl App {
     {
         self.file_runtime
             .get(id)
-            .is_some_and(|state| state.reverify_pending)
+            .is_some_and(|state| matches_pending_reverify(state.pending_start))
     }
 
     pub(crate) fn take_reverify_pending<Q>(&mut self, id: &Q) -> bool
@@ -455,16 +525,36 @@ impl App {
         FileId: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.file_runtime
-            .get_mut(id)
-            .is_some_and(|state| std::mem::take(&mut state.reverify_pending))
+        let Some(state) = self.file_runtime.get_mut(id) else {
+            return false;
+        };
+        if state.pending_start == PendingStartMode::Reverify {
+            state.pending_start = PendingStartMode::None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn clear_pending_start<Q>(&mut self, id: &Q)
+    where
+        FileId: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        if let Some(state) = self.file_runtime.get_mut(id) {
+            state.pending_start = PendingStartMode::None;
+        }
     }
 
     pub(crate) fn set_shutdown_pending(&mut self, id: impl Borrow<FileId>, pending: bool) {
-        self.file_runtime
-            .entry(id.borrow().clone())
-            .or_default()
-            .shutdown_pending = pending;
+        if pending {
+            self.file_runtime
+                .entry(id.borrow().clone())
+                .or_default()
+                .shutdown_pending = true;
+        } else if let Some(state) = self.file_runtime.get_mut(id.borrow()) {
+            state.shutdown_pending = false;
+        }
     }
 
     pub(crate) fn is_shutdown_pending<Q>(&self, id: &Q) -> bool
@@ -490,10 +580,11 @@ impl App {
             .count()
     }
 
-    pub(crate) fn attempt_ids_snapshot(&self) -> HashMap<FileId, super::event::DownloadAttemptId> {
+    pub(crate) fn attempt_ids_snapshot(&self) -> HashMap<FileId, DownloadAttemptId> {
         self.file_runtime
             .iter()
-            .filter_map(|(id, state)| state.attempt_id.map(|attempt_id| (id.clone(), attempt_id)))
+            .filter(|(_, state)| state.attempt_id.raw() > 0)
+            .map(|(id, state)| (id.clone(), state.attempt_id))
             .collect()
     }
 
@@ -504,14 +595,14 @@ impl App {
     {
         self.file_runtime
             .get(id)
-            .is_some_and(|state| state.verification_inflight)
+            .is_some_and(|state| state.verification.is_inflight())
     }
 
     #[cfg(test)]
     pub(crate) fn has_inflight_verifications(&self) -> bool {
         self.file_runtime
             .values()
-            .any(|state| state.verification_inflight)
+            .any(|state| state.verification.is_inflight())
     }
 
     fn url_has_remaining_work(&self, url: &str) -> bool {
@@ -872,14 +963,8 @@ impl App {
     pub(crate) fn is_verification_active(&self, id: &FileId) -> bool {
         self.file_runtime
             .get(id)
-            .is_some_and(|run| run.verification_inflight && run.target.is_some())
+            .is_some_and(|run| run.verification.is_inflight())
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VerificationTarget {
-    Resume,
-    Completed,
 }
 
 pub enum VisibleRowsSnapshot<'a> {

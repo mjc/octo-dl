@@ -1345,9 +1345,13 @@ mod tests {
             vec![("file.bin", "folder/file.bin", 100)],
         );
         let file_id: FileId = "file.bin".into();
-        app.set_verifying(file_id.clone(), true);
-        app.mark_verification_inflight(file_id.clone());
-        app.set_verification_target(&file_id, crate::tui::app::VerificationTarget::Resume);
+        app.mark_verification_inflight(
+            file_id,
+            crate::tui::app::VerificationTarget::Resume,
+            crate::tui::app::VerificationOwner::Explicit(
+                crate::tui::event::VerificationOperationId::new(1),
+            ),
+        );
 
         assert_borrowed_json_matches_owned_state(&app, DashboardUiMode::Attached, true);
         assert_borrowed_postcard_matches_owned_state(&app, DashboardUiMode::Attached, true);
@@ -1471,20 +1475,18 @@ mod tests {
             downloaded: 0,
             status: FileStatus::Queued,
         });
-        app.set_verifying(crate::core::FileId::from("file.bin"), true);
+        app.set_reverify_pending(crate::core::FileId::from("file.bin"), true);
 
         let state = app.dashboard_state(DashboardUiMode::Tui, false);
 
         assert_eq!(state.files[0].status, DashboardFileStatus::Queued);
 
-        app.mark_verification_inflight("file.bin".to_string().into());
-        let state = app.dashboard_state(DashboardUiMode::Tui, false);
-
-        assert_eq!(state.files[0].status, DashboardFileStatus::Queued);
-
-        app.set_verification_target(
-            &"file.bin".to_string().into(),
+        app.mark_verification_inflight(
+            "file.bin".to_string().into(),
             crate::tui::app::VerificationTarget::Resume,
+            crate::tui::app::VerificationOwner::Explicit(
+                crate::tui::event::VerificationOperationId::new(1),
+            ),
         );
         let state = app.dashboard_state(DashboardUiMode::Tui, false);
 
@@ -1509,8 +1511,7 @@ mod tests {
                 collision: None,
             },
         });
-        app.set_verifying(crate::core::FileId::from("file.bin"), true);
-        app.mark_verification_inflight("file.bin".to_string().into());
+        app.set_reverify_pending(crate::core::FileId::from("file.bin"), true);
 
         let state = app.dashboard_state(DashboardUiMode::Tui, false);
 

@@ -574,7 +574,7 @@ mod tests {
         assert!(!app.verification_is_inflight(&file_id));
         assert!(
             !app.verification_run(&file_id)
-                .is_some_and(|run| run.blocks_shutdown)
+                .is_some_and(|run| run.verification.blocks_shutdown())
         );
 
         let latest_during_shutdown =
@@ -656,9 +656,13 @@ mod tests {
                 collision: None,
             },
         });
-        app.set_verifying(file_id.clone(), true);
-        app.mark_verification_inflight(file_id.clone());
-        app.set_verification_target(&file_id, VerificationTarget::Resume);
+        app.mark_verification_inflight(
+            file_id.clone(),
+            VerificationTarget::Resume,
+            crate::tui::app::VerificationOwner::Explicit(
+                crate::tui::event::VerificationOperationId::new(1),
+            ),
+        );
         app.apply_core_event(CoreEvent::FileVerificationStarted {
             file_id: file_id.clone(),
         });
@@ -729,7 +733,7 @@ mod tests {
         assert!(!app.verification_is_inflight(&file_id));
         assert!(
             !app.verification_run(&file_id)
-                .is_some_and(|run| run.blocks_shutdown)
+                .is_some_and(|run| run.verification.blocks_shutdown())
         );
     }
 }

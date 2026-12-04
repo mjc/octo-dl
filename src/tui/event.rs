@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 /// This is intentionally distinct from both [`FileId`] and
 /// [`VerificationOperationId`]. It is an internal TUI/runtime identity and is
 /// not persisted in [`crate::core::FileLifecycle`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DownloadAttemptId(u64);
 
 impl DownloadAttemptId {
@@ -48,11 +48,6 @@ impl VerificationOperationId {
     #[must_use]
     pub const fn new(raw: u64) -> Self {
         Self(raw)
-    }
-
-    #[must_use]
-    pub const fn raw(self) -> u64 {
-        self.0
     }
 }
 
@@ -490,6 +485,7 @@ const fn download_event_name(event: &DownloadEvent) -> &'static str {
     match event {
         DownloadEvent::FileStart { .. } => "file start",
         DownloadEvent::ResumeValidationStarted { .. } => "resume validation start",
+        DownloadEvent::ResumeValidationChunk { .. } => "resume validation chunk",
         DownloadEvent::Progress { .. } => "progress",
         DownloadEvent::VerificationProgress { .. } => "verification progress",
         DownloadEvent::ResumeReused { .. } => "resume reuse",
@@ -549,6 +545,19 @@ pub enum LoginOutcome {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerificationTarget {
+    Resume,
+    Completed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyFileRequest {
+    pub file: FileId,
+    pub operation: Option<VerificationOperationId>,
+    pub resume_attempt: Option<DownloadAttemptId>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DownloadRequest {
     SubmitUrl {
@@ -561,19 +570,10 @@ pub enum DownloadRequest {
         file_ids: Vec<FileId>,
         attempt_ids: HashMap<FileId, DownloadAttemptId>,
     },
-    ReverifyFileIds {
+    VerifyFiles {
         source_url: String,
-        file_ids: Vec<FileId>,
-    },
-    ReverifyFileIdsWithOperations {
-        source_url: String,
-        file_ids: Vec<FileId>,
-        operation_ids: HashMap<FileId, VerificationOperationId>,
-    },
-    VerifyCompletedFileIdsWithOperations {
-        source_url: String,
-        file_ids: Vec<FileId>,
-        operation_ids: HashMap<FileId, VerificationOperationId>,
+        target: VerificationTarget,
+        files: Vec<VerifyFileRequest>,
     },
     SyncPendingOrder {
         file_ids: Vec<FileId>,
@@ -609,6 +609,11 @@ pub enum DownloadEvent {
     ResumeValidationStarted {
         id: FileId,
         attempt_id: DownloadAttemptId,
+    },
+    ResumeValidationChunk {
+        id: FileId,
+        attempt_id: DownloadAttemptId,
+        bytes_delta: u64,
     },
     Progress {
         id: FileId,
@@ -786,9 +791,9 @@ impl DownloadProgress for TuiProgress {
     fn on_resume_validation_chunk(&self, name: &str, bytes_delta: u64) {
         let id = self.intern_id(name);
         let attempt_id = self.attempt_id(&id);
-        let _ = self.tx.send(DownloadEvent::VerificationProgress {
+        let _ = self.tx.send(DownloadEvent::ResumeValidationChunk {
             id,
-            operation_id: Some(VerificationOperationId::new(attempt_id.raw())),
+            attempt_id,
             bytes_delta,
         });
     }
@@ -1205,12 +1210,12 @@ mod tests {
         progress.on_resume_validation_chunk(file_id.as_str(), 32);
         assert!(matches!(
             rx.blocking_recv().expect("validation progress should be emitted"),
-            DownloadEvent::VerificationProgress {
+            DownloadEvent::ResumeValidationChunk {
                 id,
-                operation_id,
+                attempt_id,
                 bytes_delta,
             } if id == file_id
-                && operation_id == Some(VerificationOperationId::new(4))
+                && attempt_id == crate::tui::event::DownloadAttemptId::new(4)
                 && bytes_delta == 32
         ));
 

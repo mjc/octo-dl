@@ -585,10 +585,8 @@ impl App {
             let attempt_ids = file_ids
                 .iter()
                 .filter_map(|file_id| {
-                    self.attempt_id(file_id)
-                        .copied()
-                        .filter(|attempt_id| attempt_id.raw() > 0)
-                        .map(|attempt_id| (file_id.clone(), attempt_id))
+                    let attempt_id = self.attempt_id(file_id);
+                    (attempt_id.raw() > 0).then(|| (file_id.clone(), attempt_id))
                 })
                 .collect();
             let outcome = self.try_dispatch_request(DownloadRequest::ResumeFileIds {

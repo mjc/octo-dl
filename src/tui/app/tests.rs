@@ -77,16 +77,13 @@ fn resolve_package(
 
 fn mark_verification_inflight(app: &mut App, id: &str) -> crate::core::FileId {
     let file_id = crate::core::FileId::from(id);
-    app.set_verifying(file_id.clone(), true);
-    app.mark_verification_inflight(file_id.clone());
-    let operation_id = crate::tui::event::VerificationOperationId::new(
-        app.attempt_id(&file_id)
-            .copied()
-            .unwrap_or(crate::tui::event::DownloadAttemptId::new(0))
-            .raw(),
+    let operation_id =
+        crate::tui::event::VerificationOperationId::new(app.attempt_id(&file_id).raw().max(1));
+    app.mark_verification_inflight(
+        file_id.clone(),
+        VerificationTarget::Resume,
+        crate::tui::app::VerificationOwner::Explicit(operation_id),
     );
-    app.set_verification_operation(&file_id, operation_id);
-    app.set_verification_target(&file_id, VerificationTarget::Resume);
     app.apply_core_event(CoreEvent::FileVerificationStarted {
         file_id: file_id.clone(),
     });
@@ -103,17 +100,35 @@ fn verification_run_keeps_the_file_attempt_generation() {
 
     app.track_verification_run(
         &file_id,
-        Some(operation_id),
-        Some(VerificationTarget::Resume),
-        true,
+        VerificationTarget::Resume,
+        crate::tui::app::VerificationOwner::TransferAttempt(attempt_id),
     );
-
-    assert_eq!(app.attempt_id(&file_id), Some(&attempt_id));
+    assert_eq!(app.attempt_id(&file_id), attempt_id);
     assert!(app.verification_is_inflight(&file_id));
     assert!(app.verification_run(&file_id).is_some_and(|run| {
-        run.operation_id == Some(operation_id)
-            && run.target == Some(VerificationTarget::Resume)
-            && run.blocks_shutdown
+        run.verification
+            == crate::tui::app::VerificationState::Inflight {
+                target: VerificationTarget::Resume,
+                owner: crate::tui::app::VerificationOwner::TransferAttempt(attempt_id),
+            }
+            && run.verification.blocks_shutdown()
+    }));
+
+    app.track_verification_run(
+        &file_id,
+        VerificationTarget::Resume,
+        crate::tui::app::VerificationOwner::Explicit(operation_id),
+    );
+
+    assert_eq!(app.attempt_id(&file_id), attempt_id);
+    assert!(app.verification_is_inflight(&file_id));
+    assert!(app.verification_run(&file_id).is_some_and(|run| {
+        run.verification
+            == crate::tui::app::VerificationState::Inflight {
+                target: VerificationTarget::Resume,
+                owner: crate::tui::app::VerificationOwner::Explicit(operation_id),
+            }
+            && !run.verification.blocks_shutdown()
     }));
 }
 
@@ -654,11 +669,12 @@ fn verification_progress_updates_visible_file_without_network_rate() {
     app.apply_core_event(CoreEvent::FileCompleted {
         file_id: "file.bin".to_string().into(),
     });
-    app.set_verifying(crate::core::FileId::from("file.bin"), true);
-    app.mark_verification_inflight("file.bin".to_string().into());
-    app.set_verification_target(
-        &"file.bin".to_string().into(),
+    app.mark_verification_inflight(
+        "file.bin".to_string().into(),
         VerificationTarget::Completed,
+        crate::tui::app::VerificationOwner::Explicit(
+            crate::tui::event::VerificationOperationId::new(1),
+        ),
     );
     app.apply_core_event(CoreEvent::FileVerificationStarted {
         file_id: "file.bin".to_string().into(),
@@ -741,9 +757,13 @@ fn completed_file_verified_preserves_existing_complete_lifecycle() {
     app.apply_core_event(CoreEvent::FileCompleted {
         file_id: file_id.clone(),
     });
-    app.set_verifying(file_id.clone(), true);
-    app.mark_verification_inflight(file_id.clone());
-    app.set_verification_target(&file_id, VerificationTarget::Completed);
+    app.mark_verification_inflight(
+        file_id.clone(),
+        VerificationTarget::Completed,
+        crate::tui::app::VerificationOwner::Explicit(
+            crate::tui::event::VerificationOperationId::new(1),
+        ),
+    );
     app.apply_core_event(CoreEvent::FileVerificationStarted {
         file_id: file_id.clone(),
     });
@@ -788,7 +808,7 @@ fn verification_progress_is_ignored_for_skipped_file() {
             collision: None,
         },
     });
-    app.set_verifying(file_id.clone(), true);
+    app.set_reverify_pending(file_id.clone(), true);
     app.apply_core_event(CoreEvent::FileVerificationStarted {
         file_id: file_id.clone(),
     });
@@ -822,9 +842,13 @@ fn verification_skipped_clears_resume_verification_state() {
             collision: None,
         },
     });
-    app.set_verifying(file_id.clone(), true);
-    app.mark_verification_inflight(file_id.clone());
-    app.set_verification_target(&file_id, VerificationTarget::Resume);
+    app.mark_verification_inflight(
+        file_id.clone(),
+        VerificationTarget::Resume,
+        crate::tui::app::VerificationOwner::Explicit(
+            crate::tui::event::VerificationOperationId::new(1),
+        ),
+    );
     app.apply_core_event(CoreEvent::FileVerificationStarted {
         file_id: file_id.clone(),
     });
@@ -863,9 +887,13 @@ fn verification_skipped_restores_completed_file_lifecycle() {
     app.apply_core_event(CoreEvent::FileCompleted {
         file_id: file_id.clone(),
     });
-    app.set_verifying(file_id.clone(), true);
-    app.mark_verification_inflight(file_id.clone());
-    app.set_verification_target(&file_id, VerificationTarget::Completed);
+    app.mark_verification_inflight(
+        file_id.clone(),
+        VerificationTarget::Completed,
+        crate::tui::app::VerificationOwner::Explicit(
+            crate::tui::event::VerificationOperationId::new(1),
+        ),
+    );
     app.apply_core_event(CoreEvent::FileVerificationStarted {
         file_id: file_id.clone(),
     });
@@ -1148,10 +1176,20 @@ fn reverify_package_clears_stale_verify_state_for_never_started_files() {
     );
     let one = crate::core::FileId::from("one.bin");
     let two = crate::core::FileId::from("two.bin");
-    app.set_verifying(one.clone(), true);
-    app.set_verifying(two.clone(), true);
-    app.mark_verification_inflight(one.clone());
-    app.mark_verification_inflight(two.clone());
+    app.mark_verification_inflight(
+        one.clone(),
+        VerificationTarget::Resume,
+        crate::tui::app::VerificationOwner::Explicit(
+            crate::tui::event::VerificationOperationId::new(1),
+        ),
+    );
+    app.mark_verification_inflight(
+        two.clone(),
+        VerificationTarget::Resume,
+        crate::tui::app::VerificationOwner::Explicit(
+            crate::tui::event::VerificationOperationId::new(2),
+        ),
+    );
 
     app.perform_reverify_package_action(package_id);
 
@@ -1173,8 +1211,7 @@ fn verification_progress_requires_explicit_target() {
     let mut app = test_app();
     let file_id: crate::core::FileId = "file.bin".to_string().into();
     resolve_package(&mut app, "https://mega.nz/file/root", &[("file.bin", 100)]);
-    app.set_verifying(file_id.clone(), true);
-    app.mark_verification_inflight(file_id.clone());
+    app.set_reverify_pending(file_id.clone(), true);
     app.apply_core_event(CoreEvent::FileVerificationStarted {
         file_id: file_id.clone(),
     });
@@ -1218,13 +1255,14 @@ fn reverify_package_includes_failed_file_with_partial_progress() {
     let request = url_rx.try_recv().unwrap();
     assert!(matches!(
         request,
-        crate::tui::event::DownloadRequest::ReverifyFileIdsWithOperations {
+        crate::tui::event::DownloadRequest::VerifyFiles {
             source_url: ref request_url,
-            file_ids,
-            operation_ids,
+            target: VerificationTarget::Resume,
+            ref files,
         } if request_url == source_url
-            && file_ids == vec![crate::core::FileId::from("failed.bin")]
-            && operation_ids.contains_key(&crate::core::FileId::from("failed.bin"))
+            && files.len() == 1
+            && files[0].file == "failed.bin"
+            && files[0].operation.is_some()
     ));
     assert!(url_rx.try_recv().is_err());
 }
@@ -1255,19 +1293,21 @@ fn reverify_active_file_bumps_attempt_generation() {
 
     assert_eq!(
         app.attempt_id(&file_id),
-        Some(&crate::tui::event::DownloadAttemptId::new(1))
+        crate::tui::event::DownloadAttemptId::new(1)
     );
     assert!(app.is_verifying(&file_id));
     let request = url_rx.try_recv().unwrap();
     assert!(matches!(
         request,
-        crate::tui::event::DownloadRequest::ReverifyFileIdsWithOperations {
+        crate::tui::event::DownloadRequest::VerifyFiles {
             ref source_url,
-            ref file_ids,
-            ref operation_ids,
+            target: VerificationTarget::Resume,
+            ref files,
         } if source_url == "https://mega.nz/file/root"
-            && file_ids == &vec![file_id.clone()]
-            && operation_ids.contains_key(&file_id)
+            && files.len() == 1
+            && files[0].file == file_id
+            && files[0].operation.is_some()
+            && files[0].resume_attempt == Some(crate::tui::event::DownloadAttemptId::new(1))
     ));
     assert!(url_rx.try_recv().is_err());
 }
@@ -1309,10 +1349,10 @@ fn reverify_file_and_package_actions_apply_the_same_active_file_transition() {
     assert_eq!(
         file_app
             .verification_run(&file_id)
-            .and_then(|run| run.operation_id.as_ref()),
+            .map(|run| run.verification),
         package_app
             .verification_run(&file_id)
-            .and_then(|run| run.operation_id.as_ref())
+            .map(|run| run.verification)
     );
     assert_eq!(
         file_app.is_verifying(&file_id),
@@ -1328,13 +1368,19 @@ fn reverify_file_and_package_actions_apply_the_same_active_file_transition() {
     );
     assert!(matches!(
         file_rx.try_recv().expect("file request should be queued"),
-        crate::tui::event::DownloadRequest::ReverifyFileIdsWithOperations { .. }
+        crate::tui::event::DownloadRequest::VerifyFiles {
+            target: VerificationTarget::Resume,
+            ..
+        }
     ));
     assert!(matches!(
         package_rx
             .try_recv()
             .expect("package request should be queued"),
-        crate::tui::event::DownloadRequest::ReverifyFileIdsWithOperations { .. }
+        crate::tui::event::DownloadRequest::VerifyFiles {
+            target: VerificationTarget::Resume,
+            ..
+        }
     ));
 }
 
@@ -1473,7 +1519,10 @@ fn package_reverify_rejects_when_cancellation_and_verification_cannot_both_be_qu
     );
     assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
-    assert_eq!(app.attempt_id(&file_id), None);
+    assert_eq!(
+        app.attempt_id(&file_id),
+        crate::tui::event::DownloadAttemptId::new(0)
+    );
     assert!(matches!(
         app.core_state
             .files()
@@ -1590,7 +1639,7 @@ fn stale_old_attempt_progress_is_ignored_during_alt_r_reverify() {
     assert!(app.verification_is_inflight(&file_id));
     assert_eq!(
         app.attempt_id(&file_id),
-        Some(&crate::tui::event::DownloadAttemptId::new(1)),
+        crate::tui::event::DownloadAttemptId::new(1),
         "stale old-attempt events must no longer match after Alt-R on an active file"
     );
 }
@@ -3028,7 +3077,7 @@ fn queued_file_with_new_attempt_can_readd_path_after_delete() {
     app.perform_delete_file_action(&file_id);
     assert_eq!(
         app.attempt_id(&file_id),
-        Some(&crate::tui::event::DownloadAttemptId::new(1))
+        crate::tui::event::DownloadAttemptId::new(1)
     );
     app.submit_url(source_url.to_string());
 
@@ -3104,9 +3153,9 @@ fn collection_resume_validation_progress_uses_current_attempt_and_rejects_stale_
         id: file_id.clone(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     });
-    app.handle_download_event(DownloadEvent::VerificationProgress {
+    app.handle_download_event(DownloadEvent::ResumeValidationChunk {
         id: file_id.clone(),
-        operation_id: Some(crate::tui::event::VerificationOperationId::new(0)),
+        attempt_id: crate::tui::event::DownloadAttemptId::new(0),
         bytes_delta: 25,
     });
     assert_eq!(
@@ -3124,9 +3173,9 @@ fn collection_resume_validation_progress_uses_current_attempt_and_rejects_stale_
         id: file_id.clone(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(1),
     });
-    app.handle_download_event(DownloadEvent::VerificationProgress {
+    app.handle_download_event(DownloadEvent::ResumeValidationChunk {
         id: file_id.clone(),
-        operation_id: Some(crate::tui::event::VerificationOperationId::new(0)),
+        attempt_id: crate::tui::event::DownloadAttemptId::new(0),
         bytes_delta: 10,
     });
     assert_eq!(
@@ -3137,9 +3186,9 @@ fn collection_resume_validation_progress_uses_current_attempt_and_rejects_stale_
         "progress from the previous collection attempt must be ignored"
     );
 
-    app.handle_download_event(DownloadEvent::VerificationProgress {
+    app.handle_download_event(DownloadEvent::ResumeValidationChunk {
         id: file_id.clone(),
-        operation_id: Some(crate::tui::event::VerificationOperationId::new(1)),
+        attempt_id: crate::tui::event::DownloadAttemptId::new(1),
         bytes_delta: 10,
     });
     assert_eq!(
@@ -3192,11 +3241,12 @@ fn typed_stale_verification_operation_is_rejected_after_reset() {
     });
 
     app.perform_reverify_file_action(&file_id);
-    let old_operation = crate::tui::event::VerificationOperationId::new(
-        app.attempt_id(&file_id)
-            .expect("reverify should establish an operation generation")
-            .raw(),
-    );
+    let Some(crate::tui::app::VerificationOwner::Explicit(old_operation)) = app
+        .verification_run(&file_id)
+        .and_then(|run| run.verification.owner())
+    else {
+        panic!("reverify should establish an operation generation");
+    };
     app.perform_reset_file_action(&file_id);
     app.handle_download_event(DownloadEvent::CompletedFileVerified {
         id: file_id.clone(),
@@ -3871,7 +3921,7 @@ fn resume_validation_progress_transitions_to_download_progress_on_network_bytes(
     assert!(app.is_verifying(&file_id));
     assert!(
         app.verification_run(&file_id)
-            .is_some_and(|run| run.target.is_some())
+            .is_some_and(|run| run.verification.target().is_some())
     );
 
     app.handle_download_event(crate::tui::event::DownloadEvent::Progress {
@@ -3889,7 +3939,7 @@ fn resume_validation_progress_transitions_to_download_progress_on_network_bytes(
     assert!(!app.verification_is_inflight(&file_id));
     assert!(
         app.verification_run(&file_id)
-            .is_none_or(|run| run.target.is_none())
+            .is_none_or(|run| run.verification.target().is_none())
     );
 }
 

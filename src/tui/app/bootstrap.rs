@@ -172,6 +172,7 @@ impl App {
                 },
             ),
             file_runtime: FileIdMap::default(),
+            next_verification_operation_id: 1,
             session_active: false,
             session_persistence: super::SessionPersistence::new(),
             core_state: DownloadState::new(SessionMeta::new()),

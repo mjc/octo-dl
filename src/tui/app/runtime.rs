@@ -24,46 +24,40 @@ const MAX_DOWNLOAD_EVENTS_PER_TICK: usize = 256;
 const MAX_TOKEN_MESSAGES_PER_TICK: usize = 256;
 const HEADLESS_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(in crate::tui) enum DownloadTaskState {
-    NotStarted(PendingDownloadChannels),
-    Running,
-    Stopping,
-    Stopped,
-    Failed(String),
-}
-
 pub(in crate::tui) struct PendingDownloadChannels {
     pub url_rx: mpsc::Receiver<DownloadRequest>,
     pub pause_rx: watch::Receiver<bool>,
     pub token_tx: mpsc::Sender<TokenMessage>,
 }
 
-struct OwnedDownloadTask {
+pub(in crate::tui) struct OwnedDownloadTask {
     cancellation: CancellationToken,
     join: tokio::task::JoinHandle<()>,
 }
 
-pub(in crate::tui) struct DownloadTaskLifecycle {
-    state: DownloadTaskState,
-    task: Option<OwnedDownloadTask>,
+pub(in crate::tui) enum DownloadTaskLifecycle {
+    NotStarted(PendingDownloadChannels),
+    Running(OwnedDownloadTask),
+    #[cfg(test)]
+    RunningDetachedForTest,
+    Stopping(OwnedDownloadTask),
+    Stopped,
+    Failed(String),
 }
 
 impl DownloadTaskLifecycle {
     pub(super) const fn new(channels: PendingDownloadChannels) -> Self {
-        Self {
-            state: DownloadTaskState::NotStarted(channels),
-            task: None,
-        }
+        Self::NotStarted(channels)
     }
 
     pub(super) fn take_pending_channels(
         &mut self,
     ) -> Result<PendingDownloadChannels, &'static str> {
-        let state = std::mem::replace(&mut self.state, DownloadTaskState::Stopped);
+        let state = std::mem::replace(self, Self::Stopped);
         match state {
-            DownloadTaskState::NotStarted(channels) => Ok(channels),
+            Self::NotStarted(channels) => Ok(channels),
             state => {
-                self.state = state;
+                *self = state;
                 Err("download task channels are unavailable")
             }
         }
@@ -71,8 +65,8 @@ impl DownloadTaskLifecycle {
 
     #[cfg(test)]
     pub(super) fn pending_token_sender(&self) -> Option<mpsc::Sender<TokenMessage>> {
-        match &self.state {
-            DownloadTaskState::NotStarted(channels) => Some(channels.token_tx.clone()),
+        match self {
+            Self::NotStarted(channels) => Some(channels.token_tx.clone()),
             _ => None,
         }
     }
@@ -81,100 +75,96 @@ impl DownloadTaskLifecycle {
         cancellation: CancellationToken,
         join: tokio::task::JoinHandle<()>,
     ) -> Self {
-        Self {
-            state: DownloadTaskState::Running,
-            task: Some(OwnedDownloadTask { cancellation, join }),
-        }
+        Self::Running(OwnedDownloadTask { cancellation, join })
     }
 
     #[cfg(test)]
     pub(super) fn set_running_for_test(&mut self) {
-        if matches!(self.state, DownloadTaskState::NotStarted(_)) {
-            self.state = DownloadTaskState::Running;
+        if matches!(self, Self::NotStarted(_)) {
+            *self = Self::RunningDetachedForTest;
         }
     }
 
     pub(super) const fn has_started(&self) -> bool {
-        match &self.state {
-            DownloadTaskState::NotStarted(_) => false,
-            DownloadTaskState::Running
-            | DownloadTaskState::Stopping
-            | DownloadTaskState::Stopped
-            | DownloadTaskState::Failed(_) => true,
+        match self {
+            Self::NotStarted(_) => false,
+            Self::Running(_) | Self::Stopping(_) | Self::Stopped | Self::Failed(_) => true,
+            #[cfg(test)]
+            Self::RunningDetachedForTest => true,
         }
     }
 
     pub(super) fn is_finished(&self) -> bool {
-        self.task
-            .as_ref()
-            .is_some_and(|task| task.join.is_finished())
-    }
-
-    pub(super) fn request_stop(&mut self) {
-        match &self.state {
-            DownloadTaskState::Running => {
-                if let Some(task) = &self.task {
-                    task.cancellation.cancel();
-                }
-                self.state = DownloadTaskState::Stopping;
-            }
-            DownloadTaskState::NotStarted(_)
-            | DownloadTaskState::Stopping
-            | DownloadTaskState::Stopped
-            | DownloadTaskState::Failed(_) => {}
+        match self {
+            Self::Running(task) | Self::Stopping(task) => task.join.is_finished(),
+            Self::NotStarted(_) | Self::Stopped | Self::Failed(_) => false,
+            #[cfg(test)]
+            Self::RunningDetachedForTest => false,
         }
     }
 
-    pub(super) async fn await_stop(&mut self) -> Result<(), String> {
-        let Some(task) = self.task.as_mut() else {
-            return if let DownloadTaskState::NotStarted(_) = &self.state {
-                self.state = DownloadTaskState::Stopped;
-                Ok(())
-            } else {
-                match &self.state {
-                    DownloadTaskState::Stopped => Ok(()),
-                    DownloadTaskState::Failed(error) => Err(error.clone()),
-                    _ => Err("download task has no join handle".to_string()),
-                }
-            };
+    pub(super) fn request_stop(&mut self) {
+        let state = std::mem::replace(self, Self::Stopped);
+        *self = match state {
+            Self::Running(task) => {
+                task.cancellation.cancel();
+                Self::Stopping(task)
+            }
+            other => other,
         };
-        let result = (&mut task.join).await;
-        self.task = None;
+    }
+
+    pub(super) async fn await_stop(&mut self) -> Result<(), String> {
+        let result = match self {
+            Self::NotStarted(_) => {
+                *self = Self::Stopped;
+                return Ok(());
+            }
+            Self::Stopped => return Ok(()),
+            Self::Failed(error) => return Err(error.clone()),
+            #[cfg(test)]
+            Self::RunningDetachedForTest => {
+                return Err("download task has no join handle".to_string());
+            }
+            Self::Running(task) | Self::Stopping(task) => (&mut task.join).await,
+        };
         match result {
             Ok(()) => {
-                self.state = DownloadTaskState::Stopped;
+                *self = Self::Stopped;
                 Ok(())
             }
             Err(error) => {
                 let error = format!("download task failed: {error}");
-                self.state = DownloadTaskState::Failed(error.clone());
+                *self = Self::Failed(error.clone());
                 Err(error)
             }
         }
     }
 
     pub(super) async fn abort_and_reap(&mut self) -> Result<(), String> {
-        if let Some(task) = self.task.take() {
-            task.cancellation.cancel();
-            task.join.abort();
-            match task.join.await {
-                Ok(()) => {
-                    self.state = DownloadTaskState::Stopped;
-                    Ok(())
-                }
-                Err(error) if error.is_cancelled() => {
-                    let error = "download task did not acknowledge shutdown before deadline";
-                    self.state = DownloadTaskState::Failed(error.to_string());
-                    Err(error.to_string())
-                }
-                Err(error) => {
-                    let error = format!("download task failed while being stopped: {error}");
-                    self.state = DownloadTaskState::Failed(error.clone());
-                    Err(error)
+        let state = std::mem::replace(self, Self::Stopped);
+        match state {
+            Self::Running(task) | Self::Stopping(task) => {
+                task.cancellation.cancel();
+                task.join.abort();
+                match task.join.await {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.is_cancelled() => {
+                        let error = "download task did not acknowledge shutdown before deadline";
+                        *self = Self::Failed(error.to_string());
+                        Err(error.to_string())
+                    }
+                    Err(error) => {
+                        let error = format!("download task failed while being stopped: {error}");
+                        *self = Self::Failed(error.clone());
+                        Err(error)
+                    }
                 }
             }
-        } else {
-            self.await_stop().await
+            other => {
+                *self = other;
+                self.await_stop().await
+            }
         }
     }
 }
@@ -203,7 +193,7 @@ impl App {
         pending.extend(
             self.file_runtime
                 .iter()
-                .filter(|(_, run)| run.verification_inflight && run.blocks_shutdown)
+                .filter(|(_, run)| run.verification.blocks_shutdown())
                 .map(|(id, _)| id.clone()),
         );
         pending.extend(
@@ -218,13 +208,15 @@ impl App {
         let file_ids = self
             .file_runtime
             .iter()
-            .filter(|(_, run)| run.verification_inflight && !run.blocks_shutdown)
+            .filter(|(_, run)| {
+                run.verification.is_inflight() && !run.verification.blocks_shutdown()
+            })
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         for id in file_ids {
-            let completed = self
-                .verification_run(&id)
-                .is_some_and(|run| run.target == Some(super::VerificationTarget::Completed));
+            let completed = self.verification_run(&id).is_some_and(|run| {
+                run.verification.target() == Some(super::VerificationTarget::Completed)
+            });
             self.handle_verification_skipped_event(id, completed);
         }
     }
@@ -233,13 +225,13 @@ impl App {
         let file_ids = self
             .file_runtime
             .iter()
-            .filter(|(_, run)| run.verification_inflight)
+            .filter(|(_, run)| run.verification.is_inflight())
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         for id in file_ids {
-            let completed = self
-                .verification_run(&id)
-                .is_some_and(|run| run.target == Some(super::VerificationTarget::Completed));
+            let completed = self.verification_run(&id).is_some_and(|run| {
+                run.verification.target() == Some(super::VerificationTarget::Completed)
+            });
             self.handle_verification_skipped_event(id, completed);
         }
     }
@@ -513,6 +505,13 @@ impl App {
             DownloadEvent::ResumeValidationStarted { id, attempt_id } => {
                 self.handle_resume_validation_started_event(id, attempt_id);
             }
+            DownloadEvent::ResumeValidationChunk {
+                id,
+                attempt_id,
+                bytes_delta,
+            } => {
+                self.handle_resume_validation_chunk_event(id, attempt_id, bytes_delta);
+            }
             DownloadEvent::Progress {
                 id,
                 delta,
@@ -764,7 +763,7 @@ impl App {
             || self
                 .file_runtime
                 .values()
-                .any(|run| run.verification_inflight && run.target.is_some())
+                .any(|run| run.verification.is_inflight())
     }
 
     pub(crate) fn handle_terminal_tick(
@@ -1053,12 +1052,12 @@ mod tests {
 
         task.request_stop();
         cleanup_started_rx.await.unwrap();
-        assert!(matches!(task.state, DownloadTaskState::Stopping));
+        assert!(matches!(task, DownloadTaskLifecycle::Stopping(_)));
 
         finish_cleanup_tx.send(()).unwrap();
         task.await_stop().await.unwrap();
 
-        assert!(matches!(task.state, DownloadTaskState::Stopped));
+        assert!(matches!(task, DownloadTaskLifecycle::Stopped));
     }
 
     #[tokio::test]
@@ -1071,7 +1070,7 @@ mod tests {
         let error = task.await_stop().await.unwrap_err();
 
         assert!(error.contains("cleanup failed"));
-        assert!(matches!(task.state, DownloadTaskState::Failed(_)));
+        assert!(matches!(task, DownloadTaskLifecycle::Failed(_)));
     }
 
     #[tokio::test]
@@ -1089,7 +1088,7 @@ mod tests {
         let error = task.abort_and_reap().await.unwrap_err();
 
         assert!(error.contains("did not acknowledge shutdown"));
-        assert!(matches!(task.state, DownloadTaskState::Failed(_)));
+        assert!(matches!(task, DownloadTaskLifecycle::Failed(_)));
     }
 
     #[tokio::test]
@@ -1323,10 +1322,7 @@ mod tests {
             .expect("shutdown waits for task cleanup, then completes")
             .expect("headless runtime joins");
 
-        assert!(matches!(
-            app.download_task.state,
-            DownloadTaskState::Stopped
-        ));
+        assert!(matches!(app.download_task, DownloadTaskLifecycle::Stopped));
     }
 
     #[tokio::test]
@@ -1973,11 +1969,12 @@ mod tests {
                 collision: None,
             },
         });
-        app.set_verifying(crate::core::FileId::from("file.bin"), true);
-        app.mark_verification_inflight("file.bin".to_string().into());
-        app.set_verification_target(
-            &"file.bin".to_string().into(),
+        app.mark_verification_inflight(
+            "file.bin".to_string().into(),
             crate::tui::app::VerificationTarget::Resume,
+            crate::tui::app::VerificationOwner::Explicit(
+                crate::tui::event::VerificationOperationId::new(1),
+            ),
         );
         app.apply_core_event(crate::core::CoreEvent::FileVerificationStarted {
             file_id: "file.bin".to_string().into(),
@@ -2036,8 +2033,8 @@ mod tests {
         assert!(app.verification_is_inflight("file.bin"));
         assert_eq!(
             app.verification_run("file.bin")
-                .and_then(|run| run.target.as_ref()),
-            Some(&crate::tui::app::VerificationTarget::Resume)
+                .and_then(|run| run.verification.target()),
+            Some(crate::tui::app::VerificationTarget::Resume)
         );
         let file = app
             .core_state
@@ -2067,11 +2064,12 @@ mod tests {
                 collision: None,
             },
         });
-        app.set_verifying(crate::core::FileId::from("file.bin"), true);
-        app.mark_verification_inflight("file.bin".to_string().into());
-        app.set_verification_target(
-            &"file.bin".to_string().into(),
+        app.mark_verification_inflight(
+            "file.bin".to_string().into(),
             crate::tui::app::VerificationTarget::Resume,
+            crate::tui::app::VerificationOwner::Explicit(
+                crate::tui::event::VerificationOperationId::new(1),
+            ),
         );
         app.apply_core_event(crate::core::CoreEvent::FileVerificationStarted {
             file_id: "file.bin".to_string().into(),

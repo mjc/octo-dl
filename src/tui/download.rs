@@ -19,7 +19,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::event::{
     DownloadAttemptId, DownloadChannels, DownloadEvent, DownloadEventSender, DownloadRequest,
-    FileOrigin, QueuedFile, TokenMessage, TuiProgress, VerificationOperationId,
+    FileOrigin, QueuedFile, TokenMessage, TuiProgress, VerificationOperationId, VerificationTarget,
+    VerifyFileRequest,
 };
 use crate::core::{FileAccounting, FileId, PackageId};
 use crate::{
@@ -205,12 +206,23 @@ struct DownloadTaskResult {
     result: crate::Result<crate::FileStats>,
 }
 
+#[derive(Default)]
+struct SchedulerFileEntry {
+    download: Option<QueuedDownload>,
+    active: bool,
+    resume_priority: bool,
+}
+
+impl SchedulerFileEntry {
+    const fn is_empty(&self) -> bool {
+        self.download.is_none() && !self.active && !self.resume_priority
+    }
+}
+
 struct SchedulerState {
     desired_pending: IndexSet<FileId, FxBuildHasher>,
     pending_queue: VecDeque<FileId>,
-    resume_priority_set: HashSet<FileId, FxBuildHasher>,
-    available_downloads: HashMap<FileId, QueuedDownload, FxBuildHasher>,
-    active_downloads: HashSet<FileId, FxBuildHasher>,
+    entries: HashMap<FileId, SchedulerFileEntry, FxBuildHasher>,
     active_task_files: HashMap<tokio::task::Id, (FileId, DownloadAttemptId)>,
     join_set: tokio::task::JoinSet<DownloadTaskResult>,
 }
@@ -220,41 +232,90 @@ impl SchedulerState {
         Self {
             desired_pending: IndexSet::with_hasher(FxBuildHasher),
             pending_queue: VecDeque::new(),
-            resume_priority_set: HashSet::with_hasher(FxBuildHasher),
-            available_downloads: HashMap::with_hasher(FxBuildHasher),
-            active_downloads: HashSet::with_hasher(FxBuildHasher),
+            entries: HashMap::with_hasher(FxBuildHasher),
             active_task_files: HashMap::new(),
             join_set: tokio::task::JoinSet::new(),
         }
     }
 
+    fn prune_if_empty(&mut self, file_id: &FileId) {
+        if self
+            .entries
+            .get(file_id)
+            .is_some_and(SchedulerFileEntry::is_empty)
+        {
+            self.entries.remove(file_id);
+        }
+    }
+
     fn has_available_download(&self, file_id: &FileId) -> bool {
-        self.available_downloads.contains_key(file_id)
+        self.entries
+            .get(file_id)
+            .is_some_and(|entry| entry.download.is_some())
+    }
+
+    fn available_download(&self, file_id: &FileId) -> Option<&QueuedDownload> {
+        self.entries
+            .get(file_id)
+            .and_then(|entry| entry.download.as_ref())
     }
 
     fn has_active_download(&self, file_id: &FileId) -> bool {
-        self.active_downloads.contains(file_id)
+        self.entries.get(file_id).is_some_and(|entry| entry.active)
+    }
+
+    fn active_download_count(&self) -> usize {
+        self.entries.values().filter(|entry| entry.active).count()
+    }
+
+    fn has_any_active_downloads(&self) -> bool {
+        self.entries.values().any(|entry| entry.active)
+    }
+
+    fn is_resume_priority(&self, file_id: &FileId) -> bool {
+        self.entries
+            .get(file_id)
+            .is_some_and(|entry| entry.resume_priority)
+    }
+
+    #[cfg(test)]
+    fn insert_active_for_test(&mut self, file_id: FileId) {
+        self.entries.entry(file_id).or_default().active = true;
+    }
+
+    #[cfg(test)]
+    fn insert_available_for_test(&mut self, download: QueuedDownload) {
+        let file_id = download.file_id.clone();
+        self.entries.entry(file_id).or_default().download = Some(download);
+    }
+
+    #[cfg(test)]
+    fn insert_resume_priority_for_test(&mut self, file_id: FileId) {
+        self.entries.entry(file_id).or_default().resume_priority = true;
     }
 
     /// Atomically moves a queued file into the active state.
     ///
-    /// The scheduler still owns the queue and task map for now, but callers
-    /// must use this transition so the value-keyed active state cannot diverge
-    /// from the pending queue when a task is started.
+    /// Callers must use this transition so the value-keyed active state cannot
+    /// diverge from the pending queue when a task is started.
     fn claim_download(&mut self, file_id: &FileId) -> bool {
         if self.has_active_download(file_id) {
             return false;
         }
 
         self.pending_queue.retain(|pending| pending != file_id);
-        self.resume_priority_set.remove(file_id);
-        self.active_downloads.insert(file_id.clone());
+        let entry = self.entries.entry(file_id.clone()).or_default();
+        entry.resume_priority = false;
+        entry.active = true;
         true
     }
 
     /// Releases a claim when task setup fails before a task is spawned.
     fn release_download_claim(&mut self, file_id: FileId) {
-        self.active_downloads.remove(&file_id);
+        if let Some(entry) = self.entries.get_mut(&file_id) {
+            entry.active = false;
+        }
+        self.prune_if_empty(&file_id);
         if !self.pending_queue.contains(&file_id) {
             self.pending_queue.push_front(file_id);
         }
@@ -285,8 +346,10 @@ impl SchedulerState {
 
     fn register_resolved_batch(&mut self, batch: CollectedBatch) -> CollectedBatch {
         for item in &batch.queued_items {
-            self.available_downloads
-                .insert(item.file_id.clone(), item.clone());
+            self.entries
+                .entry(item.file_id.clone())
+                .or_default()
+                .download = Some(item.clone());
         }
         batch
     }
@@ -297,32 +360,40 @@ impl SchedulerState {
         attempt_id: DownloadAttemptId,
         result: &crate::Result<crate::FileStats>,
     ) {
-        self.active_downloads.remove(file_id);
-        if result.as_ref().is_err_and(crate::Error::is_cancelled) {
-            self.rebuild_pending_queue();
-            return;
+        if let Some(entry) = self.entries.get_mut(file_id) {
+            entry.active = false;
+            if !result.as_ref().is_err_and(crate::Error::is_cancelled)
+                && entry
+                    .download
+                    .as_ref()
+                    .is_some_and(|available| available.attempt_id == attempt_id)
+            {
+                entry.download = None;
+            }
         }
-        let finished_attempt_is_available = self
-            .available_downloads
-            .get(file_id)
-            .is_some_and(|available| available.attempt_id == attempt_id);
-        if finished_attempt_is_available {
-            self.available_downloads.remove(file_id);
-        }
+        self.prune_if_empty(file_id);
         self.rebuild_pending_queue();
     }
 
     fn discard_download(&mut self, file_id: &FileId, attempt_id: DownloadAttemptId) {
-        self.active_downloads.remove(file_id);
-        let failed_attempt_is_available = self
-            .available_downloads
-            .get(file_id)
-            .is_some_and(|available| available.attempt_id == attempt_id);
-        if failed_attempt_is_available {
-            self.available_downloads.remove(file_id);
-            self.resume_priority_set.remove(file_id);
+        let remove_pending = self.entries.get_mut(file_id).is_some_and(|entry| {
+            entry.active = false;
+            if entry
+                .download
+                .as_ref()
+                .is_some_and(|available| available.attempt_id == attempt_id)
+            {
+                entry.download = None;
+                entry.resume_priority = false;
+                true
+            } else {
+                false
+            }
+        });
+        if remove_pending {
             self.pending_queue.retain(|pending| pending != file_id);
         }
+        self.prune_if_empty(file_id);
         self.rebuild_pending_queue();
     }
 
@@ -334,20 +405,25 @@ impl SchedulerState {
             .collect::<HashSet<_, FxBuildHasher>>();
         for file_id in file_ids {
             let active = self.has_active_download(file_id);
-            if let Some(download) = self.available_downloads.remove(file_id) {
-                paused.push(download);
+            if let Some(entry) = self.entries.get_mut(file_id) {
+                if let Some(download) = entry.download.take() {
+                    paused.push(download);
+                }
+                entry.resume_priority = false;
             }
-            self.resume_priority_set.remove(file_id);
+            self.prune_if_empty(file_id);
             if !active {
                 self.desired_pending.shift_remove(file_id);
             }
         }
-        let active_file_ids = self.active_downloads.clone();
+        let entries = &self.entries;
         self.desired_pending.retain(|file_id| {
-            !removed_file_ids.contains(file_id.as_str()) || active_file_ids.contains(file_id)
+            !removed_file_ids.contains(file_id.as_str())
+                || entries.get(file_id).is_some_and(|entry| entry.active)
         });
         self.pending_queue.retain(|file_id| {
-            !removed_file_ids.contains(file_id.as_str()) || active_file_ids.contains(file_id)
+            !removed_file_ids.contains(file_id.as_str())
+                || entries.get(file_id).is_some_and(|entry| entry.active)
         });
         paused
     }
@@ -355,34 +431,39 @@ impl SchedulerState {
     fn unpause_downloads(&mut self, downloads: impl IntoIterator<Item = QueuedDownload>) {
         for download in downloads {
             let file_id = download.file_id.clone();
-            self.available_downloads.insert(file_id.clone(), download);
+            let active = self.has_active_download(&file_id);
+            let entry = self.entries.entry(file_id.clone()).or_default();
+            entry.download = Some(download);
+            entry.resume_priority = true;
             self.desired_pending.insert(file_id.clone());
-            if !self.has_active_download(&file_id) {
-                self.pending_queue.push_back(file_id.clone());
+            if !active {
+                self.pending_queue.push_back(file_id);
             }
-            self.resume_priority_set.insert(file_id);
         }
     }
 
     fn mark_resume_priority_file_ids(&mut self, file_ids: &[FileId]) {
-        self.resume_priority_set.extend(file_ids.iter().cloned());
+        for file_id in file_ids {
+            self.entries
+                .entry(file_id.clone())
+                .or_default()
+                .resume_priority = true;
+        }
     }
 
     fn clear_resume_priority_file_ids(&mut self, file_ids: impl IntoIterator<Item = FileId>) {
         for file_id in file_ids {
-            self.resume_priority_set.remove(&file_id);
+            if let Some(entry) = self.entries.get_mut(&file_id) {
+                entry.resume_priority = false;
+            }
+            self.prune_if_empty(&file_id);
         }
     }
 
     fn rebuild_pending_queue(&mut self) {
-        let desired_pending = &self.desired_pending;
-        let available_downloads = &self.available_downloads;
-        let active_downloads = &self.active_downloads;
         self.pending_queue.clear();
-        for file_id in desired_pending {
-            let is_available = available_downloads.contains_key(file_id);
-            let is_active = active_downloads.contains(file_id);
-            if is_available && !is_active {
+        for file_id in &self.desired_pending {
+            if self.has_available_download(file_id) && !self.has_active_download(file_id) {
                 self.pending_queue.push_back(file_id.clone());
             }
         }
@@ -401,9 +482,9 @@ impl SchedulerState {
             .pending_queue
             .iter()
             .filter(|file_id| {
-                self.resume_priority_set.contains(*file_id)
+                self.is_resume_priority(file_id)
                     && is_available(file_id)
-                    && !self.active_downloads.contains(*file_id)
+                    && !self.has_active_download(file_id)
             })
             .take(capacity)
             .cloned()
@@ -412,16 +493,16 @@ impl SchedulerState {
             return resume_priority;
         }
         if self
-            .resume_priority_set
-            .iter()
-            .any(|file_id| !self.active_downloads.contains(file_id))
+            .entries
+            .values()
+            .any(|entry| entry.resume_priority && !entry.active)
         {
             return Vec::new();
         }
 
         self.pending_queue
             .iter()
-            .filter(|file_id| is_available(file_id) && !self.active_downloads.contains(*file_id))
+            .filter(|file_id| is_available(file_id) && !self.has_active_download(file_id))
             .take(capacity)
             .cloned()
             .collect()
@@ -451,9 +532,9 @@ impl DownloadProgress for FileProgress {
     }
 
     fn on_resume_validation_chunk(&self, _name: &str, bytes_delta: u64) {
-        let _ = self.tx.send(DownloadEvent::VerificationProgress {
+        let _ = self.tx.send(DownloadEvent::ResumeValidationChunk {
             id: self.id.clone(),
-            operation_id: Some(VerificationOperationId::new(self.attempt_id.raw())),
+            attempt_id: self.attempt_id,
             bytes_delta,
         });
     }
@@ -641,7 +722,7 @@ pub(super) async fn run_download(channels: DownloadChannels, config: DownloadCon
                     break;
                 }
             }
-            Some(result) = scheduler.join_set.join_next(), if !scheduler.active_downloads.is_empty() => {
+            Some(result) = scheduler.join_set.join_next(), if scheduler.has_any_active_downloads() => {
                 handle_download_join_result(result, &mut scheduler, &tx);
                 if !flush_ready_download_requests(
                     &runtime,
@@ -747,17 +828,24 @@ fn queue_download_request_events(request: &DownloadRequest, tx: &DownloadEventSe
                 file_ids.len()
             )));
         }
-        DownloadRequest::ReverifyFileIds { file_ids, .. }
-        | DownloadRequest::ReverifyFileIdsWithOperations { file_ids, .. } => {
+        DownloadRequest::VerifyFiles {
+            target: VerificationTarget::Resume,
+            files,
+            ..
+        } => {
             let _ = tx.send(DownloadEvent::StatusMessage(format!(
                 "Reverifying {} file(s)...",
-                file_ids.len()
+                files.len()
             )));
         }
-        DownloadRequest::VerifyCompletedFileIdsWithOperations { file_ids, .. } => {
+        DownloadRequest::VerifyFiles {
+            target: VerificationTarget::Completed,
+            files,
+            ..
+        } => {
             let _ = tx.send(DownloadEvent::StatusMessage(format!(
                 "Verifying {} completed file(s)...",
-                file_ids.len()
+                files.len()
             )));
         }
         DownloadRequest::SyncPendingOrder { .. } => {}
@@ -787,28 +875,20 @@ async fn handle_download_request(
             collected.emit_events(tx);
             true
         }
-        DownloadRequest::ReverifyFileIds {
+        DownloadRequest::VerifyFiles {
             source_url,
-            file_ids,
+            target: VerificationTarget::Resume,
+            files,
         } => {
-            handle_reverify_request(source_url, file_ids, HashMap::new(), runtime, scheduler, tx)
-                .await;
+            handle_reverify_request(source_url, files, runtime, scheduler, tx).await;
             true
         }
-        DownloadRequest::ReverifyFileIdsWithOperations {
+        DownloadRequest::VerifyFiles {
             source_url,
-            file_ids,
-            operation_ids,
+            target: VerificationTarget::Completed,
+            files,
         } => {
-            handle_reverify_request(source_url, file_ids, operation_ids, runtime, scheduler, tx)
-                .await;
-            true
-        }
-        DownloadRequest::VerifyCompletedFileIdsWithOperations {
-            source_url,
-            file_ids,
-            operation_ids,
-        } => {
+            let (file_ids, operation_ids) = split_verify_requests(files);
             verify_completed_files(source_url, file_ids, operation_ids, runtime, tx).await;
             true
         }
@@ -819,24 +899,55 @@ async fn handle_download_request(
     }
 }
 
+fn split_verify_requests(
+    files: Vec<VerifyFileRequest>,
+) -> (Vec<FileId>, HashMap<FileId, VerificationOperationId>) {
+    let mut file_ids = Vec::with_capacity(files.len());
+    let mut operation_ids = HashMap::new();
+    for entry in files {
+        if let Some(operation_id) = entry.operation {
+            operation_ids.insert(entry.file.clone(), operation_id);
+        }
+        file_ids.push(entry.file);
+    }
+    (file_ids, operation_ids)
+}
+
 async fn handle_reverify_request(
     source_url: String,
-    file_ids: Vec<FileId>,
-    operation_ids: HashMap<FileId, VerificationOperationId>,
+    files: Vec<VerifyFileRequest>,
     runtime: &DownloadRuntime,
     scheduler: &mut SchedulerState,
     tx: &DownloadEventSender,
 ) {
-    let paused = scheduler.pause_file_ids(&file_ids);
-    let mut paused = paused;
+    queue_download_request_events(
+        &DownloadRequest::VerifyFiles {
+            source_url: source_url.clone(),
+            target: VerificationTarget::Resume,
+            files: files.clone(),
+        },
+        tx,
+    );
+    let resume_attempt_ids = files
+        .iter()
+        .filter_map(|entry| {
+            entry
+                .resume_attempt
+                .map(|attempt_id| (entry.file.clone(), attempt_id))
+        })
+        .collect::<HashMap<_, _>>();
+    let (file_ids, operation_ids) = split_verify_requests(files);
+    let mut paused = scheduler.pause_file_ids(&file_ids);
     for download in &mut paused {
-        if let Some(operation_id) = operation_ids.get(&download.file_id) {
-            download.attempt_id = DownloadAttemptId::new(operation_id.raw());
+        if let Some(attempt_id) = resume_attempt_ids.get(&download.file_id).copied() {
+            download.attempt_id = attempt_id;
         }
     }
-    for (id, operation_id) in &operation_ids {
-        if let Some(download) = scheduler.available_downloads.get_mut(id) {
-            download.attempt_id = DownloadAttemptId::new(operation_id.raw());
+    for (id, attempt_id) in &resume_attempt_ids {
+        if let Some(entry) = scheduler.entries.get_mut(id)
+            && let Some(download) = entry.download.as_mut()
+        {
+            download.attempt_id = *attempt_id;
         }
     }
     let paused_ids = paused
@@ -844,13 +955,6 @@ async fn handle_reverify_request(
         .map(|download| download.file_id.clone())
         .collect::<Vec<_>>();
     scheduler.mark_resume_priority_file_ids(&paused_ids);
-    queue_download_request_events(
-        &DownloadRequest::ReverifyFileIds {
-            source_url: source_url.clone(),
-            file_ids: file_ids.clone(),
-        },
-        tx,
-    );
     let reverified =
         reverify_resume_files(source_url, file_ids.clone(), operation_ids, runtime, tx).await;
     let reverified_ids = reverified.keys().cloned().collect::<HashSet<_>>();
@@ -937,10 +1041,7 @@ where
                 }
                 entry.1.extend(attempt_ids.clone());
             }
-            DownloadRequest::ReverifyFileIds { .. }
-            | DownloadRequest::ReverifyFileIdsWithOperations { .. }
-            | DownloadRequest::VerifyCompletedFileIdsWithOperations { .. }
-            | DownloadRequest::SyncPendingOrder { .. } => {}
+            DownloadRequest::VerifyFiles { .. } | DownloadRequest::SyncPendingOrder { .. } => {}
         }
     }
 
@@ -1029,16 +1130,10 @@ async fn resolve_dlc_urls(
     }
 }
 
-#[derive(Clone, Copy)]
-enum VerificationKind {
-    Completed,
-    Resume,
-}
-
 async fn collect_verification_items(
     source_url: &str,
     file_ids: Vec<FileId>,
-    kind: VerificationKind,
+    target: VerificationTarget,
     runtime: &DownloadRuntime,
     tx: &DownloadEventSender,
 ) -> (
@@ -1083,9 +1178,9 @@ async fn collect_verification_items(
             .into_iter()
             .next()
             .expect("single-source inspection produces one source");
-        let candidates = match kind {
-            VerificationKind::Completed => inspected.completed,
-            VerificationKind::Resume => inspected
+        let candidates = match target {
+            VerificationTarget::Completed => inspected.completed,
+            VerificationTarget::Resume => inspected
                 .to_download
                 .into_iter()
                 .chain(inspected.completed)
@@ -1120,7 +1215,7 @@ async fn verify_completed_files(
     let (requested, matched, items) = collect_verification_items(
         &source_url,
         file_ids,
-        VerificationKind::Completed,
+        VerificationTarget::Completed,
         runtime,
         tx,
     )
@@ -1203,9 +1298,14 @@ async fn reverify_resume_files(
     runtime: &DownloadRuntime,
     tx: &DownloadEventSender,
 ) -> HashMap<FileId, crate::ResumeReverify> {
-    let (requested, matched, items) =
-        collect_verification_items(&source_url, file_ids, VerificationKind::Resume, runtime, tx)
-            .await;
+    let (requested, matched, items) = collect_verification_items(
+        &source_url,
+        file_ids,
+        VerificationTarget::Resume,
+        runtime,
+        tx,
+    )
+    .await;
 
     let operation_ids = Arc::new(operation_ids);
     let operation_ids_for_items = Arc::clone(&operation_ids);
@@ -1349,12 +1449,12 @@ async fn start_pending_downloads(
 
     let capacity = runtime
         .concurrent_files
-        .saturating_sub(scheduler.active_downloads.len());
+        .saturating_sub(scheduler.active_download_count());
     let startable = scheduler.select_startable_file_ids(capacity, |file_id| {
-        scheduler.available_downloads.contains_key(file_id)
+        scheduler.has_available_download(file_id)
     });
     for file_id in startable {
-        let Some(item) = scheduler.available_downloads.get(&file_id).cloned() else {
+        let Some(item) = scheduler.available_download(&file_id).cloned() else {
             continue;
         };
         if !scheduler.claim_download(&file_id) {

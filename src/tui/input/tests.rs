@@ -1100,9 +1100,13 @@ fn handle_main_input_alt_r_reverifies_selected_file() {
     assert_eq!(app.popup, Popup::None);
     assert!(matches!(
         url_rx.try_recv().unwrap(),
-        DownloadRequest::ReverifyFileIdsWithOperations { source_url, file_ids, .. }
-            if source_url == "https://mega.nz/file/reverify"
-                && file_ids == vec![crate::core::FileId::from("active.bin")]
+        DownloadRequest::VerifyFiles {
+            source_url,
+            target: crate::tui::event::VerificationTarget::Resume,
+            files,
+        } if source_url == "https://mega.nz/file/reverify"
+            && files.len() == 1
+            && files[0].file == "active.bin"
     ));
 }
 
@@ -1150,8 +1154,7 @@ fn handle_main_input_alt_r_clears_stale_verify_state_for_never_started_file() {
         }],
     );
     let file_id: crate::core::FileId = "queued.bin".to_string().into();
-    app.set_verifying(file_id.clone(), true);
-    app.mark_verification_inflight(file_id.clone());
+    app.set_reverify_pending(file_id.clone(), true);
     app.expand_package(package_id(
         "https://mega.nz/file/reverify",
         "https://mega.nz/file/reverify",
@@ -1209,7 +1212,7 @@ fn handle_main_input_alt_r_pauses_active_file_for_reverify_without_retrying() {
     assert!(app.verification_is_inflight("active.bin"));
     assert_eq!(
         app.attempt_id("active.bin"),
-        Some(&crate::tui::event::DownloadAttemptId::new(1)),
+        crate::tui::event::DownloadAttemptId::new(1),
         "Alt-R should advance the attempt generation before stale cancel/progress events arrive"
     );
     let active = app.visible_file(&"active.bin".into()).unwrap();
@@ -1220,9 +1223,13 @@ fn handle_main_input_alt_r_pauses_active_file_for_reverify_without_retrying() {
     );
     assert!(matches!(
         url_rx.try_recv().unwrap(),
-        DownloadRequest::ReverifyFileIdsWithOperations { source_url, file_ids, .. }
-            if source_url == "https://mega.nz/file/reverify"
-                && file_ids == vec![crate::core::FileId::from("active.bin")]
+        DownloadRequest::VerifyFiles {
+            source_url,
+            target: crate::tui::event::VerificationTarget::Resume,
+            files,
+        } if source_url == "https://mega.nz/file/reverify"
+            && files.len() == 1
+            && files[0].file == "active.bin"
     ));
     assert!(url_rx.try_recv().is_err());
 
@@ -1290,9 +1297,13 @@ fn handle_main_input_alt_r_verifies_completed_file_instead_of_resume_sidecar() {
     );
     assert!(matches!(
         url_rx.try_recv().unwrap(),
-        DownloadRequest::VerifyCompletedFileIdsWithOperations { source_url, file_ids, .. }
-            if source_url == "https://mega.nz/file/reverify"
-                && file_ids == vec![crate::core::FileId::from("complete.bin")]
+        DownloadRequest::VerifyFiles {
+            source_url,
+            target: crate::tui::event::VerificationTarget::Completed,
+            files,
+        } if source_url == "https://mega.nz/file/reverify"
+            && files.len() == 1
+            && files[0].file == "complete.bin"
     ));
 
     app.handle_download_event(crate::tui::event::DownloadEvent::VerificationProgress {
@@ -1364,16 +1375,16 @@ fn handle_main_input_alt_r_on_package_verifies_all_files_by_kind() {
     }
     assert_eq!(
         app.attempt_id("file-0.bin"),
-        Some(&crate::tui::event::DownloadAttemptId::new(1)),
+        crate::tui::event::DownloadAttemptId::new(1),
         "Alt-R from a package row should also advance the active file generation"
     );
     assert_eq!(
         app.attempt_id("file-1.bin"),
-        Some(&crate::tui::event::DownloadAttemptId::new(1))
+        crate::tui::event::DownloadAttemptId::new(1)
     );
     assert_eq!(
         app.attempt_id("file-4.bin"),
-        Some(&crate::tui::event::DownloadAttemptId::new(1))
+        crate::tui::event::DownloadAttemptId::new(1)
     );
     for index in [2, 3] {
         let file_id = crate::core::FileId::from(format!("file-{index}.bin").as_str());
@@ -1382,17 +1393,28 @@ fn handle_main_input_alt_r_on_package_verifies_all_files_by_kind() {
     }
     assert!(matches!(
         url_rx.try_recv().unwrap(),
-        DownloadRequest::ReverifyFileIdsWithOperations { source_url: request_url, file_ids, .. }
-            if request_url == source_url
-                && file_ids == (0..2)
+        DownloadRequest::VerifyFiles {
+            source_url: request_url,
+            target: crate::tui::event::VerificationTarget::Resume,
+            files,
+        } if request_url == source_url
+            && files
+                .iter()
+                .map(|entry| entry.file.clone())
+                .collect::<Vec<_>>()
+                == (0..2)
                     .map(|index| crate::core::FileId::from(format!("file-{index}.bin").as_str()))
                     .collect::<Vec<_>>()
     ));
     assert!(matches!(
         url_rx.try_recv().unwrap(),
-        DownloadRequest::VerifyCompletedFileIdsWithOperations { source_url: request_url, file_ids, .. }
-            if request_url == source_url
-                && file_ids == vec![crate::core::FileId::from("file-4.bin")]
+        DownloadRequest::VerifyFiles {
+            source_url: request_url,
+            target: crate::tui::event::VerificationTarget::Completed,
+            files,
+        } if request_url == source_url
+            && files.len() == 1
+            && files[0].file == "file-4.bin"
     ));
     assert!(url_rx.try_recv().is_err());
     assert!(app.status.contains("4 at a time"));
