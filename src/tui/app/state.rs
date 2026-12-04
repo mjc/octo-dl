@@ -444,10 +444,14 @@ impl App {
         }
         let selected_row_identity = if policy.sync_visible {
             if self.visible_sync_defer_depth > 0 {
-                self.pending_visible_selection
-                    .clone()
-                    .flatten()
-                    .or_else(|| self.selected_row_from_last_sync())
+                match &self.pending_visible_selection {
+                    super::PendingVisibleSelection::Pending(selection) => selection
+                        .clone()
+                        .or_else(|| self.selected_row_from_last_sync()),
+                    super::PendingVisibleSelection::NotPending => {
+                        self.selected_row_from_last_sync()
+                    }
+                }
             } else {
                 self.selected_row()
             }

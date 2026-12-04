@@ -197,7 +197,7 @@ impl App {
             memory_rss: 0,
             visible_sync_defer_depth: 0,
             visible_sync_pending: false,
-            pending_visible_selection: None,
+            pending_visible_selection: super::PendingVisibleSelection::NotPending,
             session_persist_defer_depth: 0,
             scheduler_pending_sync_defer_depth: 0,
             pending_core_state_session_persistence: false,

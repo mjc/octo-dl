@@ -90,6 +90,11 @@ pub(super) enum PendingSessionPersistence {
     Remove(PathBuf),
 }
 
+enum PendingVisibleSelection {
+    NotPending,
+    Pending(Option<visible::TuiRow>),
+}
+
 pub struct App {
     pub popup: Popup,
     pub should_quit: bool,
@@ -194,7 +199,7 @@ pub struct App {
     pub last_tick: Instant,
     pub(crate) visible_sync_defer_depth: usize,
     pub(crate) visible_sync_pending: bool,
-    pending_visible_selection: Option<Option<visible::TuiRow>>,
+    pending_visible_selection: PendingVisibleSelection,
     session_persist_defer_depth: usize,
     scheduler_pending_sync_defer_depth: usize,
     pending_core_state_session_persistence: bool,
@@ -384,7 +389,8 @@ impl App {
 
     fn enter_visible_sync_deferral(&mut self) {
         if self.visible_sync_defer_depth == 0 {
-            self.pending_visible_selection = Some(self.selected_row_from_last_sync());
+            self.pending_visible_selection =
+                PendingVisibleSelection::Pending(self.selected_row_from_last_sync());
         }
         self.visible_sync_defer_depth += 1;
     }
@@ -399,10 +405,16 @@ impl App {
         let should_flush = self.visible_sync_pending;
         self.visible_sync_pending = false;
         if should_flush && !panicked {
-            let selected_row_identity = self.pending_visible_selection.take().flatten();
+            let selected_row_identity = match std::mem::replace(
+                &mut self.pending_visible_selection,
+                PendingVisibleSelection::NotPending,
+            ) {
+                PendingVisibleSelection::Pending(selection) => selection,
+                PendingVisibleSelection::NotPending => None,
+            };
             self.sync_visible_files_preserving_now(selected_row_identity);
         } else {
-            self.pending_visible_selection = None;
+            self.pending_visible_selection = PendingVisibleSelection::NotPending;
         }
     }
 
