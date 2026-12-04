@@ -40,7 +40,7 @@ pub mod core;
 pub mod dlc;
 pub mod download;
 pub mod error;
-#[cfg(any(feature = "tui", test))]
+#[cfg(any(feature = "fake-mega", test))]
 pub mod fake_mega;
 pub mod format;
 pub mod fs;
@@ -61,8 +61,8 @@ pub use core::{
 pub use dlc::{DlcKeyCache, expand_dlc_path, parse_dlc_data, parse_dlc_file};
 pub use download::{
     CollectedFiles, CompletedFileVerify, DownloadItem, DownloadProgress, Downloader, FileStatus,
-    NoProgress, OwnedDownloadItem, ResumeReuse, ResumeReuseSource, ResumeReverify,
-    delete_download_artifacts, delete_resume_artifacts, fetch_public_nodes,
+    NoProgress, OwnedDownloadItem, ResumeReuseSource, ResumeReverify, delete_download_artifacts,
+    delete_resume_artifacts, fetch_public_nodes,
 };
 pub use error::{Error, Result};
 pub use format::{format_bytes, format_duration};

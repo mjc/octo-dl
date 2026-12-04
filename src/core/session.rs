@@ -30,7 +30,7 @@ use codec::{
 };
 pub use credentials::{
     SavedCredentials, SavedMegaSession, decode_credential_key, decrypt_credential_with_key,
-    encrypt_credential_with_key, generate_credential_key,
+    encrypt_credential_with_key,
 };
 
 #[cfg(test)]
@@ -342,6 +342,7 @@ impl SessionSnapshot {
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
     }
 
+    #[cfg(any(feature = "tui", test))]
     #[must_use]
     pub(crate) fn url_has_remaining_work(&self, url: &str) -> bool {
         super::model::url_has_remaining_work(
@@ -450,6 +451,7 @@ impl SessionSnapshot {
         }
     }
 
+    #[cfg(any(feature = "cli", test))]
     pub(crate) fn mark_file_complete_by_id_or_path(&mut self, file_id: &str, path: &str) {
         if let Some(file) = self.find_file_or_legacy_path_mut(file_id, path) {
             file.lifecycle = FileLifecycle::Complete;
@@ -458,6 +460,7 @@ impl SessionSnapshot {
         }
     }
 
+    #[cfg(any(feature = "cli", test))]
     pub(crate) fn mark_file_error_by_id_or_path(&mut self, file_id: &str, path: &str, error: &str) {
         if let Some(file) = self.find_file_or_legacy_path_mut(file_id, path) {
             file.lifecycle = FileLifecycle::Failed {
@@ -496,6 +499,7 @@ impl SessionSnapshot {
             .find_map(|package| package.files.iter_mut().find(|file| file.id == file_id))
     }
 
+    #[cfg(any(feature = "cli", test))]
     pub(crate) fn find_file_or_legacy_path_mut(
         &mut self,
         file_id: &str,

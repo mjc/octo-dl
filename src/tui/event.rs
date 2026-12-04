@@ -88,7 +88,6 @@ const DOWNLOAD_EVENT_CAPACITY: usize = 256;
 #[derive(Clone)]
 pub struct DownloadEventSender {
     tx: mpsc::Sender<DownloadEvent>,
-    compatibility_tx: Option<mpsc::UnboundedSender<DownloadEvent>>,
     progress: Arc<PendingProgress>,
     lifecycle: Arc<PendingLifecycle>,
 }
@@ -147,7 +146,6 @@ impl DownloadEventSender {
         (
             Self {
                 tx,
-                compatibility_tx: None,
                 progress: Arc::new(PendingProgress {
                     values: Mutex::new(HashMap::new()),
                     capacity: capacity.max(1),
@@ -164,28 +162,6 @@ impl DownloadEventSender {
         )
     }
 
-    /// Adapts legacy test and embedding senders while callers migrate to the
-    /// bounded event ingress. Production construction uses [`Self::channel`].
-    #[cfg(test)]
-    pub(crate) fn from_unbounded(tx: mpsc::UnboundedSender<DownloadEvent>) -> Self {
-        let (bounded_tx, _bounded_rx) = mpsc::channel(1);
-        Self {
-            tx: bounded_tx,
-            compatibility_tx: Some(tx),
-            progress: Arc::new(PendingProgress {
-                values: Mutex::new(HashMap::new()),
-                capacity: DOWNLOAD_EVENT_CAPACITY,
-                wakeup_pending: std::sync::atomic::AtomicBool::new(false),
-            }),
-            lifecycle: Arc::new(PendingLifecycle {
-                events: Mutex::new(PendingLifecycleState {
-                    events: VecDeque::new(),
-                    failure: None,
-                }),
-            }),
-        }
-    }
-
     /// Attempts to admit one event to the bounded ingress.
     ///
     /// Control events are never reordered behind an asynchronous waiter task:
@@ -200,11 +176,6 @@ impl DownloadEventSender {
         &self,
         event: DownloadEvent,
     ) -> Result<(), mpsc::error::TrySendError<DownloadEvent>> {
-        if let Some(tx) = &self.compatibility_tx {
-            return tx
-                .send(event)
-                .map_err(|error| mpsc::error::TrySendError::Closed(error.0));
-        }
         if let DownloadEvent::Progress {
             id,
             delta,
@@ -453,19 +424,11 @@ impl DownloadEventSender {
 }
 
 #[cfg(test)]
-impl From<mpsc::UnboundedSender<DownloadEvent>> for DownloadEventSender {
-    fn from(tx: mpsc::UnboundedSender<DownloadEvent>) -> Self {
-        Self::from_unbounded(tx)
-    }
-}
-
-#[cfg(test)]
 impl From<mpsc::Sender<DownloadEvent>> for DownloadEventSender {
     fn from(tx: mpsc::Sender<DownloadEvent>) -> Self {
         let capacity = tx.max_capacity();
         Self {
             tx,
-            compatibility_tx: None,
             progress: Arc::new(PendingProgress {
                 values: Mutex::new(HashMap::new()),
                 capacity,
@@ -906,7 +869,7 @@ mod tests {
 
     #[test]
     fn stable_file_ids_are_reused_for_all_progress_events() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = DownloadEventSender::channel();
         let progress = TuiProgress::new(tx);
         let stats = FileStats {
             size: 100,
@@ -1227,7 +1190,7 @@ mod tests {
 
     #[test]
     fn collection_resume_progress_uses_per_file_attempt_identity() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = DownloadEventSender::channel();
         let file_id = FileId::from("resume.bin");
         let progress = TuiProgress::with_attempt_ids(
             tx,

@@ -1,4 +1,4 @@
-#![cfg(feature = "tui")]
+#![cfg(feature = "fake-mega")]
 
 use std::sync::Arc;
 

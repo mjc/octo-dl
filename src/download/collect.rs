@@ -1,3 +1,4 @@
+#[cfg(any(feature = "cli", feature = "tui", test))]
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -14,8 +15,6 @@ pub struct DownloadItem<'a> {
     pub path: String,
     /// Reference to the MEGA node to download.
     pub node: &'a mega::Node,
-    /// Whether this item already has a partial local `.part` file.
-    pub was_partial: bool,
 }
 
 /// Result of collecting files from nodes.
@@ -54,7 +53,6 @@ impl CollectedFiles<'_> {
             .map(|item| OwnedDownloadItem {
                 path: item.path,
                 node: item.node.clone(),
-                was_partial: item.was_partial,
             })
             .collect()
     }
@@ -68,7 +66,6 @@ impl CollectedFiles<'_> {
             .map(|item| OwnedDownloadItem {
                 path: item.path,
                 node: item.node.clone(),
-                was_partial: item.was_partial,
             })
             .collect();
         let completed = self
@@ -77,7 +74,6 @@ impl CollectedFiles<'_> {
             .map(|item| OwnedDownloadItem {
                 path: item.path,
                 node: item.node.clone(),
-                was_partial: item.was_partial,
             })
             .collect();
         (to_download, completed)
@@ -94,8 +90,6 @@ pub struct OwnedDownloadItem {
     pub path: String,
     /// Owned copy of the MEGA node to download.
     pub node: mega::Node,
-    /// Whether this item already has a partial local `.part` file.
-    pub was_partial: bool,
 }
 
 pub fn collect_download_items(nodes: &mega::Nodes) -> Vec<DownloadItem<'_>> {
@@ -108,11 +102,7 @@ pub fn collect_download_items(nodes: &mega::Nodes) -> Vec<DownloadItem<'_>> {
                 collect_files_recursive(nodes, root)
             } else {
                 let path = root_file_output_path(single_root_file, root.name());
-                vec![DownloadItem {
-                    path,
-                    node: root,
-                    was_partial: false,
-                }]
+                vec![DownloadItem { path, node: root }]
             }
         })
         .collect()
@@ -127,11 +117,26 @@ fn root_file_output_path(single_root_file: bool, name: &str) -> String {
 }
 
 /// Policy for resolving colliding output paths across collected packages.
+#[cfg(any(feature = "cli", feature = "tui", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CollisionPolicy {
     /// Reject distinct MEGA file handles claiming the same output path.
+    #[cfg_attr(
+        all(feature = "tui", not(feature = "cli"), not(test)),
+        expect(
+            dead_code,
+            reason = "TUI builds only construct DeduplicateAndRename while CLI builds use FailOnDistinctHandles"
+        )
+    )]
     FailOnDistinctHandles,
     /// Drop matching remote duplicates and rename smaller colliding files.
+    #[cfg_attr(
+        all(feature = "cli", not(feature = "tui"), not(test)),
+        expect(
+            dead_code,
+            reason = "CLI builds only construct FailOnDistinctHandles while TUI builds use both policies"
+        )
+    )]
     DeduplicateAndRename,
 }
 
@@ -142,6 +147,7 @@ pub struct PureCollectedCandidate<'a, M = ()> {
 }
 
 /// Result of pure package collection before collision resolution or filesystem inspection.
+#[cfg(any(feature = "cli", feature = "tui", test))]
 pub struct PureCollectedSource<'a, M = ()> {
     pub package_id: PackageId,
     pub package_display_name: String,
@@ -153,22 +159,66 @@ pub struct PureCollectedSource<'a, M = ()> {
 /// Inspected download candidate paired with caller metadata after collision resolution.
 pub struct InspectedCandidate<'a, M = ()> {
     pub item: DownloadItem<'a>,
+    #[cfg_attr(
+        not(any(feature = "tui", test)),
+        expect(
+            dead_code,
+            reason = "Library/CLI collect uses unit metadata while TUI consumes per-file candidate metadata"
+        )
+    )]
     pub meta: M,
 }
 
 /// Result of inspecting post-collision package files on disk.
+#[cfg(any(feature = "cli", feature = "tui", test))]
 pub struct InspectedSource<'a, M = ()> {
+    #[cfg_attr(
+        all(feature = "tui", not(feature = "cli"), not(test)),
+        expect(
+            dead_code,
+            reason = "CLI consumes post-inspection package identity while TUI uses PureCollectedSource before inspection"
+        )
+    )]
     pub package_id: PackageId,
+    #[cfg_attr(
+        all(feature = "tui", not(feature = "cli"), not(test)),
+        expect(
+            dead_code,
+            reason = "CLI consumes post-inspection package display names while TUI consumes PureCollectedSource"
+        )
+    )]
     pub package_display_name: String,
     pub to_download: Vec<InspectedCandidate<'a, M>>,
+    #[cfg_attr(
+        all(feature = "cli", not(feature = "tui"), not(test)),
+        expect(
+            dead_code,
+            reason = "CLI ignores already-complete files while TUI displays and verifies them"
+        )
+    )]
     pub completed: Vec<InspectedCandidate<'a, M>>,
+    #[cfg_attr(
+        all(feature = "tui", not(feature = "cli"), not(test)),
+        expect(
+            dead_code,
+            reason = "CLI records unfiltered owner pairs after inspection while TUI records them before collision resolution"
+        )
+    )]
     pub unfiltered_owners: Vec<(String, String)>,
+    #[cfg_attr(
+        all(feature = "tui", not(feature = "cli"), not(test)),
+        expect(
+            dead_code,
+            reason = "CLI logs filtered_out after inspection while TUI counts it on PureCollectedSource"
+        )
+    )]
     pub filtered_out: usize,
     pub skipped: usize,
     pub partial: usize,
 }
 
 /// Collects package items and computes package identity from unfiltered items without disk I/O.
+#[cfg(any(feature = "cli", feature = "tui", test))]
 pub fn collect_pure_source<'a, M>(
     nodes: &'a mega::Nodes,
     mut keep_file: impl FnMut(&DownloadItem<'a>) -> Option<M>,
@@ -196,6 +246,7 @@ pub fn collect_pure_source<'a, M>(
 }
 
 /// Ensures no two distinct remote handles claim the same output path.
+#[cfg(any(feature = "cli", feature = "tui", test))]
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error(
     "different MEGA files ({existing_handle} and {conflicting_handle}) resolve to the same output path {path:?}"
@@ -206,6 +257,7 @@ pub struct OutputPathCollision {
     conflicting_handle: String,
 }
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 pub fn validate_distinct_output_owners<I, P, H>(owners: I) -> Result<(), OutputPathCollision>
 where
     I: IntoIterator<Item = (P, H)>,
@@ -232,8 +284,10 @@ where
 }
 
 /// Pure collected source after collision resolution.
+#[cfg(any(feature = "cli", feature = "tui", test))]
 pub struct ResolvedCollectedSource<'a, M = ()>(PureCollectedSource<'a, M>);
 
+#[cfg(any(feature = "tui", test))]
 impl<'a, M> ResolvedCollectedSource<'a, M> {
     #[must_use]
     pub fn candidates(&self) -> &[PureCollectedCandidate<'a, M>] {
@@ -242,6 +296,7 @@ impl<'a, M> ResolvedCollectedSource<'a, M> {
 }
 
 /// Applies the requested collision policy to pure collected sources before disk inspection.
+#[cfg(any(feature = "cli", feature = "tui", test))]
 pub fn resolve_source_collisions<M>(
     policy: CollisionPolicy,
     sources: Vec<PureCollectedSource<'_, M>>,
@@ -261,6 +316,7 @@ pub fn resolve_source_collisions<M>(
     Ok(resolved.into_iter().map(ResolvedCollectedSource).collect())
 }
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 #[derive(Clone, Copy)]
 struct RemoteFileMetadata {
     size: u64,
@@ -268,6 +324,7 @@ struct RemoteFileMetadata {
     sparse_checksum: Option<[u8; 16]>,
 }
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 fn remote_file_metadata(node: &mega::Node) -> RemoteFileMetadata {
     RemoteFileMetadata {
         size: node.size(),
@@ -276,6 +333,7 @@ fn remote_file_metadata(node: &mega::Node) -> RemoteFileMetadata {
     }
 }
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 fn remote_files_match(left: RemoteFileMetadata, right: RemoteFileMetadata) -> bool {
     if let (Some(left_checksum), Some(right_checksum)) =
         (left.sparse_checksum, right.sparse_checksum)
@@ -285,6 +343,7 @@ fn remote_files_match(left: RemoteFileMetadata, right: RemoteFileMetadata) -> bo
     left.size == right.size && left.modified_at.is_some() && left.modified_at == right.modified_at
 }
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 fn duplicate_path(path: &str, ordinal: usize) -> String {
     let (parent, file_name) = path
         .rsplit_once('/')
@@ -305,6 +364,7 @@ fn duplicate_path(path: &str, ordinal: usize) -> String {
     }
 }
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 fn next_available_duplicate_path(path: &str, used_paths: &mut HashSet<String>) -> String {
     for ordinal in 2.. {
         let candidate = duplicate_path(path, ordinal);
@@ -315,12 +375,14 @@ fn next_available_duplicate_path(path: &str, used_paths: &mut HashSet<String>) -
     unreachable!("unbounded duplicate suffix search should always find a path")
 }
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 fn deduplicate_and_rename_sources<M>(
     sources: Vec<PureCollectedSource<'_, M>>,
 ) -> Vec<PureCollectedSource<'_, M>> {
     deduplicate_and_rename_with_metadata(sources, remote_file_metadata)
 }
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 fn deduplicate_and_rename_with_metadata<M>(
     sources: Vec<PureCollectedSource<'_, M>>,
     metadata_for: fn(&mega::Node) -> RemoteFileMetadata,
@@ -407,6 +469,7 @@ pub(super) async fn collect_files_with_downloader<'a, F: FileSystem>(
     }
 }
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 pub(super) async fn inspect_resolved_sources_with_downloader<'a, F: FileSystem, M>(
     downloader: &Downloader<F>,
     sources: Vec<ResolvedCollectedSource<'a, M>>,
@@ -446,7 +509,7 @@ async fn inspect_candidates<'a, F: FileSystem, M>(
     let mut partial = 0;
 
     for candidate in candidates {
-        let PureCollectedCandidate { mut item, meta } = candidate;
+        let PureCollectedCandidate { item, meta } = candidate;
         let Ok(target) = downloader.resolve_output_target(&item.path) else {
             to_download.push(InspectedCandidate { item, meta });
             continue;
@@ -480,7 +543,6 @@ async fn inspect_candidates<'a, F: FileSystem, M>(
             } => {
                 progress.on_partial_detected(&item.path, existing_partial_bytes, item.node.size());
                 partial += 1;
-                item.was_partial = true;
                 to_download.push(InspectedCandidate { item, meta });
             }
             InspectedLocalFile::Missing => {
@@ -506,7 +568,6 @@ fn collect_files_recursive<'a>(
     let current_files = files.into_iter().map(|file| DownloadItem {
         path: build_path(nodes, file),
         node: file,
-        was_partial: false,
     });
 
     let nested_files = folders
@@ -572,6 +633,7 @@ fn infer_package_display_name_for_paths<'a>(
         .unwrap_or_else(|| "root".to_string())
 }
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 #[must_use]
 pub fn infer_package_identity_from_items(
     nodes: &mega::Nodes,
@@ -830,7 +892,6 @@ mod tests {
         assert_eq!(collected.skipped, 0);
         assert_eq!(collected.partial, 1);
         assert_eq!(collected.to_download.len(), 1);
-        assert!(collected.to_download[0].was_partial);
         assert_eq!(collected.to_download[0].path, path);
         assert!(collected.completed.is_empty());
         assert_eq!(
@@ -857,7 +918,6 @@ mod tests {
         assert_eq!(collected.skipped, 0);
         assert_eq!(collected.partial, 0);
         assert_eq!(collected.to_download.len(), 1);
-        assert!(!collected.to_download[0].was_partial);
         assert_eq!(collected.to_download[0].path, path);
         assert!(collected.completed.is_empty());
 
@@ -1075,13 +1135,13 @@ mod tests {
             .expect("rename policy should succeed");
 
         assert_eq!(inspected.len(), 2);
+        assert_eq!(inspected[0].partial, 1);
         assert_eq!(
             inspected[0].to_download[0].item.path,
             "payload/payload (2).bin"
         );
-        assert!(inspected[0].to_download[0].item.was_partial);
+        assert_eq!(inspected[1].partial, 0);
         assert_eq!(inspected[1].to_download[0].item.path, "payload/payload.bin");
-        assert!(!inspected[1].to_download[0].item.was_partial);
 
         let detected = progress_impl.detected.lock().unwrap().clone();
         assert_eq!(

@@ -2,7 +2,6 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
-use futures_util::future::{AbortHandle, Abortable};
 use tokio_util::sync::CancellationToken;
 
 use crate::fs::FileSystem;
@@ -19,19 +18,9 @@ async fn await_download_or_cancel<T, F>(
 where
     F: Future<Output = Result<T, mega::Error>>,
 {
-    let (abort_handle, abort_registration) = AbortHandle::new_pair();
-    let download = Abortable::new(download, abort_registration);
-    tokio::pin!(download);
     tokio::select! {
-        result = &mut download => result.map_or_else(
-            |_| Err(crate::error::Error::Cancelled),
-            |result| result.map_err(crate::error::Error::Mega),
-        ),
-        () = token.cancelled() => {
-            abort_handle.abort();
-            let _ = (&mut download).await;
-            Err(crate::error::Error::Cancelled)
-        }
+        result = download => result.map_err(crate::error::Error::Mega),
+        () = token.cancelled() => Err(crate::error::Error::Cancelled),
     }
 }
 

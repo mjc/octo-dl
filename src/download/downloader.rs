@@ -6,10 +6,11 @@ use crate::error::{Error, Result};
 use crate::fs::{FileSystem, TokioFileSystem};
 
 use super::callbacks::DownloadProgress;
+use super::collect::{CollectedFiles, collect_files_with_downloader};
+#[cfg(any(feature = "cli", feature = "tui", test))]
 use super::collect::{
-    CollectedFiles, CollisionPolicy, InspectedSource, PureCollectedSource, ResolvedCollectedSource,
-    collect_files_with_downloader, inspect_resolved_sources_with_downloader,
-    resolve_source_collisions,
+    CollisionPolicy, InspectedSource, PureCollectedSource, ResolvedCollectedSource,
+    inspect_resolved_sources_with_downloader, resolve_source_collisions,
 };
 use super::inspect::{InspectedLocalFile, inspect_local_file as inspect_local_file_with_fs};
 use super::path::{
@@ -175,6 +176,7 @@ impl<F: FileSystem> Downloader<F> {
     }
 
     /// Inspects post-collision package sources against the local filesystem.
+    #[cfg(any(feature = "cli", feature = "tui", test))]
     pub(crate) async fn inspect_resolved_sources<'a, M>(
         &self,
         sources: Vec<ResolvedCollectedSource<'a, M>>,
@@ -185,6 +187,7 @@ impl<F: FileSystem> Downloader<F> {
 
     /// Resolves output path collisions across pure collected sources, then inspects
     /// the surviving items on disk.
+    #[cfg(any(feature = "cli", feature = "tui", test))]
     pub(crate) async fn collect_and_inspect_batch<'a, M>(
         &self,
         sources: Vec<PureCollectedSource<'a, M>>,

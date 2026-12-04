@@ -64,24 +64,25 @@ impl CredentialKey {
         }
         for path in missing.into_iter().rev() {
             if let Some(parent) = path.parent() {
-                crate::config::sync_directory(parent)?;
+                crate::fs::sync_directory(parent)?;
             }
         }
         let id = self.session_key_id();
         match Self::load_session_key(&directory, &id) {
-            Ok(_) => return crate::config::sync_directory(&directory),
+            Ok(_) => return crate::fs::sync_directory(&directory),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
         let temporary = directory.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
         let result = (|| {
-            crate::config::write_durable_temp_file(
+            crate::fs::write_durable_temp_file(
                 &temporary,
                 self.encode().as_bytes(),
                 "session credential key",
+                crate::fs::DurableTempFileMode::CreateNew,
             )?;
             std::fs::rename(&temporary, directory.join(format!("{id}.key")))?;
-            crate::config::sync_directory(&directory)
+            crate::fs::sync_directory(&directory)
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(&temporary);
@@ -122,14 +123,6 @@ impl std::fmt::Debug for SavedMegaSession {
             .field("session", &"[REDACTED]")
             .finish()
     }
-}
-
-/// Creates a fresh, non-deterministic 128-bit key for a service config.
-#[must_use]
-pub fn generate_credential_key() -> String {
-    let mut bytes = [0_u8; 16];
-    OsRng.fill_bytes(&mut bytes);
-    BASE64.encode(bytes)
 }
 
 /// Decodes a persisted service-config credential key.

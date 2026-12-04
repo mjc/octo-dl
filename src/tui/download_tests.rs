@@ -144,7 +144,7 @@ fn drain_ready_requests_collects_follow_up_verification_requests_in_order() {
 }
 
 fn test_app() -> App {
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = DownloadEventSender::channel();
     App::new(9723, tx, true)
 }
 
@@ -370,7 +370,6 @@ async fn start_pending_downloads_registers_token_under_uuid_file_id() {
         item: crate::OwnedDownloadItem {
             node,
             path: dir.path().join("remote.bin").to_string_lossy().into_owned(),
-            was_partial: false,
         },
     };
     scheduler.insert_available_for_test(queued);
@@ -439,7 +438,6 @@ async fn url_submission_attempt_is_not_used_as_a_new_file_attempt() {
     let item = crate::OwnedDownloadItem {
         path: "payload.bin".to_string(),
         node,
-        was_partial: false,
     };
 
     let queued = visible_downloads(
@@ -558,7 +556,6 @@ async fn finishing_old_attempt_keeps_newer_resolved_download_available() {
         item: crate::OwnedDownloadItem {
             path: file_id.to_string(),
             node,
-            was_partial: false,
         },
         attempt_id: crate::tui::event::DownloadAttemptId::new(1),
     };
@@ -709,7 +706,6 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
         item: crate::OwnedDownloadItem {
             path: failed_path.clone(),
             node: node.clone(),
-            was_partial: false,
         },
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     };
@@ -719,7 +715,6 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
         item: crate::OwnedDownloadItem {
             path: succeeding_path.clone(),
             node,
-            was_partial: false,
         },
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     };
@@ -1274,7 +1269,7 @@ mod property_tests {
         fn verification_progress_emits_positive_events_that_sum_to_input(
             deltas in proptest::collection::vec(0u64..(VERIFICATION_PROGRESS_EVENT_BYTES * 2), 0..20),
         ) {
-            let (tx, mut rx) = mpsc::unbounded_channel();
+            let (tx, mut rx) = DownloadEventSender::channel();
             let progress = VerificationProgress::new(tx, "file.bin".into());
             let expected_total = deltas.iter().copied().sum::<u64>();
 
@@ -1869,8 +1864,7 @@ async fn colliding_output_path_rename_keeps_remote_file_id_immutable() {
     let expected_second_id = FileId::for_remote_file(&second.public_url(), &second_handle);
     assert_ne!(expected_first_id, expected_second_id);
 
-    let (event_tx, _event_rx) = mpsc::unbounded_channel();
-    let event_tx = DownloadEventSender::from_unbounded(event_tx);
+    let (event_tx, _event_rx) = DownloadEventSender::channel();
     let temp = tempfile::TempDir::new().unwrap();
     let downloader = Arc::new(crate::Downloader::new(
         first_client,

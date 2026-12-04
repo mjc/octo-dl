@@ -5,14 +5,6 @@ use super::callbacks::DownloadProgress;
 use super::sidecar_store::ResumeSidecar;
 use crate::fs::FileFingerprint;
 
-/// Bytes and chunks reused from resumable state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ResumeReuse {
-    pub chunks: usize,
-    pub bytes: u64,
-    pub source: ResumeReuseSource,
-}
-
 /// Result of manually checking resumable state without starting a download.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResumeReverify {

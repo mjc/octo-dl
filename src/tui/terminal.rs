@@ -340,7 +340,7 @@ mod tests {
 
     #[tokio::test]
     async fn interactive_shutdown_cancels_late_download_tokens() {
-        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = crate::tui::event::DownloadEventSender::channel();
         let mut app = App::new(9723, event_tx, true);
         let token_tx = app.pending_token_sender();
         let token = tokio_util::sync::CancellationToken::new();
@@ -371,14 +371,14 @@ mod tests {
 
     #[test]
     fn tick_draw_stays_idle_without_dirty_state_or_active_transfer() {
-        let (tx, _rx) = mpsc::unbounded_channel();
+        let (tx, _rx) = crate::tui::event::DownloadEventSender::channel();
         let app = App::new(9723, tx, true);
         assert!(!should_draw_after_tick(&app, false));
     }
 
     #[test]
     fn tick_draw_continues_for_active_transfer_without_dashboard_publish() {
-        let (tx, _rx) = mpsc::unbounded_channel();
+        let (tx, _rx) = crate::tui::event::DownloadEventSender::channel();
         let mut app = App::new(9723, tx, true);
         app.insert_test_file(FileEntry {
             id: "file.bin".into(),
@@ -394,7 +394,7 @@ mod tests {
     fn interactive_quit_syncs_session_without_waiting_for_cancellation() {
         let dir = tempdir().expect("temp dir should exist");
         let _guard = StateDirectoryGuard::set(dir.path());
-        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = crate::tui::event::DownloadEventSender::channel();
         let mut app = App::new(9723, event_tx, true);
         let file_id = FileId::from("episode.bin");
 
@@ -462,7 +462,7 @@ mod tests {
     fn interactive_quit_skips_late_download_token_registration() {
         let dir = tempdir().expect("temp dir should exist");
         let _guard = StateDirectoryGuard::set(dir.path());
-        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = crate::tui::event::DownloadEventSender::channel();
         let mut app = App::new(9723, event_tx, true);
         let file_id = FileId::from("episode.bin");
 
@@ -531,7 +531,7 @@ mod tests {
     fn interactive_quit_skips_late_resume_validation_without_waiting() {
         let dir = tempdir().expect("temp dir should exist");
         let _guard = StateDirectoryGuard::set(dir.path());
-        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = crate::tui::event::DownloadEventSender::channel();
         let mut app = App::new(9723, event_tx, true);
         let file_id = FileId::from("episode.bin");
 
@@ -600,7 +600,7 @@ mod tests {
     fn interactive_quit_after_pause_does_not_wait_on_stale_tokens() {
         let dir = tempdir().expect("temp dir should exist");
         let _guard = StateDirectoryGuard::set(dir.path());
-        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = crate::tui::event::DownloadEventSender::channel();
         let mut app = App::new(9723, event_tx, true);
         let file_id = FileId::from("episode.bin");
 
@@ -644,7 +644,7 @@ mod tests {
     fn interactive_quit_skips_manual_reverify_without_blocking_shutdown() {
         let dir = tempdir().expect("temp dir should exist");
         let _guard = StateDirectoryGuard::set(dir.path());
-        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = crate::tui::event::DownloadEventSender::channel();
         let mut app = App::new(9723, event_tx, true);
         let file_id = FileId::from("episode.bin");
 
@@ -701,7 +701,7 @@ mod tests {
     fn interactive_quit_skips_resume_validation_without_blocking_shutdown() {
         let dir = tempdir().expect("temp dir should exist");
         let _guard = StateDirectoryGuard::set(dir.path());
-        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = crate::tui::event::DownloadEventSender::channel();
         let mut app = App::new(9723, event_tx, true);
         let file_id = FileId::from("episode.bin");
 

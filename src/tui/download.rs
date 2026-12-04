@@ -1260,7 +1260,6 @@ async fn collect_verification_items(
                 crate::OwnedDownloadItem {
                     path: item.path,
                     node: item.node.clone(),
-                    was_partial: item.was_partial,
                 },
             ));
         }
@@ -1803,7 +1802,6 @@ fn into_queued_download(
         item: crate::OwnedDownloadItem {
             path: item.path,
             node: item.node.clone(),
-            was_partial: item.was_partial,
         },
     }
 }

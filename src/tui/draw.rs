@@ -44,7 +44,6 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::style::{Color, Style};
     use ratatui::widgets::{Block, Borders};
-    use tokio::sync::mpsc;
 
     use super::*;
     use crate::core::{CoreEvent, ResolvedFile, ResolvedPackage};
@@ -54,11 +53,11 @@ mod tests {
         DashboardFileRow, DashboardFileStatus, DashboardMetrics, DashboardRow, DashboardTotals,
         DashboardUiMode, DownloadDashboardState,
     };
-    use crate::tui::event::DownloadEvent;
+    use crate::tui::event::DownloadEventSender;
     use crate::tui::package_name::PackageName;
 
     fn test_app() -> App {
-        let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
+        let (tx, _rx) = DownloadEventSender::channel();
         App::new(9723, tx, true)
     }
 
@@ -672,7 +671,7 @@ mod tests {
 
     #[test]
     fn draw_main_narrow_width_keeps_quit_visible() {
-        let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
+        let (tx, _rx) = DownloadEventSender::channel();
         let mut app = App::new(9723, tx, true);
         app.insert_test_file(FileEntry {
             id: "queued.bin".to_string().into(),
@@ -707,7 +706,7 @@ mod tests {
 
     #[test]
     fn draw_main_narrow_status_prioritizes_activity_and_failures() {
-        let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
+        let (tx, _rx) = DownloadEventSender::channel();
         let mut app = App::new(9723, tx, true);
         app.set_authenticated_for_test();
         app.set_status("Processing 3 URL(s)...");
@@ -744,7 +743,7 @@ mod tests {
 
     #[test]
     fn draw_main_tight_status_falls_back_to_failure_summary() {
-        let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
+        let (tx, _rx) = DownloadEventSender::channel();
         let mut app = App::new(9723, tx, true);
         app.set_authenticated_for_test();
         app.set_status("Processing 2 URL(s)...");
@@ -774,7 +773,7 @@ mod tests {
 
     #[test]
     fn draw_login_popup_wraps_long_login_error() {
-        let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
+        let (tx, _rx) = DownloadEventSender::channel();
         let mut app = App::new(9723, tx, true);
         app.popup = Popup::Login;
         app.login.error = Some("invalid RSA private key format".to_string());
@@ -788,7 +787,7 @@ mod tests {
 
     #[test]
     fn draw_main_narrow_url_mode_keeps_escape_visible() {
-        let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
+        let (tx, _rx) = DownloadEventSender::channel();
         let mut app = App::new(9723, tx, true);
         app.url_input_active = true;
 
@@ -983,7 +982,7 @@ mod tests {
 
     #[test]
     fn draw_main_colors_active_file_progress_yellow() {
-        let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
+        let (tx, _rx) = DownloadEventSender::channel();
         let mut app = App::new(9723, tx, true);
         app.insert_test_file(FileEntry {
             id: "active.bin".to_string().into(),
@@ -1017,7 +1016,7 @@ mod tests {
 
     #[test]
     fn draw_main_colors_verification_progress_blue() {
-        let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
+        let (tx, _rx) = DownloadEventSender::channel();
         let mut app = App::new(9723, tx, true);
         let file_id: crate::core::FileId = "verify.bin".to_string().into();
         app.insert_test_file(FileEntry {
@@ -1059,7 +1058,7 @@ mod tests {
 
     #[test]
     fn draw_main_does_not_show_verify_without_explicit_target() {
-        let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
+        let (tx, _rx) = DownloadEventSender::channel();
         let mut app = App::new(9723, tx, true);
         let file_id: crate::core::FileId = "queued.bin".to_string().into();
         app.insert_test_file(FileEntry {

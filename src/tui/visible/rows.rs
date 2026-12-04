@@ -64,7 +64,7 @@ fn package_projections(core_state: &DownloadState) -> IndexMap<PackageId, Packag
         .collect()
 }
 
-pub(super) const fn file_status_rank(status: &FileStatus) -> u8 {
+const fn file_status_rank(status: &FileStatus) -> u8 {
     match status {
         FileStatus::Error(_) => 0,
         FileStatus::Downloading => 1,
@@ -73,7 +73,7 @@ pub(super) const fn file_status_rank(status: &FileStatus) -> u8 {
     }
 }
 
-pub(super) const fn file_lifecycle_rank(lifecycle: &FileLifecycle) -> u8 {
+const fn file_lifecycle_rank(lifecycle: &FileLifecycle) -> u8 {
     match lifecycle {
         FileLifecycle::Failed { .. } => 0,
         FileLifecycle::Downloading => 1,
@@ -172,68 +172,27 @@ fn cmp_natural_sort_keys(left: &NaturalSortKey, right: &NaturalSortKey) -> Order
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedFileSortKey {
-    pub(super) package_order: usize,
-    pub(super) package_display_name: String,
-    pub(super) status_rank: u8,
     name: String,
     natural_name: NaturalSortKey,
 }
 
-pub(super) fn cached_file_sort_key_matches(
-    cached: &CachedFileSortKey,
-    package_order: usize,
-    package_display_name: &str,
-    name: &str,
-    status_rank: u8,
-) -> bool {
-    cached.package_order == package_order
-        && cached.package_display_name == package_display_name
-        && cached.status_rank == status_rank
-        && cached.name == name
+pub(super) fn cached_file_sort_key_matches(cached: &CachedFileSortKey, name: &str) -> bool {
+    cached.name == name
 }
 
-pub fn build_file_sort_key(
-    name: &str,
-    status: &FileStatus,
-    package_order: usize,
-    package_display_name: &str,
-) -> CachedFileSortKey {
+pub fn build_file_sort_key(name: &str) -> CachedFileSortKey {
     #[cfg(test)]
     BUILD_FILE_SORT_KEY_CALLS.with(|count| count.set(count.get().saturating_add(1)));
     CachedFileSortKey {
-        package_order,
-        package_display_name: package_display_name.to_string(),
-        status_rank: file_status_rank(status),
-        name: name.to_string(),
-        natural_name: NaturalSortKey::new(name),
-    }
-}
-
-pub(super) fn build_file_sort_key_for_lifecycle(
-    name: &str,
-    lifecycle: &FileLifecycle,
-    package_order: usize,
-    package_display_name: &str,
-) -> CachedFileSortKey {
-    #[cfg(test)]
-    BUILD_FILE_SORT_KEY_CALLS.with(|count| count.set(count.get().saturating_add(1)));
-    CachedFileSortKey {
-        package_order,
-        package_display_name: package_display_name.to_string(),
-        status_rank: file_lifecycle_rank(lifecycle),
         name: name.to_string(),
         natural_name: NaturalSortKey::new(name),
     }
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "This test-only projection borrows cached sort keys without heap allocation"
-)]
 enum FileSortProjection<'a> {
     Borrowed(&'a CachedFileSortKey),
-    Owned(CachedFileSortKey),
+    Owned(Box<CachedFileSortKey>),
 }
 
 #[cfg(test)]
@@ -251,51 +210,52 @@ fn sorted_file_indices_with_keys(
     files: &[FileEntry],
     file_ui: &FileUiMap,
     overlay_files: &IndexMap<FileId, TransientRow>,
+    core_state: Option<&DownloadState>,
 ) -> Vec<usize> {
     let sort_projections = files
         .iter()
         .map(|file| {
-            file_ui
+            let (package_order, package_label) = core_state
+                .and_then(|core| {
+                    core.files().get(&file.id).and_then(|core_file| {
+                        core.packages()
+                            .get_index_of(&core_file.package_id)
+                            .map(|order| (order, ""))
+                    })
+                })
+                .unwrap_or_else(|| {
+                    (
+                        usize::MAX,
+                        overlay_files
+                            .get(&file.id)
+                            .and_then(TransientRow::source_url)
+                            .unwrap_or_else(|| core_state.map_or("", |_| file.id.as_str())),
+                    )
+                });
+            let key = file_ui
                 .get(&file.id)
                 .and_then(|state| state.sort_key.as_ref())
                 .map_or_else(
-                    || {
-                        FileSortProjection::Owned(build_file_sort_key(
-                            &file.name,
-                            &file.status,
-                            usize::MAX,
-                            overlay_files
-                                .get(&file.id)
-                                .and_then(TransientRow::source_url)
-                                .unwrap_or(file.id.as_str()),
-                        ))
-                    },
+                    || FileSortProjection::Owned(Box::new(build_file_sort_key(&file.name))),
                     FileSortProjection::Borrowed,
-                )
+                );
+            (
+                package_order,
+                package_label,
+                file_status_rank(&file.status),
+                key,
+            )
         })
         .collect::<Vec<_>>();
     let mut indices: Vec<_> = (0..files.len()).collect();
     indices.sort_unstable_by(|&left, &right| {
-        let left_projection = sort_projections[left].key();
-        let right_projection = sort_projections[right].key();
-        (
-            left_projection.package_order,
-            left_projection.package_display_name.as_str(),
-        )
-            .cmp(&(
-                right_projection.package_order,
-                right_projection.package_display_name.as_str(),
-            ))
+        let (left_order, left_pkg, left_rank, left_key) = &sort_projections[left];
+        let (right_order, right_pkg, right_rank, right_key) = &sort_projections[right];
+        (left_order, left_pkg)
+            .cmp(&(right_order, right_pkg))
+            .then_with(|| left_rank.cmp(right_rank))
             .then_with(|| {
-                left_projection
-                    .status_rank
-                    .cmp(&right_projection.status_rank)
-            })
-            .then_with(|| {
-                cmp_natural_sort_keys(
-                    &left_projection.natural_name,
-                    &right_projection.natural_name,
-                )
+                cmp_natural_sort_keys(&left_key.key().natural_name, &right_key.key().natural_name)
             })
             .then_with(|| files[left].id.cmp(&files[right].id))
     });
@@ -406,35 +366,12 @@ pub(super) fn sorted_file_indices(
     let file_ui = files
         .iter()
         .map(|file| {
-            let (package_order, package_label) = core_state
-                .files()
-                .get(&file.id)
-                .and_then(|core_file| {
-                    core_state
-                        .packages()
-                        .get_index_of(&core_file.package_id)
-                        .map(|order| (order, ""))
-                })
-                .unwrap_or_else(|| {
-                    (
-                        usize::MAX,
-                        overlay_files
-                            .get(&file.id)
-                            .and_then(TransientRow::source_url)
-                            .unwrap_or(file.id.as_str()),
-                    )
-                });
             (
                 file.id.clone(),
                 crate::tui::app::FileUiState {
                     speed: 0,
                     rate: crate::core::RateEstimator::default(),
-                    sort_key: Some(build_file_sort_key(
-                        &file.name,
-                        &file.status,
-                        package_order,
-                        package_label,
-                    )),
+                    sort_key: Some(build_file_sort_key(&file.name)),
                     package_id: core_state
                         .files()
                         .get(&file.id)
@@ -443,7 +380,7 @@ pub(super) fn sorted_file_indices(
             )
         })
         .collect::<FxHashMap<_, _>>();
-    sorted_file_indices_with_keys(files, &file_ui, overlay_files)
+    sorted_file_indices_with_keys(files, &file_ui, overlay_files, Some(core_state))
 }
 
 fn package_percent(package: &PackageProjection<'_>) -> u64 {
@@ -719,14 +656,14 @@ mod tests {
                     crate::tui::app::FileUiState {
                         speed: 0,
                         rate: crate::core::RateEstimator::default(),
-                        sort_key: Some(build_file_sort_key(&file.name, &file.status, 0, "package")),
+                        sort_key: Some(build_file_sort_key(&file.name)),
                         package_id: None,
                     },
                 )
             })
             .collect::<FxHashMap<_, _>>();
 
-        let indices = sorted_file_indices_with_keys(&files, &file_ui, &IndexMap::new());
+        let indices = sorted_file_indices_with_keys(&files, &file_ui, &IndexMap::new(), None);
         let ordered = indices
             .into_iter()
             .map(|index| files[index].name.as_str())
@@ -902,12 +839,7 @@ mod tests {
                     entry.id.clone(),
                     crate::tui::app::FileUiState {
                         package_id: Some(package_id),
-                        sort_key: Some(build_file_sort_key_for_lifecycle(
-                            &entry.path,
-                            &entry.lifecycle,
-                            0,
-                            "Package",
-                        )),
+                        sort_key: Some(build_file_sort_key(&entry.path)),
                         ..Default::default()
                     },
                 )

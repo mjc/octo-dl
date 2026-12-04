@@ -76,10 +76,12 @@ impl ByteParts {
         }
     }
 
+    #[cfg(any(feature = "tui", test))]
     pub(crate) const fn width(&self) -> usize {
         decimal_len(self.whole) + if self.fraction.is_some() { 3 } else { 0 } + 1 + self.unit.len()
     }
 
+    #[cfg(any(feature = "tui", test))]
     pub(crate) const fn fraction_digits(&self) -> Option<[u8; 2]> {
         let Some(fraction) = self.fraction else {
             return None;
@@ -87,6 +89,7 @@ impl ByteParts {
         Some([b'0' + (fraction / 10), b'0' + (fraction % 10)])
     }
 
+    #[cfg(any(feature = "tui", test))]
     pub(crate) fn push_to(&self, out: &mut String) {
         let mut buf = [0_u8; 20];
         out.push_str(decimal_str(self.whole, &mut buf));
@@ -100,6 +103,7 @@ impl ByteParts {
     }
 }
 
+#[cfg(any(feature = "tui", test))]
 pub(crate) const fn percent(downloaded: u64, size: u64) -> u64 {
     if size == 0 {
         0
@@ -109,6 +113,7 @@ pub(crate) const fn percent(downloaded: u64, size: u64) -> u64 {
     }
 }
 
+#[cfg(any(feature = "tui", test))]
 pub(crate) const fn decimal_len(value: u64) -> usize {
     if value == 0 {
         1

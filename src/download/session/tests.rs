@@ -40,7 +40,6 @@ async fn download_all_aggregates_successful_download_stats() {
         let files = [DownloadItem {
             path: output_path_string.clone(),
             node,
-            was_partial: false,
         }];
         harness
             .downloader
@@ -80,7 +79,6 @@ async fn download_all_owned_aggregates_successful_download_stats() {
     let files = [OwnedDownloadItem {
         path: output_path_string.clone(),
         node: node.clone(),
-        was_partial: false,
     }];
 
     let stats = harness

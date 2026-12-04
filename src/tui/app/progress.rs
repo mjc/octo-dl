@@ -49,31 +49,23 @@ impl App {
             .core_state
             .totals()
             .run_total_bytes
-            .saturating_add(preexisting_complete_bytes)
-            .saturating_add(self.overlay_total_size);
+            .saturating_add(preexisting_complete_bytes);
         self.total_downloaded = self
             .core_state
             .totals()
             .run_completed_bytes
-            .saturating_add(preexisting_complete_bytes)
-            .saturating_add(self.overlay_total_downloaded);
+            .saturating_add(preexisting_complete_bytes);
         self.files_completed = self
             .core_state
             .totals()
             .run_file_completed
-            .saturating_add(preexisting_complete_files)
-            .saturating_add(self.overlay_files_completed);
+            .saturating_add(preexisting_complete_files);
         self.files_total = self
             .core_state
             .totals()
             .run_file_total
-            .saturating_add(preexisting_complete_files)
-            .saturating_add(self.overlay_files_total);
-        self.total_network_downloaded = self
-            .core_state
-            .totals()
-            .displayed_network_bytes
-            .saturating_add(self.overlay_total_network_downloaded);
+            .saturating_add(preexisting_complete_files);
+        self.total_network_downloaded = self.core_state.totals().displayed_network_bytes;
     }
 
     pub(crate) fn file_speed(&self, file_id: &crate::core::FileId) -> u64 {
@@ -144,11 +136,6 @@ impl App {
     }
 
     pub fn recompute_totals(&mut self) {
-        self.overlay_total_size = 0;
-        self.overlay_total_downloaded = 0;
-        self.overlay_files_completed = 0;
-        self.overlay_files_total = 0;
-        self.overlay_total_network_downloaded = 0;
         self.apply_cached_totals();
     }
 

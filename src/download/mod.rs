@@ -52,13 +52,17 @@ pub(crate) fn trim_allocator() {
 pub(crate) const fn trim_allocator() {}
 
 pub use self::callbacks::{DownloadProgress, NoProgress};
+#[cfg(any(feature = "cli", test))]
+pub(crate) use self::collect::validate_distinct_output_owners;
 pub use self::collect::{
     CollectedFiles, DownloadItem, OwnedDownloadItem, infer_package_display_name, infer_package_id,
 };
+#[cfg(any(feature = "cli", feature = "tui", test))]
+pub(crate) use self::collect::{CollisionPolicy, OutputPathCollision, collect_pure_source};
+#[cfg(any(feature = "tui", test))]
 pub(crate) use self::collect::{
-    CollisionPolicy, InspectedCandidate, OutputPathCollision, PureCollectedCandidate,
-    PureCollectedSource, ResolvedCollectedSource, collect_pure_source, resolve_source_collisions,
-    validate_distinct_output_owners,
+    InspectedCandidate, PureCollectedCandidate, PureCollectedSource, ResolvedCollectedSource,
+    resolve_source_collisions,
 };
 pub use self::downloader::{
     Downloader, delete_download_artifacts, delete_resume_artifacts, fetch_public_nodes,
@@ -69,10 +73,11 @@ pub(crate) use self::inspect::{
 };
 #[cfg(feature = "cli")]
 pub(crate) use self::resume_validation::resume_validation_percent;
-pub use self::resume_validation::{ResumeReuse, ResumeReuseSource, ResumeReverify};
+pub use self::resume_validation::{ResumeReuseSource, ResumeReverify};
 #[cfg(any(feature = "tui", test))]
 #[cfg(test)]
 pub(crate) use self::sidecar::sidecar_path;
+#[cfg(any(feature = "tui", test))]
 pub(crate) use self::sidecar::{delete_output_artifact_sync, delete_resume_artifacts_sync};
 pub(crate) use self::sidecar::{has_resume_sidecar, part_path, resume_sidecar_verified_bytes};
 pub use self::verify::CompletedFileVerify;

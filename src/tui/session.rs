@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 
 use crate::core::{
-    FileSnapshot, PackageId, PackageKey, SessionCompletionFacts, SessionMeta, SessionRunStatus,
-    SessionSnapshot, SessionUrlSnapshot, validate_snapshot,
+    FileSnapshot, SessionCompletionFacts, SessionMeta, SessionRunStatus, SessionSnapshot,
+    SessionUrlSnapshot, validate_snapshot,
 };
 
 #[cfg(test)]
-use crate::core::FileLifecycle;
+use crate::core::{FileLifecycle, PackageId, PackageKey};
 
 pub(super) struct SessionAdapter;
 
@@ -67,16 +67,6 @@ impl SessionAdapter {
                 error: state.error.clone(),
             })
             .collect();
-
-        for package in restart.state.packages().values() {
-            upsert_package_metadata(
-                session,
-                package.id,
-                package.key.clone(),
-                package.display_name.clone(),
-                package.error.clone(),
-            );
-        }
 
         for tracked_url in &mut session.urls {
             if resumed_url_set.contains(&tracked_url.url) {
@@ -283,6 +273,7 @@ fn ensure_package_identity(
     package_id
 }
 
+#[cfg(test)]
 fn upsert_package_metadata(
     session: &mut SessionSnapshot,
     package_id: PackageId,

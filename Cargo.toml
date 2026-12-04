@@ -25,12 +25,13 @@ path = "src/bin/octo.rs"
 name = "fake_mega"
 path = "benches/fake_mega.rs"
 harness = false
-required-features = ["tui"]
+required-features = ["fake-mega"]
 
 [features]
 default = ["cli", "tui"]
 cli = ["dep:indicatif"]
-tui = ["dep:ratatui", "dep:crossterm", "dep:sysinfo", "dep:axum", "dep:bytes", "dep:tower-http", "dep:tui-input", "dep:ctr", "dep:serde_json", "dep:tokio-tungstenite", "dep:unicode-width"]
+tui = ["dep:ratatui", "dep:crossterm", "dep:sysinfo", "dep:axum", "dep:bytes", "dep:tower-http", "dep:tui-input", "dep:serde_json", "dep:tokio-tungstenite", "dep:unicode-width"]
+fake-mega = ["dep:axum", "dep:bytes", "dep:ctr", "dep:serde_json"]
 
 [dependencies]
 thiserror = "2.0"

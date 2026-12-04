@@ -52,15 +52,18 @@ pub(super) async fn remove_file_if_exists(path: &Path) -> io::Result<()> {
     ignore_not_found(tokio::fs::remove_file(path).await)
 }
 
+#[cfg(any(feature = "tui", test))]
 fn remove_file_if_exists_sync(path: &Path) -> io::Result<()> {
     ignore_not_found(std::fs::remove_file(path))
 }
 
+#[cfg(any(feature = "tui", test))]
 pub fn delete_output_artifact_sync(path: &str) -> io::Result<()> {
     ensure_not_reserved_output_path(path)?;
     remove_file_if_exists_sync(Path::new(path))
 }
 
+#[cfg(any(feature = "tui", test))]
 pub fn delete_resume_artifacts_sync(path: &str) -> io::Result<()> {
     ensure_not_reserved_output_path(path)?;
     let sidecar = sidecar_path(path);

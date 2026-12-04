@@ -4,10 +4,7 @@ use ratatui::widgets::ListState;
 use crate::core::{DownloadState, FileId};
 
 use super::TuiRow;
-use super::rows::{
-    build_file_sort_key_for_lifecycle, cached_file_sort_key_matches, file_lifecycle_rank,
-    file_status_rank, visible_rows_for,
-};
+use super::rows::{build_file_sort_key, cached_file_sort_key_matches, visible_rows_for};
 use crate::tui::app::{FileIdSet, FileUiMap, PackageExpansionOverrides, SortState, TransientRow};
 
 pub(super) fn sync_visible_files(
@@ -24,33 +21,15 @@ pub(super) fn sync_visible_files(
         core_state.files().len() + overlay_files.len(),
         rustc_hash::FxBuildHasher,
     );
-    for (package_order, (_package, files)) in core_state
-        .iter_packages_with_files()
-        .into_iter()
-        .enumerate()
-    {
+    for (_package, files) in core_state.iter_packages_with_files() {
         for file in files {
-            let status_rank = file_lifecycle_rank(&file.lifecycle);
             let reuse_cached_sort_key = file_ui
                 .get(&file.id)
                 .and_then(|ui| ui.sort_key.as_ref())
-                .is_some_and(|sort_key| {
-                    cached_file_sort_key_matches(
-                        sort_key,
-                        package_order,
-                        "",
-                        &file.path,
-                        status_rank,
-                    )
-                });
+                .is_some_and(|sort_key| cached_file_sort_key_matches(sort_key, &file.path));
             let state = file_ui.entry(file.id.clone()).or_default();
             if !reuse_cached_sort_key {
-                state.sort_key = Some(build_file_sort_key_for_lifecycle(
-                    &file.path,
-                    &file.lifecycle,
-                    package_order,
-                    "",
-                ));
+                state.sort_key = Some(build_file_sort_key(&file.path));
             }
             state.package_id = Some(file.package_id);
             if !file.lifecycle.is_downloading() {
@@ -62,29 +41,14 @@ pub(super) fn sync_visible_files(
 
     overlay_files.retain(|id, _| !core_state.files().contains_key(id));
     for (id, entry) in overlay_files.iter() {
-        let source_url = entry.source_url().unwrap_or(id.as_str());
         let file = entry.file();
-        let status_rank = file_status_rank(&file.status);
         let reuse_cached_sort_key = file_ui
             .get(id)
             .and_then(|ui| ui.sort_key.as_ref())
-            .is_some_and(|sort_key| {
-                cached_file_sort_key_matches(
-                    sort_key,
-                    usize::MAX,
-                    source_url,
-                    &file.name,
-                    status_rank,
-                )
-            });
+            .is_some_and(|sort_key| cached_file_sort_key_matches(sort_key, &file.name));
         let state = file_ui.entry(id.clone()).or_default();
         if !reuse_cached_sort_key {
-            state.sort_key = Some(super::rows::build_file_sort_key(
-                &file.name,
-                &file.status,
-                usize::MAX,
-                source_url,
-            ));
+            state.sort_key = Some(build_file_sort_key(&file.name));
         }
         state.package_id = None;
         if !file.status.is_downloading() {
