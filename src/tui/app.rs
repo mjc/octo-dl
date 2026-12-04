@@ -71,18 +71,18 @@ pub type ExpandedPackages = FxHashSet<PackageId>;
 pub type FileIdMap<V> = FxHashMap<FileId, V>;
 
 #[derive(Debug, Clone, Default)]
-pub struct FileRuntimeState {
-    pub attempt_id: Option<super::event::DownloadAttemptId>,
-    pub cancellation_token: Option<CancellationToken>,
-    pub shutdown_pending: bool,
-    pub reset_pending: bool,
-    pub startup_resume_pending: bool,
-    pub reverify_pending: bool,
-    pub verifying: bool,
-    pub verification_inflight: bool,
-    pub operation_id: Option<super::event::VerificationOperationId>,
-    pub target: Option<VerificationTarget>,
-    pub blocks_shutdown: bool,
+pub(super) struct FileRuntimeState {
+    pub(super) attempt_id: Option<super::event::DownloadAttemptId>,
+    pub(super) cancellation_token: Option<CancellationToken>,
+    pub(super) shutdown_pending: bool,
+    pub(super) reset_pending: bool,
+    pub(super) startup_resume_pending: bool,
+    pub(super) reverify_pending: bool,
+    pub(super) verifying: bool,
+    pub(super) verification_inflight: bool,
+    pub(super) operation_id: Option<super::event::VerificationOperationId>,
+    pub(super) target: Option<VerificationTarget>,
+    pub(super) blocks_shutdown: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -112,21 +112,21 @@ enum PendingVisibleSelection {
     Pending(Option<visible::TuiRow>),
 }
 
-pub struct App {
-    pub popup: Popup,
-    pub should_quit: bool,
-    pub quit_policy: QuitPolicy,
+pub(super) struct App {
+    pub(super) popup: Popup,
+    pub(super) should_quit: bool,
+    pub(super) quit_policy: QuitPolicy,
     // Auth
-    pub login: LoginState,
-    pub authenticated: bool,
-    pub(crate) saved_mega_session: Option<SavedMegaSession>,
-    pub(crate) deferred_login_fallback: Option<NoCredentialsFallback>,
-    pub(crate) deferred_login_deadline: Option<Instant>,
-    pub(crate) last_user_activity: Instant,
+    pub(super) login: LoginState,
+    pub(super) authenticated: bool,
+    pub(super) saved_mega_session: Option<SavedMegaSession>,
+    pub(super) deferred_login_fallback: Option<NoCredentialsFallback>,
+    pub(super) deferred_login_deadline: Option<Instant>,
+    pub(super) last_user_activity: Instant,
     // URL input (top bar)
-    pub url_input: String,
-    pub url_input_cursor: usize,
-    pub url_input_active: bool,
+    pub(super) url_input: String,
+    pub(super) url_input_cursor: usize,
+    pub(super) url_input_active: bool,
     // File queue (main content)
     cached_visible_rows: Vec<visible::TuiRow>,
     cached_visible_rows_key: Option<VisibleRowsCacheKey>,
@@ -134,23 +134,23 @@ pub struct App {
     dashboard_revision: u64,
     dashboard_snapshot_cache_key: Option<DashboardCacheKey>,
     dashboard_snapshot_cache: SharedDashboardSnapshot,
-    pub(crate) overlay_files: IndexMap<FileId, TransientRow>,
+    pub(super) overlay_files: IndexMap<FileId, TransientRow>,
     /// URL submissions removed by the user; late resolver events must not
     /// recreate their transient rows.
-    pub(crate) deleted_url_tombstones: FxHashSet<String>,
-    pub(crate) file_ui: FileUiMap,
-    pub(crate) queued_file_effects: IndexMap<String, Vec<FileId>>,
-    pub(crate) pending_url_submissions: rustc_hash::FxHashSet<String>,
-    pub file_list_state: ListState,
+    pub(super) deleted_url_tombstones: FxHashSet<String>,
+    pub(super) file_ui: FileUiMap,
+    pub(super) queued_file_effects: IndexMap<String, Vec<FileId>>,
+    pub(super) pending_url_submissions: rustc_hash::FxHashSet<String>,
+    pub(super) file_list_state: ListState,
     expanded_packages: ExpandedPackages,
     collapsed_packages: FxHashSet<PackageId>,
-    pub(crate) sort: SortState,
+    pub(super) sort: SortState,
     // Aggregate stats
-    pub total_downloaded: u64,
-    pub total_size: u64,
-    pub files_completed: usize,
-    pub files_total: usize,
-    pub current_speed: u64,
+    pub(super) total_downloaded: u64,
+    pub(super) total_size: u64,
+    pub(super) files_completed: usize,
+    pub(super) files_total: usize,
+    pub(super) current_speed: u64,
     total_network_downloaded: u64,
     overlay_total_downloaded: u64,
     overlay_total_size: u64,
@@ -159,42 +159,42 @@ pub struct App {
     overlay_total_network_downloaded: u64,
     aggregate_rate: RateEstimator,
     // Status
-    pub status: String,
-    pub(crate) status_expires_at: Option<std::time::Instant>,
-    pub(crate) error_detail: Option<String>,
-    pub paused: bool,
+    pub(super) status: String,
+    pub(super) status_expires_at: Option<std::time::Instant>,
+    pub(super) error_detail: Option<String>,
+    pub(super) paused: bool,
     // Config
-    pub config: ConfigState,
+    pub(super) config: ConfigState,
     // Channels
-    pub event_tx: super::event::DownloadEventSender,
+    pub(super) event_tx: super::event::DownloadEventSender,
     /// Always valid — URLs buffer in the channel until the download task starts.
-    pub url_tx: mpsc::Sender<DownloadRequest>,
+    pub(super) url_tx: mpsc::Sender<DownloadRequest>,
     /// Broadcasts pause state changes to the background download task.
-    pub pause_tx: watch::Sender<bool>,
+    pub(super) pause_tx: watch::Sender<bool>,
     /// Always valid — tokens arrive once the download task is running.
-    pub token_rx: mpsc::Receiver<TokenMessage>,
+    pub(super) token_rx: mpsc::Receiver<TokenMessage>,
     /// Receives the authenticated client from the login task.
-    pub client_rx: Option<tokio::sync::oneshot::Receiver<super::event::AuthenticatedClient>>,
+    pub(super) client_rx: Option<tokio::sync::oneshot::Receiver<super::event::AuthenticatedClient>>,
     pub(super) download_task: runtime::DownloadTaskLifecycle,
     // Cancellation tokens for active downloads (maps file path to token)
     // Per-file lifecycle, cancellation and verification state.
-    pub(crate) file_runtime: FileIdMap<FileRuntimeState>,
+    pub(super) file_runtime: FileIdMap<FileRuntimeState>,
     // Session
     session_active: bool,
-    pub(crate) session_persistence: SessionPersistence,
-    pub(crate) core_state: DownloadState,
+    pub(super) session_persistence: SessionPersistence,
+    pub(super) core_state: DownloadState,
     // API port for display
-    pub api_port: u16,
+    pub(super) api_port: u16,
     // API key for authentication
-    pub api_key: Option<ApiKey>,
-    pub(crate) persist_config_path: Option<PathBuf>,
+    pub(super) api_key: Option<ApiKey>,
+    pub(super) persist_config_path: Option<PathBuf>,
     // Resource usage
-    pub cpu_usage: f32,
-    pub memory_rss: u64,
+    pub(super) cpu_usage: f32,
+    pub(super) memory_rss: u64,
     // Speed tracking
-    pub last_tick: Instant,
-    pub(crate) visible_sync_defer_depth: usize,
-    pub(crate) visible_sync_pending: bool,
+    pub(super) last_tick: Instant,
+    pub(super) visible_sync_defer_depth: usize,
+    pub(super) visible_sync_pending: bool,
     pending_visible_selection: PendingVisibleSelection,
     session_persist_defer_depth: usize,
     scheduler_pending_sync_defer_depth: usize,
@@ -202,9 +202,9 @@ pub struct App {
     pending_scheduler_pending_order_sync: bool,
     pending_session_persistence: Option<PendingSessionPersistence>,
     #[cfg(test)]
-    pub(crate) visible_sync_count: usize,
+    pub(super) visible_sync_count: usize,
     #[cfg(test)]
-    pub(crate) session_persist_count: usize,
+    pub(super) session_persist_count: usize,
 }
 
 impl App {
