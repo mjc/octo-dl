@@ -31,7 +31,7 @@ use crate::tui::event::{DownloadEventSender, LoginOutcome};
 
 const AUTO_LOGIN_IDLE_DELAY: Duration = Duration::from_millis(750);
 
-fn path_io_error(action: &str, path: &Path, error: io::Error) -> io::Error {
+fn path_io_error(action: &'static str, path: &Path, error: io::Error) -> io::Error {
     crate::fs::contextualize_io_error(action, path, error)
 }
 

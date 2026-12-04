@@ -1,5 +1,5 @@
 use crate::core::model::{
-    DownloadState, FileAccounting, FileId, FileLifecycle, FileProgressState, FileState, PackageId,
+    DownloadState, FileAccounting, FileLifecycle, FileProgressState, FileState, PackageId,
     PackageProgressState, TotalsState,
 };
 
@@ -59,7 +59,7 @@ impl PackageProgressBucket {
         }
     }
 
-    const fn add_to(self, progress: &mut PackageProgressState) {
+    pub(super) const fn add_to(self, progress: &mut PackageProgressState) {
         match self {
             Self::Queued => progress.queued = progress.queued.saturating_add(1),
             Self::Downloading => progress.downloading = progress.downloading.saturating_add(1),
@@ -165,7 +165,6 @@ pub(super) fn remove_package_progress(
 
 pub(super) fn apply_file_change(
     state: &mut DownloadState,
-    _file_id: &FileId,
     before: FileDerivedState,
     after: FileDerivedState,
     recompute_session: bool,
@@ -188,23 +187,13 @@ pub(super) fn recompute_derived(state: &mut DownloadState) {
     for package in state.packages.values_mut() {
         package.progress = PackageProgressState::default();
     }
-    let package_lifecycles: Vec<_> = state
-        .files
-        .values()
-        .map(|file| {
-            (
-                file.package_id,
-                PackageProgressBucket::from_lifecycle(&file.lifecycle),
-            )
-        })
-        .collect();
-    for (package_id, lifecycle_bucket) in package_lifecycles {
-        add_package_progress(state, package_id, lifecycle_bucket);
-    }
-
     state.totals = TotalsState::default();
     for file in state.files.values() {
-        add_totals_contribution(&mut state.totals, FileDerivedState::from(file));
+        let derived = FileDerivedState::from(file);
+        if let Some(package) = state.packages.get_mut(&derived.package_id) {
+            derived.lifecycle_bucket.add_to(&mut package.progress);
+        }
+        add_totals_contribution(&mut state.totals, derived);
     }
     super::recompute_session_status(state);
 }

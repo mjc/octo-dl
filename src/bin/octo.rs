@@ -356,7 +356,7 @@ impl RotatingLogWriter {
             std::fs::create_dir_all(parent)?;
         }
         let max_bytes = max_bytes.max(1);
-        let file = open_private_append_file(&path)?;
+        let file = open_private_file(&path, false)?;
         let written = file.metadata().map_or(0, |metadata| metadata.len());
         let mut writer = Self {
             path,
@@ -371,9 +371,7 @@ impl RotatingLogWriter {
     }
 
     fn rotated_path(&self) -> PathBuf {
-        let mut rotated = self.path.as_os_str().to_os_string();
-        rotated.push(".1");
-        PathBuf::from(rotated)
+        self.path.with_added_extension("1")
     }
 
     fn rotate(&mut self) -> io::Result<()> {
@@ -383,7 +381,7 @@ impl RotatingLogWriter {
             std::fs::rename(&self.path, &rotated)?;
             set_owner_only_file_permissions(&rotated)?;
         }
-        self.file = open_private_truncated_file(&self.path)?;
+        self.file = open_private_file(&self.path, true)?;
         self.written = 0;
         Ok(())
     }
@@ -407,22 +405,14 @@ impl Write for RotatingLogWriter {
     }
 }
 
-fn open_private_append_file(path: &std::path::Path) -> io::Result<File> {
+fn open_private_file(path: &std::path::Path, truncate: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+    options.create(true);
+    if truncate {
+        options.write(true).truncate(true);
+    } else {
+        options.append(true);
     }
-    let file = options.open(path)?;
-    set_owner_only_file_permissions(path)?;
-    Ok(file)
-}
-
-fn open_private_truncated_file(path: &std::path::Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.create(true).write(true).truncate(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -510,12 +500,13 @@ async fn main() -> octo_dl::Result<()> {
 
     handle_help(&args, options.ui);
 
-    let plan = startup_plan(options.clone()).unwrap_or_else(|error| {
+    let log_mode = startup_log_mode(&options);
+    let plan = startup_plan(options).unwrap_or_else(|error| {
         eprintln!("Error: {error}");
         std::process::exit(1);
     });
 
-    if let Some(mode) = startup_log_mode(&options) {
+    if let Some(mode) = log_mode {
         log::info!("Starting octo in {mode} mode");
     }
 

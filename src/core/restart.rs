@@ -126,10 +126,10 @@ pub fn build_restart_snapshot(
     Ok(reconcile_restart(
         Some(session.clone()),
         scan_filesystem_with_root(
-            session.iter_files().map(|file| file.path.clone()),
+            session.iter_files().map(|file| file.path.as_str()),
             download_root,
         ),
-        session.urls.iter().map(|entry| entry.url.clone()).collect(),
+        Vec::new(),
     ))
 }
 
@@ -137,38 +137,51 @@ pub fn build_restart_snapshot(
     clippy::too_many_lines,
     reason = "Restart reconciliation must keep each persisted-state migration explicit"
 )]
+#[must_use]
 pub fn reconcile_restart(
     session: Option<SessionSnapshot>,
     fs: FilesystemSnapshot,
     urls: Vec<UrlId>,
 ) -> RestartSnapshot {
-    let mut state = DownloadState::new(SessionMeta {
-        session_id: session
-            .as_ref()
-            .map_or_else(crate::core::SessionId::new_v4, |snap| snap.id.clone()),
-        created: session.as_ref().map_or_else(Utc::now, |snap| snap.created),
-        status: session
-            .as_ref()
-            .map_or(crate::core::model::SessionRunStatus::InProgress, |snap| {
-                snap.status
-            }),
-        config: session
-            .as_ref()
-            .map_or_else(crate::config::DownloadConfig::default, |snap| {
-                snap.config.clone()
-            }),
-        credentials: session.as_ref().map_or_else(
-            || {
-                crate::core::session::SavedCredentials::encrypt_with_key(
+    let (session_meta, snapshot_urls, snapshot_packages) = match session {
+        Some(SessionSnapshot {
+            id,
+            created,
+            status,
+            urls,
+            packages,
+            config,
+            credentials,
+            ..
+        }) => (
+            SessionMeta {
+                session_id: id,
+                created,
+                status,
+                config,
+                credentials,
+            },
+            urls,
+            packages,
+        ),
+        None => (
+            SessionMeta {
+                session_id: crate::core::SessionId::new_v4(),
+                created: Utc::now(),
+                status: crate::core::model::SessionRunStatus::InProgress,
+                config: crate::config::DownloadConfig::default(),
+                credentials: crate::core::session::SavedCredentials::encrypt_with_key(
                     "",
                     "",
                     None,
                     &crate::config::CredentialKey::generate(),
-                )
+                ),
             },
-            |snap| snap.credentials.clone(),
+            Vec::new(),
+            Vec::new(),
         ),
-    });
+    };
+    let mut state = DownloadState::new(session_meta);
 
     let mut packages = PackageStateIndex::default();
     let mut files = FileStateIndex::default();
@@ -183,59 +196,50 @@ pub fn reconcile_restart(
     let partial_map: HashMap<_, _> = fs
         .partial_files
         .into_iter()
-        .map(|file| (file.path.clone(), file))
+        .map(|file| (file.path, (file.bytes, file.resume_sidecar_bytes)))
         .collect();
 
-    if let Some(snapshot) = session {
-        let SessionSnapshot {
-            urls,
-            packages: snapshot_packages,
-            ..
-        } = snapshot;
-        for tracked_url in urls {
-            state.track_url(tracked_url.url.clone());
-            if let Some(error) = tracked_url.error {
-                state.set_url_error(tracked_url.url, error);
-            }
+    for tracked_url in snapshot_urls {
+        if let Some(error) = tracked_url.error {
+            state.set_url_error(tracked_url.url, error);
+        } else {
+            state.track_url(tracked_url.url);
         }
-        for package in &snapshot_packages {
-            packages.insert(
-                package.id,
-                PackageState {
-                    id: package.id,
-                    key: package.key.clone(),
-                    display_name: package.display_name.clone(),
-                    progress: PackageProgressState::default(),
-                    error: package.error.clone(),
-                },
-            );
-        }
+    }
 
-        for file in snapshot_packages
-            .into_iter()
-            .flat_map(|package| package.files.into_iter())
-        {
+    for package in snapshot_packages {
+        packages.insert(
+            package.id,
+            PackageState {
+                id: package.id,
+                key: package.key,
+                display_name: package.display_name,
+                progress: PackageProgressState::default(),
+                error: package.error,
+            },
+        );
+
+        for file in package.files {
             let mut file = FileState {
-                id: file.id.clone(),
+                id: file.id,
                 package_id: file.package_id,
-                source_url: file.source_url.clone(),
-                path: file.path.clone(),
+                source_url: file.source_url,
+                path: file.path,
                 size: file.size,
-                lifecycle: file.lifecycle.clone(),
-                progress: file.progress.clone(),
+                lifecycle: file.lifecycle,
+                progress: file.progress,
                 accounting: file.accounting,
             };
             if file.lifecycle.is_complete() {
                 files.insert(file.id.clone(), file);
                 continue;
             }
+            let partial = partial_map.get(&file.path).copied();
             let observed = crate::download::ObservedLocalFile {
                 final_size: complete_map.get(&file.path).copied(),
-                part_size: partial_map.get(&file.path).map(|partial| partial.bytes),
+                part_size: partial.map(|(bytes, _)| bytes),
                 part_allocated_bytes: None,
-                resume_sidecar_bytes: partial_map
-                    .get(&file.path)
-                    .and_then(|partial| partial.resume_sidecar_bytes),
+                resume_sidecar_bytes: partial.and_then(|(_, sidecar_bytes)| sidecar_bytes),
             };
             let local = crate::download::classify_observed_local_file(observed, file.size, false);
             match local {
@@ -273,11 +277,8 @@ pub fn reconcile_restart(
         }
     }
 
-    let mut seen_urls: HashSet<String> = HashSet::new();
     for url in urls {
-        if seen_urls.insert(url.clone()) {
-            state.track_url(url);
-        }
+        state.track_url(url);
     }
 
     state.packages = packages;

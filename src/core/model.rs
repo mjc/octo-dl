@@ -156,7 +156,8 @@ impl FileId {
         input.push(0);
         input.extend_from_slice(remote_handle.as_bytes());
         let uuid = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, &input);
-        Self::from(uuid.to_string())
+        let mut buf = uuid::Uuid::encode_buffer();
+        Self::from(uuid.hyphenated().encode_lower(&mut buf) as &str)
     }
 }
 
@@ -228,7 +229,24 @@ impl<'de> Deserialize<'de> for FileId {
     where
         D: Deserializer<'de>,
     {
-        String::deserialize(deserializer).map(Self::from)
+        struct FileIdVisitor;
+
+        impl serde::de::Visitor<'_> for FileIdVisitor {
+            type Value = FileId;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a file identifier string")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(FileId::from(value))
+            }
+        }
+
+        deserializer.deserialize_str(FileIdVisitor)
     }
 }
 pub type UrlId = String;
@@ -564,6 +582,13 @@ impl PackageProgressState {
         self.queued + self.downloading + self.complete + self.failed
     }
 
+    pub(crate) const fn merge(&mut self, other: Self) {
+        self.queued = self.queued.saturating_add(other.queued);
+        self.downloading = self.downloading.saturating_add(other.downloading);
+        self.complete = self.complete.saturating_add(other.complete);
+        self.failed = self.failed.saturating_add(other.failed);
+    }
+
     #[must_use]
     pub const fn status(self, has_error: bool) -> PackageStatus {
         if has_error || self.failed > 0 {
@@ -693,7 +718,7 @@ impl FileLifecycle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct FileProgressState {
     pub verified_existing_bytes: u64,
     pub downloaded_network_bytes: u64,

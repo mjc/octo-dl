@@ -1,12 +1,13 @@
 //! URL extraction and DLC path detection utilities.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::LazyLock;
 
 use base64::Engine;
+use indexmap::IndexSet;
 use regex::Regex;
 
 static URL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -45,11 +46,11 @@ impl MegaUrl {
         };
 
         let canonical = if let Some(rest) = payload.strip_prefix("#!") {
-            canonicalize_legacy_link(scheme, rest, "file")?
+            canonicalize_legacy_link(input, scheme, rest, "file")?
         } else if let Some(rest) = payload.strip_prefix("#F!") {
-            canonicalize_legacy_link(scheme, rest, "folder")?
+            canonicalize_legacy_link(input, scheme, rest, "folder")?
         } else {
-            canonicalize_modern_link(scheme, payload)?
+            canonicalize_modern_link(input, payload)?
         };
 
         Ok(Self(canonical))
@@ -259,49 +260,35 @@ fn split_mega_url(input: &str) -> Option<(&str, &str)> {
         })
 }
 
-fn canonicalize_modern_link(scheme: &str, payload: &str) -> Result<String, SourceParseError> {
-    let (kind, rest) = payload.split_once('/').ok_or_else(|| {
-        SourceParseError::UnsupportedMegaUrl(format!("{scheme}://mega.nz/{payload}"))
-    })?;
+fn canonicalize_modern_link(input: &str, payload: &str) -> Result<String, SourceParseError> {
+    let (kind, rest) = payload
+        .split_once('/')
+        .ok_or_else(|| SourceParseError::UnsupportedMegaUrl(input.to_string()))?;
     if kind != "file" && kind != "folder" {
-        return Err(SourceParseError::UnsupportedMegaUrl(format!(
-            "{scheme}://mega.nz/{payload}"
-        )));
+        return Err(SourceParseError::UnsupportedMegaUrl(input.to_string()));
     }
 
     let (node_id, key) = rest
         .split_once('#')
         .map_or((rest, None), |(id, key)| (id, Some(key)));
     if !valid_link_components(node_id, key) {
-        return Err(SourceParseError::UnsupportedMegaUrl(format!(
-            "{scheme}://mega.nz/{payload}"
-        )));
+        return Err(SourceParseError::UnsupportedMegaUrl(input.to_string()));
     }
 
-    let mut canonical = format!("{scheme}://mega.nz/{kind}/{node_id}");
-    if let Some(key) = key {
-        canonical.push('#');
-        canonical.push_str(key);
-    }
-    Ok(canonical)
+    Ok(input.to_string())
 }
 
 fn canonicalize_legacy_link(
+    input: &str,
     scheme: &str,
     rest: &str,
     kind: &str,
 ) -> Result<String, SourceParseError> {
-    let legacy_prefix = match kind {
-        "folder" => "#F!",
-        _ => "#!",
-    };
-    let (node_id, key) = rest.split_once('!').ok_or_else(|| {
-        SourceParseError::UnsupportedMegaUrl(format!("{scheme}://mega.nz/{legacy_prefix}{rest}"))
-    })?;
+    let (node_id, key) = rest
+        .split_once('!')
+        .ok_or_else(|| SourceParseError::UnsupportedMegaUrl(input.to_string()))?;
     if !valid_link_components(node_id, Some(key)) {
-        return Err(SourceParseError::UnsupportedMegaUrl(format!(
-            "{scheme}://mega.nz/{legacy_prefix}{rest}"
-        )));
+        return Err(SourceParseError::UnsupportedMegaUrl(input.to_string()));
     }
 
     Ok(format!("{scheme}://mega.nz/{kind}/{node_id}#{key}"))
@@ -329,27 +316,25 @@ fn normalize_extracted_url(raw_url: &str) -> Option<String> {
 ///
 /// Panics if the internal URL regex fails to compile (this is a compile-time
 /// constant and will not happen in practice).
-#[must_use]
-pub fn extract_urls(input: &str) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut result: Vec<String> = Vec::new();
-
-    // Pull MEGA URLs out of the entire input.
-    for m in URL_RE.find_iter(input) {
-        if let Some(url) = normalize_extracted_url(m.as_str())
-            && seen.insert(url.clone())
-        {
-            result.push(url);
+fn collect_mega_urls(text: &str, results: &mut IndexSet<String>) {
+    for matched in URL_RE.find_iter(text) {
+        if let Some(url) = normalize_extracted_url(matched.as_str()) {
+            results.insert(url);
         }
     }
+}
+
+#[must_use]
+pub fn extract_urls(input: &str) -> Vec<String> {
+    let mut results = IndexSet::new();
+
+    // Pull MEGA URLs out of the entire input.
+    collect_mega_urls(input, &mut results);
 
     // Then inspect each whitespace-separated token individually.
     for token in input.split_whitespace() {
         if let Ok(dlc_path) = DlcPath::parse(token) {
-            let s = dlc_path.into_string();
-            if seen.insert(s.clone()) {
-                result.push(s);
-            }
+            results.insert(dlc_path.into_string());
             continue;
         }
 
@@ -359,47 +344,33 @@ pub fn extract_urls(input: &str) -> Vec<String> {
         }
 
         // Try base64 decoding up to 3 times
-        try_decode_base64(token, 3, &mut seen, &mut result);
+        try_decode_base64(token, 3, &mut results);
     }
 
-    result
+    results.into_iter().collect()
 }
 
 /// Attempts to base64-decode `token` up to `max_rounds` times, collecting
-/// any discovered MEGA URLs or DLC paths into `result`.
-fn try_decode_base64(
-    token: &str,
-    max_rounds: usize,
-    seen: &mut HashSet<String>,
-    result: &mut Vec<String>,
-) {
+/// any discovered MEGA URLs or DLC paths into `results`.
+fn try_decode_base64(token: &str, max_rounds: usize, results: &mut IndexSet<String>) {
     if !looks_like_base64_token(token) {
         return;
     }
-    let mut decoded = token.to_string();
+    let mut decoded = Cow::Borrowed(token);
     for _ in 0..max_rounds {
+        let trimmed = decoded.trim();
         let bytes = base64::engine::general_purpose::STANDARD
-            .decode(decoded.trim())
-            .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(decoded.trim()));
+            .decode(trimmed)
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(trimmed));
         let Ok(bytes) = bytes else { break };
         let Ok(s) = String::from_utf8(bytes) else {
             break;
         };
-        decoded = s;
+        decoded = Cow::Owned(s);
 
-        // Check for MEGA URLs in decoded result.
-        for m in URL_RE.find_iter(&decoded) {
-            if let Some(url) = normalize_extracted_url(m.as_str())
-                && seen.insert(url.clone())
-            {
-                result.push(url);
-            }
-        }
+        collect_mega_urls(&decoded, results);
         if let Ok(dlc_path) = DlcPath::parse(&decoded) {
-            let s = dlc_path.into_string();
-            if seen.insert(s.clone()) {
-                result.push(s);
-            }
+            results.insert(dlc_path.into_string());
         }
     }
 }
@@ -422,24 +393,25 @@ pub(crate) fn normalize_mega_url(url: &str) -> Option<String> {
 /// Replaces any `#fragment` decryption key in MEGA links found in `text` with
 /// `[REDACTED]`, leaving non-MEGA URLs and fragmentless text unchanged.
 #[must_use]
-pub(crate) fn redact_mega_url_keys(text: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn redact_mega_url_keys(text: &str) -> Cow<'_, str> {
     if !text.contains('#') || !text.contains("mega.nz/") {
-        return std::borrow::Cow::Borrowed(text);
+        return Cow::Borrowed(text);
+    }
+
+    let mut matches = URL_RE.find_iter(text).peekable();
+    if matches.peek().is_none() {
+        return Cow::Borrowed(text);
     }
 
     let mut redacted = String::with_capacity(text.len());
     let mut last = 0;
-    for matched in URL_RE.find_iter(text) {
+    for matched in matches {
         redacted.push_str(&text[last..matched.start()]);
         redact_single_mega_url(matched.as_str(), &mut redacted);
         last = matched.end();
     }
-
-    if last == 0 {
-        return std::borrow::Cow::Borrowed(text);
-    }
     redacted.push_str(&text[last..]);
-    std::borrow::Cow::Owned(redacted)
+    Cow::Owned(redacted)
 }
 
 fn redact_single_mega_url(url: &str, out: &mut String) {

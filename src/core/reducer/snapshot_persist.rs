@@ -73,11 +73,6 @@ pub(crate) fn snapshot_from_state_call_count() -> usize {
 }
 
 /// Builds a persisted session snapshot from the current state.
-///
-/// # Panics
-///
-/// Panics if the state violates the invariant that a peeked file remains
-/// available while its package snapshot is being assembled.
 #[must_use]
 pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
     #[cfg(test)]
@@ -85,12 +80,7 @@ pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
     let mut url_errors = state
         .urls
         .iter()
-        .filter_map(|(url, state)| {
-            state
-                .error
-                .as_ref()
-                .map(|error| (url.clone(), error.clone()))
-        })
+        .filter_map(|(url, state)| state.error.as_deref().map(|error| (url.as_str(), error)))
         .collect::<HashMap<_, _, FxBuildHasher>>();
     let grouped_packages = state.iter_packages_with_files();
     let mut packages = Vec::with_capacity(grouped_packages.len());
@@ -100,17 +90,15 @@ pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
         }
         let mut files = Vec::with_capacity(grouped_files.len());
         for file in grouped_files {
-            if let Some(error) = package.error.as_ref()
-                && !url_errors.contains_key(&file.source_url)
-            {
-                url_errors.insert(file.source_url.clone(), error.clone());
+            if let Some(error) = package.error.as_deref() {
+                url_errors.entry(file.source_url.as_str()).or_insert(error);
             }
             let (lifecycle, progress) = match &file.lifecycle {
                 FileLifecycle::Verifying {
                     origin_complete: true,
                     restore_downloaded_network_bytes,
                 } => {
-                    let mut progress = file.progress.clone();
+                    let mut progress = file.progress;
                     normalize_completed_file_progress(
                         &mut progress,
                         Some(*restore_downloaded_network_bytes),
@@ -121,8 +109,8 @@ pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
                 FileLifecycle::Verifying {
                     origin_complete: false,
                     ..
-                } => (FileLifecycle::Queued, file.progress.clone()),
-                _ => (file.lifecycle.clone(), file.progress.clone()),
+                } => (FileLifecycle::Queued, file.progress),
+                _ => (file.lifecycle.clone(), file.progress),
             };
             files.push(FileSnapshot {
                 id: file.id.clone(),
@@ -148,7 +136,9 @@ pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
         .keys()
         .map(|url| SessionUrlSnapshot {
             url: url.clone(),
-            error: url_errors.get(url).cloned(),
+            error: url_errors
+                .get(url.as_str())
+                .map(|error| (*error).to_owned()),
         })
         .collect::<Vec<_>>();
     let status = SessionCompletionFacts::from_parts(
@@ -184,9 +174,10 @@ pub fn state_from_snapshot(snapshot: &SessionSnapshot) -> DownloadState {
     });
 
     for entry in &snapshot.urls {
-        state.track_url(entry.url.clone());
         if let Some(error) = &entry.error {
             state.set_url_error(entry.url.clone(), error.clone());
+        } else {
+            state.track_url(entry.url.clone());
         }
     }
 
@@ -211,7 +202,7 @@ pub fn state_from_snapshot(snapshot: &SessionSnapshot) -> DownloadState {
                     path: file.path.clone(),
                     size: file.size,
                     lifecycle: file.lifecycle.clone(),
-                    progress: file.progress.clone(),
+                    progress: file.progress,
                     accounting: file.accounting,
                 },
             );

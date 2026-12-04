@@ -88,7 +88,7 @@ impl<F: FileSystem> Downloader<F> {
         }
         if let Err(error) = self.fs.sync_open_file(ctx.part_file).await {
             let error = Error::Io(crate::fs::contextualize_io_error(
-                &format!("sync partial file before publish for {logical_path}"),
+                format!("sync partial file before publish for {logical_path}"),
                 part_path,
                 error,
             ));
@@ -102,7 +102,7 @@ impl<F: FileSystem> Downloader<F> {
         let output_parent = crate::fs::parent_or_current_dir(direct_path);
         if let Err(error) = self.fs.sync_directory(output_parent).await {
             let error = Error::Io(crate::fs::contextualize_io_error(
-                &format!(
+                format!(
                     "output rename completed but durability acknowledgement failed for {logical_path}"
                 ),
                 output_parent,
@@ -112,7 +112,7 @@ impl<F: FileSystem> Downloader<F> {
         }
         if let Err(error) = delete_sidecar(sidecar_path).await {
             let error = Error::Io(crate::fs::contextualize_io_error(
-                &format!("output {logical_path} is durable, but resume sidecar cleanup failed for"),
+                format!("output {logical_path} is durable, but resume sidecar cleanup failed for"),
                 sidecar_path,
                 error,
             ));

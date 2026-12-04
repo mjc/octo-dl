@@ -153,14 +153,21 @@ pub enum CoreEffect {
 
 pub type CoreEffects = SmallVec<[CoreEffect; 2]>;
 
-fn remove_unreferenced_source_url(state: &mut DownloadState, source_url: &UrlId) {
+fn remove_unreferenced_source_url(state: &mut DownloadState, source_url: &str) {
     if !state
         .files
         .values()
-        .any(|file| file.source_url == *source_url)
+        .any(|file| file.source_url == source_url)
     {
         state.remove_url(source_url);
     }
+}
+
+fn collision_status_effect(collision: &PackageCollision) -> CoreEffect {
+    CoreEffect::PublishStatusMessage(format!(
+        "Package {} rejected file {} because it collides with {}",
+        collision.incoming_package_id, collision.file_id, collision.existing_package_id
+    ))
 }
 
 #[cfg(any(test, debug_assertions))]
@@ -169,37 +176,11 @@ fn package_status_from_files(state: &DownloadState, package_id: PackageId) -> Pa
         return PackageStatus::Pending;
     };
 
-    let mut has_downloading = false;
-    let mut has_failed = false;
-    let mut has_queued = false;
-    let mut has_complete = false;
-    let mut file_count = 0_usize;
-
+    let mut progress = PackageProgressState::default();
     for file in state.package_files(&package_id) {
-        file_count = file_count.saturating_add(1);
-        match file.lifecycle {
-            FileLifecycle::Downloading => has_downloading = true,
-            FileLifecycle::Failed { .. } => has_failed = true,
-            FileLifecycle::Queued | FileLifecycle::Planned | FileLifecycle::Verifying { .. } => {
-                has_queued = true;
-            }
-            FileLifecycle::Complete => has_complete = true,
-        }
+        PackageProgressBucket::from_lifecycle(&file.lifecycle).add_to(&mut progress);
     }
-
-    if package.error.is_some() || has_failed {
-        PackageStatus::Failed
-    } else if has_downloading {
-        PackageStatus::Downloading
-    } else if has_complete && (has_queued || has_downloading) {
-        PackageStatus::Partial
-    } else if has_complete && file_count > 0 {
-        PackageStatus::Complete
-    } else if has_queued {
-        PackageStatus::Queued
-    } else {
-        PackageStatus::Pending
-    }
+    progress.status(package.error.is_some())
 }
 
 fn recompute_session_status(state: &mut DownloadState) {
@@ -235,7 +216,7 @@ fn mutate_file_with_session_recompute<F>(
         (before, after)
     });
     if let Some((before, after)) = delta {
-        derived::apply_file_change(state, file_id, before, after, recompute_session);
+        derived::apply_file_change(state, before, after, recompute_session);
     }
 }
 
@@ -325,19 +306,28 @@ fn reduce_impl(
             recompute_session_status(state);
         }
         CoreEvent::PackageResolved { package } => {
-            state.track_url(package.source_url.clone());
+            if !state.has_url(&package.source_url) {
+                state.track_url(package.source_url.clone());
+            }
             if package.files.is_empty() {
                 handle_empty_package_resolution(state, &package, &mut effects, persist_session);
                 return effects;
             }
             let incoming_package_id = package.id;
-            let mut reassigned_progress = Vec::new();
+            let mut reassigned_progress = PackageProgressState::default();
             let mut reordered_files = false;
             let previous_package = state
                 .packages
                 .iter()
                 .find(|(_, existing)| existing.key == package.key)
-                .map(|(id, existing)| (*id, existing.clone()));
+                .map(|(id, existing)| {
+                    let preserve_display_name = existing.display_name != existing.key.as_str()
+                        && package.display_name == package.source_url;
+                    (
+                        *id,
+                        preserve_display_name.then(|| existing.display_name.clone()),
+                    )
+                });
 
             if let Some((previous_package_id, _)) = previous_package.as_ref()
                 && previous_package_id != &incoming_package_id
@@ -346,59 +336,43 @@ fn reduce_impl(
                 reordered_files = previous_state.progress.file_count() > 0;
                 for file in state.files.values_mut() {
                     if file.package_id == *previous_package_id {
-                        reassigned_progress
-                            .push(PackageProgressBucket::from_lifecycle(&file.lifecycle));
+                        PackageProgressBucket::from_lifecycle(&file.lifecycle)
+                            .add_to(&mut reassigned_progress);
                         file.package_id = incoming_package_id;
                     }
                 }
             }
 
-            let preserve_display_name = previous_package
-                .as_ref()
-                .map(|(_, existing)| existing)
-                .is_some_and(|existing| {
-                    existing.display_name != existing.key.as_str()
-                        && package.display_name == package.source_url
-                });
-            let package_display_name = if preserve_display_name {
-                previous_package.as_ref().map_or_else(
-                    || package.display_name.clone(),
-                    |(_, existing)| existing.display_name.clone(),
-                )
-            } else {
-                package.display_name.clone()
-            };
+            let existing_display_name = previous_package.and_then(|(_, preserved)| preserved);
+            let keep_existing_name = existing_display_name.is_some();
+            let package_display_name = existing_display_name.unwrap_or(package.display_name);
 
             let mut package_error = package
                 .collision
                 .as_ref()
                 .map(|collision| format!("path collision on {}", collision.file_id));
-            {
-                let package_entry =
-                    state
-                        .packages
-                        .entry(incoming_package_id)
-                        .or_insert_with(|| PackageState {
-                            id: incoming_package_id,
-                            key: package.key.clone(),
-                            display_name: package_display_name.clone(),
-                            progress: PackageProgressState::default(),
-                            error: None,
-                        });
-                package_entry.key = package.key.clone();
-                if !preserve_display_name {
-                    package_entry.display_name = package_display_name;
+            match state.packages.entry(incoming_package_id) {
+                indexmap::map::Entry::Occupied(mut entry) => {
+                    let package_entry = entry.get_mut();
+                    package_entry.key = package.key;
+                    if !keep_existing_name {
+                        package_entry.display_name = package_display_name;
+                    }
+                    package_entry.progress.merge(reassigned_progress);
+                }
+                indexmap::map::Entry::Vacant(entry) => {
+                    entry.insert(PackageState {
+                        id: incoming_package_id,
+                        key: package.key,
+                        display_name: package_display_name,
+                        progress: reassigned_progress,
+                        error: None,
+                    });
                 }
             }
-            for lifecycle_bucket in reassigned_progress {
-                add_package_progress(state, incoming_package_id, lifecycle_bucket);
-            }
 
-            if let Some(collision) = package.collision {
-                effects.push(CoreEffect::PublishStatusMessage(format!(
-                    "Package {} rejected file {} because it collides with {}",
-                    collision.incoming_package_id, collision.file_id, collision.existing_package_id
-                )));
+            if let Some(collision) = package.collision.as_ref() {
+                effects.push(collision_status_effect(collision));
             }
 
             for resolved in package.files {
@@ -414,22 +388,20 @@ fn reduce_impl(
                         ));
                     }
                     Some(_) => {
-                        if state.files.contains_key(&resolved.file_id) {
-                            mutate_file_with_session_recompute(
-                                state,
-                                &resolved.file_id,
-                                false,
-                                |file| {
-                                    file.source_url.clone_from(&package.source_url);
-                                    file.path.clone_from(&resolved.path);
-                                    file.size = resolved.size;
-                                },
-                            );
-                        }
+                        mutate_file_with_session_recompute(
+                            state,
+                            &resolved.file_id,
+                            false,
+                            |file| {
+                                file.source_url.clone_from(&package.source_url);
+                                file.path = resolved.path;
+                                file.size = resolved.size;
+                            },
+                        );
                     }
                     None => {
                         let file = FileState {
-                            id: resolved.file_id.clone(),
+                            id: resolved.file_id,
                             package_id: incoming_package_id,
                             source_url: package.source_url.clone(),
                             path: resolved.path,
@@ -500,16 +472,40 @@ fn reduce_impl(
             total_bytes_delta,
             network_bytes_delta,
         } => {
-            if state.files.contains_key(&file_id) {
-                mutate_file(state, &file_id, |file| {
+            mutate_file(state, &file_id, |file| {
+                if match file.lifecycle {
+                    FileLifecycle::Downloading
+                    | FileLifecycle::Queued
+                    | FileLifecycle::Verifying {
+                        origin_complete: false,
+                        ..
+                    } => true,
+                    FileLifecycle::Planned
+                    | FileLifecycle::Complete
+                    | FileLifecycle::Failed { .. }
+                    | FileLifecycle::Verifying {
+                        origin_complete: true,
+                        ..
+                    } => false,
+                } {
+                    file.progress.visible_completed_bytes = file
+                        .progress
+                        .visible_completed_bytes
+                        .saturating_add(total_bytes_delta)
+                        .min(file.size);
+                    file.progress.downloaded_network_bytes = file
+                        .progress
+                        .downloaded_network_bytes
+                        .saturating_add(network_bytes_delta)
+                        .min(file.size);
                     if match file.lifecycle {
-                        FileLifecycle::Downloading
-                        | FileLifecycle::Queued
+                        FileLifecycle::Queued
                         | FileLifecycle::Verifying {
                             origin_complete: false,
                             ..
                         } => true,
                         FileLifecycle::Planned
+                        | FileLifecycle::Downloading
                         | FileLifecycle::Complete
                         | FileLifecycle::Failed { .. }
                         | FileLifecycle::Verifying {
@@ -517,65 +513,37 @@ fn reduce_impl(
                             ..
                         } => false,
                     } {
-                        file.progress.visible_completed_bytes = file
-                            .progress
-                            .visible_completed_bytes
-                            .saturating_add(total_bytes_delta)
-                            .min(file.size);
-                        file.progress.downloaded_network_bytes = file
-                            .progress
-                            .downloaded_network_bytes
-                            .saturating_add(network_bytes_delta)
-                            .min(file.size);
-                        if match file.lifecycle {
-                            FileLifecycle::Queued
-                            | FileLifecycle::Verifying {
-                                origin_complete: false,
-                                ..
-                            } => true,
-                            FileLifecycle::Planned
-                            | FileLifecycle::Downloading
-                            | FileLifecycle::Complete
-                            | FileLifecycle::Failed { .. }
-                            | FileLifecycle::Verifying {
-                                origin_complete: true,
-                                ..
-                            } => false,
-                        } {
-                            file.lifecycle = FileLifecycle::Downloading;
-                        }
+                        file.lifecycle = FileLifecycle::Downloading;
                     }
-                });
-            }
+                }
+            });
         }
         CoreEvent::FileVerificationStarted { file_id } => {
-            if state.files.contains_key(&file_id) {
-                mutate_file(state, &file_id, |file| {
-                    let (verified_existing_bytes, origin_complete, restore_network_bytes) =
-                        match file.lifecycle {
-                            FileLifecycle::Complete => (
-                                file.size,
-                                true,
-                                file.progress.downloaded_network_bytes.min(file.size),
-                            ),
-                            FileLifecycle::Queued => (
-                                file.progress.verified_existing_bytes.min(file.size),
-                                false,
-                                0,
-                            ),
-                            _ => (0, false, 0),
-                        };
-                    file.lifecycle = FileLifecycle::Verifying {
-                        origin_complete,
-                        restore_downloaded_network_bytes: restore_network_bytes,
+            mutate_file(state, &file_id, |file| {
+                let (verified_existing_bytes, origin_complete, restore_network_bytes) =
+                    match file.lifecycle {
+                        FileLifecycle::Complete => (
+                            file.size,
+                            true,
+                            file.progress.downloaded_network_bytes.min(file.size),
+                        ),
+                        FileLifecycle::Queued => (
+                            file.progress.verified_existing_bytes.min(file.size),
+                            false,
+                            0,
+                        ),
+                        _ => (0, false, 0),
                     };
-                    file.progress = FileProgressState {
-                        verified_existing_bytes,
-                        downloaded_network_bytes: 0,
-                        visible_completed_bytes: 0,
-                    };
-                });
-            }
+                file.lifecycle = FileLifecycle::Verifying {
+                    origin_complete,
+                    restore_downloaded_network_bytes: restore_network_bytes,
+                };
+                file.progress = FileProgressState {
+                    verified_existing_bytes,
+                    downloaded_network_bytes: 0,
+                    visible_completed_bytes: 0,
+                };
+            });
         }
         CoreEvent::FileVerificationProgress {
             file_id,
@@ -643,51 +611,47 @@ fn reduce_impl(
             complete_file(state, &file_id);
         }
         CoreEvent::FileFailed { file_id, message } => {
-            if state.files.contains_key(&file_id) {
-                mutate_file(state, &file_id, |file| {
-                    if !file.lifecycle.is_terminal() {
-                        file.lifecycle = FileLifecycle::Failed { message };
-                    }
-                });
-            }
+            mutate_file(state, &file_id, |file| {
+                if !file.lifecycle.is_terminal() {
+                    file.lifecycle = FileLifecycle::Failed { message };
+                }
+            });
         }
         CoreEvent::FileCancelled { file_id } => {
-            if state.files.contains_key(&file_id) {
-                mutate_file(state, &file_id, |file| match file.lifecycle {
-                    FileLifecycle::Complete | FileLifecycle::Failed { .. } => {}
-                    FileLifecycle::Verifying {
-                        origin_complete: true,
-                        restore_downloaded_network_bytes,
-                    } => {
-                        file.lifecycle = FileLifecycle::Complete;
-                        normalize_completed_file_progress(
-                            &mut file.progress,
-                            Some(restore_downloaded_network_bytes),
-                            file.size,
-                        );
+            mutate_file(state, &file_id, |file| match file.lifecycle {
+                FileLifecycle::Complete | FileLifecycle::Failed { .. } => {}
+                FileLifecycle::Verifying {
+                    origin_complete: true,
+                    restore_downloaded_network_bytes,
+                } => {
+                    file.lifecycle = FileLifecycle::Complete;
+                    normalize_completed_file_progress(
+                        &mut file.progress,
+                        Some(restore_downloaded_network_bytes),
+                        file.size,
+                    );
+                }
+                FileLifecycle::Verifying {
+                    origin_complete: false,
+                    ..
+                } => {
+                    file.lifecycle = FileLifecycle::Queued;
+                    if file.progress.visible_completed_bytes == 0 {
+                        file.progress.visible_completed_bytes =
+                            file.progress.verified_existing_bytes.min(file.size);
+                        file.progress.downloaded_network_bytes = 0;
                     }
-                    FileLifecycle::Verifying {
-                        origin_complete: false,
-                        ..
-                    } => {
-                        file.lifecycle = FileLifecycle::Queued;
-                        if file.progress.visible_completed_bytes == 0 {
-                            file.progress.visible_completed_bytes =
-                                file.progress.verified_existing_bytes.min(file.size);
-                            file.progress.downloaded_network_bytes = 0;
-                        }
+                }
+                FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Downloading => {
+                    let was_downloading = file.lifecycle.is_downloading();
+                    file.lifecycle = FileLifecycle::Queued;
+                    if !was_downloading && file.progress.visible_completed_bytes == 0 {
+                        file.progress.visible_completed_bytes =
+                            file.progress.verified_existing_bytes.min(file.size);
+                        file.progress.downloaded_network_bytes = 0;
                     }
-                    FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Downloading => {
-                        let was_downloading = file.lifecycle.is_downloading();
-                        file.lifecycle = FileLifecycle::Queued;
-                        if !was_downloading && file.progress.visible_completed_bytes == 0 {
-                            file.progress.visible_completed_bytes =
-                                file.progress.verified_existing_bytes.min(file.size);
-                            file.progress.downloaded_network_bytes = 0;
-                        }
-                    }
-                });
-            }
+                }
+            });
         }
         CoreEvent::FileDeleted { file_id } => {
             if let Some(file) = state.files.shift_remove(&file_id) {
@@ -695,14 +659,13 @@ fn reduce_impl(
                     state.selection = None;
                 }
                 let before = FileDerivedState::from(&file);
-                let source_url = file.source_url.clone();
-                let resume_path = (!file.lifecycle.is_complete()).then(|| file.path.clone());
+                let resume_path = (!file.lifecycle.is_complete()).then_some(file.path);
                 remove_totals_contribution(&mut state.totals, before);
                 remove_package_progress(state, before.package_id, before.lifecycle_bucket);
                 if !state.package_has_files(&before.package_id) {
                     state.packages.shift_remove(&before.package_id);
                 }
-                remove_unreferenced_source_url(state, &source_url);
+                remove_unreferenced_source_url(state, &file.source_url);
                 recompute_session_status(state);
                 if let Some(path) = resume_path {
                     effects.push(CoreEffect::DeleteResumeArtifacts { path });
@@ -720,9 +683,10 @@ fn reduce_impl(
                             state.selection = None;
                         }
                         let before = FileDerivedState::from(&file);
-                        removed_source_urls.insert(file.source_url.clone());
-                        if !file.lifecycle.is_complete() {
-                            resume_paths.push(file.path.clone());
+                        let is_complete = file.lifecycle.is_complete();
+                        removed_source_urls.insert(file.source_url);
+                        if !is_complete {
+                            resume_paths.push(file.path);
                         }
                         remove_totals_contribution(&mut state.totals, before);
                     } else {
@@ -763,22 +727,20 @@ fn reduce_impl(
             }
         }
         CoreEvent::FileResetRequested { file_id } => {
-            if state.files.contains_key(&file_id) {
-                mutate_file(state, &file_id, |file| {
-                    file.lifecycle = FileLifecycle::Queued;
-                    file.accounting = FileAccounting::CurrentRun;
-                    file.progress = FileProgressState::default();
-                    effects.push(CoreEffect::DeleteOutputArtifacts {
-                        path: file.path.clone(),
-                    });
-                    effects.push(CoreEffect::DeleteResumeArtifacts {
-                        path: file.path.clone(),
-                    });
-                    effects.push(CoreEffect::EnqueueFileDownload {
-                        file_id: file_id.clone(),
-                    });
+            mutate_file(state, &file_id, |file| {
+                file.lifecycle = FileLifecycle::Queued;
+                file.accounting = FileAccounting::CurrentRun;
+                file.progress = FileProgressState::default();
+                effects.push(CoreEffect::DeleteOutputArtifacts {
+                    path: file.path.clone(),
                 });
-            }
+                effects.push(CoreEffect::DeleteResumeArtifacts {
+                    path: file.path.clone(),
+                });
+                effects.push(CoreEffect::EnqueueFileDownload {
+                    file_id: file_id.clone(),
+                });
+            });
         }
         CoreEvent::PackageMoveRequested { package_id, delta } => {
             let _ = state.move_package_by(&package_id, delta);
@@ -814,10 +776,7 @@ fn handle_empty_package_resolution(
     persist_session: bool,
 ) {
     if let Some(collision) = package.collision.as_ref() {
-        effects.push(CoreEffect::PublishStatusMessage(format!(
-            "Package {} rejected file {} because it collides with {}",
-            collision.incoming_package_id, collision.file_id, collision.existing_package_id
-        )));
+        effects.push(collision_status_effect(collision));
     }
     let removed_package_ids: Vec<_> = state
         .packages

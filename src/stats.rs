@@ -119,22 +119,16 @@ impl DownloadStatsTracker {
     /// Records downloaded bytes and computes current speed (bytes/sec).
     ///
     /// Returns the computed speed.
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
-    )]
     pub fn record_bytes(&self, bytes: u64) -> u64 {
-        self.downloaded.fetch_add(bytes, Ordering::Relaxed);
-        let total = self.downloaded.load(Ordering::Relaxed);
-        let secs = self.start_time.elapsed().as_secs_f64();
-        if secs > 0.0 {
-            let speed = (total as f64 / secs) as u64;
+        let total = self
+            .downloaded
+            .fetch_add(bytes, Ordering::Relaxed)
+            .saturating_add(bytes);
+        let speed = compute_average_speed(total, self.start_time.elapsed());
+        if speed > 0 {
             self.update_speed(speed);
-            speed
-        } else {
-            0
         }
+        speed
     }
 
     /// Updates the speed tracker with the current speed.

@@ -1,6 +1,6 @@
 //! DLC file parsing for `JDownloader2` encrypted containers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 #[cfg(test)]
@@ -10,6 +10,7 @@ use aes::Aes128;
 use aes::cipher::{BlockDecryptMut, KeyInit, KeyIvInit};
 use base64::Engine;
 use cbc::Decryptor;
+use indexmap::IndexSet;
 use regex::Regex;
 
 use crate::error::{DlcError, Result};
@@ -121,72 +122,42 @@ pub async fn parse_dlc_data(
     http_client: &reqwest::Client,
     cache: &DlcKeyCache,
 ) -> Result<Vec<String>> {
-    // Validate file size
-    if content.trim().len() < MIN_DLC_SIZE {
+    let trimmed = content.trim();
+    if trimmed.len() < MIN_DLC_SIZE {
         return Err(DlcError::ContentTooSmall {
             minimum: MIN_DLC_SIZE,
         }
         .into());
     }
 
-    // Split into encrypted data and key
-    let trimmed = content.trim();
-    if trimmed.len() < DLC_KEY_LENGTH {
-        return Err(DlcError::MissingEncryptionKey.into());
-    }
-
     let split_at = trimmed.len() - DLC_KEY_LENGTH;
-    let bytes = trimmed.as_bytes();
-    let Some(encrypted_bytes) = bytes.get(..split_at) else {
-        return Err(DlcError::InvalidUtf8Boundary { component: "key" }.into());
-    };
-    let Some(key_bytes) = bytes.get(split_at..) else {
-        return Err(DlcError::InvalidUtf8Boundary {
-            component: "encrypted data",
-        }
-        .into());
-    };
+    let (encrypted_bytes, key_bytes) = trimmed.as_bytes().split_at(split_at);
     let dlc_key = std::str::from_utf8(key_bytes).map_err(|source| DlcError::InvalidUtf8 {
         component: "key",
-        source: Box::new(source),
+        source,
     })?;
     let encrypted_base64 =
         std::str::from_utf8(encrypted_bytes).map_err(|source| DlcError::InvalidUtf8 {
             component: "encrypted data",
-            source: Box::new(source),
+            source,
         })?;
 
-    // Validate key format (should be base64)
-    if !is_valid_base64(dlc_key) {
-        return Err(DlcError::InvalidBase64 {
+    // Validate key format (should be base64) and decode the encrypted payload once.
+    base64::engine::general_purpose::STANDARD
+        .decode(dlc_key)
+        .map_err(|source| DlcError::InvalidBase64 {
             component: "key",
-            source: base64::engine::general_purpose::STANDARD
-                .decode(dlc_key)
-                .expect_err("invalid key was checked above"),
-        }
-        .into());
-    }
-
-    if !is_valid_base64(encrypted_base64) {
-        return Err(DlcError::InvalidBase64 {
-            component: "encrypted data",
-            source: base64::engine::general_purpose::STANDARD
-                .decode(encrypted_base64)
-                .expect_err("invalid encrypted data was checked above"),
-        }
-        .into());
-    }
-
-    // Get decryption key from service (with caching)
-    let decryption_key = get_decryption_key(dlc_key, http_client, cache).await?;
-
-    // Decode the encrypted data
+            source,
+        })?;
     let encrypted_bytes = base64::engine::general_purpose::STANDARD
         .decode(encrypted_base64)
         .map_err(|source| DlcError::InvalidBase64 {
             component: "encrypted data",
             source,
         })?;
+
+    // Get decryption key from service (with caching)
+    let decryption_key = get_decryption_key(dlc_key, http_client, cache).await?;
 
     // Decrypt
     let xml = decrypt_aes_cbc(&encrypted_bytes, &decryption_key)?;
@@ -326,7 +297,7 @@ fn decrypt_service_key(encrypted_key: &str) -> std::result::Result<String, DlcEr
     // The decrypted result is base64 encoded again, decode it
     let decoded = String::from_utf8(decrypted).map_err(|source| DlcError::InvalidUtf8 {
         component: "service key",
-        source: Box::new(source),
+        source: source.utf8_error(),
     })?;
     let final_key = base64::engine::general_purpose::STANDARD
         .decode(&decoded)
@@ -338,7 +309,7 @@ fn decrypt_service_key(encrypted_key: &str) -> std::result::Result<String, DlcEr
     // Convert to string and take first 16 characters
     let key_str = String::from_utf8(final_key).map_err(|source| DlcError::InvalidUtf8 {
         component: "decrypted service key",
-        source: Box::new(source),
+        source: source.utf8_error(),
     })?;
     let extracted: String = key_str.chars().take(16).collect();
     if extracted.len() != 16 {
@@ -367,18 +338,19 @@ fn decrypt_aes_cbc(encrypted: &[u8], key_str: &str) -> std::result::Result<Strin
     let mut data = encrypted.to_vec();
     let cipher = Decryptor::<Aes128>::new(key, iv);
 
-    let decrypted_bytes =
+    let decrypted_len =
         if let Ok(d) = cipher.decrypt_padded_mut::<aes::cipher::block_padding::Pkcs7>(&mut data) {
-            d.to_vec()
+            d.len()
         } else {
             // Try NoPadding as fallback (as per JDownloader's d5 function)
-            let mut data2 = encrypted.to_vec();
+            data.copy_from_slice(encrypted);
             let cipher2 = Decryptor::<Aes128>::new(key, iv);
             cipher2
-                .decrypt_padded_mut::<aes::cipher::block_padding::NoPadding>(&mut data2)
+                .decrypt_padded_mut::<aes::cipher::block_padding::NoPadding>(&mut data)
                 .map_err(|_| DlcError::DecryptionFailed)?
-                .to_vec()
+                .len()
         };
+    let decrypted_bytes = &data[..decrypted_len];
 
     // Strip trailing null/padding bytes from decrypted content
     let content_end = decrypted_bytes
@@ -398,32 +370,31 @@ fn decrypt_aes_cbc(encrypted: &[u8], key_str: &str) -> std::result::Result<Strin
     // Convert to string
     String::from_utf8(decoded_content).map_err(|source| DlcError::InvalidUtf8 {
         component: "decrypted content",
-        source: Box::new(source),
+        source: source.utf8_error(),
     })
 }
 
 /// Extract all MEGA links from decrypted DLC XML
 fn extract_mega_links_from_xml(xml: &str) -> Vec<String> {
-    let mut seen = HashSet::new();
-    URL_TAG_REGEX
-        .captures_iter(xml)
-        .filter_map(|cap| {
-            let encoded = cap.get(1)?.as_str();
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(encoded)
-                .ok()?;
-            let raw_url = String::from_utf8(bytes).ok()?;
-            let url = crate::url::normalize_mega_url(&raw_url)?;
-            if seen.insert(url.clone()) {
-                Some(url)
-            } else {
-                None
-            }
-        })
-        .collect()
+    let mut urls = IndexSet::new();
+    for cap in URL_TAG_REGEX.captures_iter(xml) {
+        let Some(encoded) = cap.get(1).map(|m| m.as_str()) else {
+            continue;
+        };
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
+            continue;
+        };
+        let Ok(raw_url) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        if let Some(url) = crate::url::normalize_mega_url(raw_url) {
+            urls.insert(url);
+        }
+    }
+    urls.into_iter().collect()
 }
 
-/// Check if a string is valid base64
+#[cfg(test)]
 fn is_valid_base64(s: &str) -> bool {
     base64::engine::general_purpose::STANDARD.decode(s).is_ok()
 }

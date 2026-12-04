@@ -1,8 +1,5 @@
 use std::time::{Duration, Instant};
 
-use crate::core::model::FileId;
-use crate::stats::FileStats;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ProgressDelta {
     pub network_bytes_delta: u64,
@@ -56,14 +53,6 @@ impl ProgressDelta {
     pub const fn is_zero(self) -> bool {
         self.network_bytes_delta == 0 && self.local_bytes_delta == 0
     }
-}
-
-pub trait DownloadProgressSink: Send + Sync {
-    fn on_file_start(&self, _file_id: &FileId, _size: u64) {}
-    fn on_progress(&self, _file_id: &FileId, _delta: ProgressDelta) {}
-    fn on_reuse_detected(&self, _file_id: &FileId, _reused_chunks: usize, _reused_bytes: u64) {}
-    fn on_complete(&self, _file_id: &FileId, _stats: &FileStats) {}
-    fn on_error(&self, _file_id: &FileId, _error: &str) {}
 }
 
 #[derive(Debug, Clone)]
@@ -160,27 +149,17 @@ impl RateEstimator {
                     return;
                 }
 
-                let delta_bytes = total - *last_total;
-                let elapsed = now.duration_since(*last_time);
-                let delta_secs = elapsed.as_secs_f64();
-                if delta_secs <= f64::EPSILON {
+                let Some((smoothed_bytes_per_sec, double_smoothed_bytes_per_sec)) =
+                    update_smoothed_rates(
+                        total - *last_total,
+                        now.duration_since(*last_time),
+                        now.duration_since(*start_time),
+                        self.decay,
+                        0.0,
+                        0.0,
+                    )
+                else {
                     return;
-                }
-
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "Rate estimation requires fractional bytes-per-second arithmetic"
-                )]
-                let instant_bps = delta_bytes as f64 / delta_secs;
-                let weight = throughput_weight(elapsed, self.decay);
-                let smoothed_bytes_per_sec = instant_bps * (1.0 - weight);
-                let sample_span = now.duration_since(*start_time);
-                let total_weight = 1.0 - throughput_weight(sample_span, self.decay);
-                let double_smoothed_bytes_per_sec = if total_weight > f64::EPSILON {
-                    let normalized = smoothed_bytes_per_sec / total_weight;
-                    normalized * (1.0 - weight)
-                } else {
-                    0.0
                 };
 
                 self.state = RateEstimatorState::Active {
@@ -206,30 +185,19 @@ impl RateEstimator {
                     return;
                 }
 
-                let delta_bytes = total - *last_total;
-                let elapsed = now.duration_since(*last_time);
-                let delta_secs = elapsed.as_secs_f64();
-                if delta_secs <= f64::EPSILON {
+                let Some((next_smoothed, next_double_smoothed)) = update_smoothed_rates(
+                    total - *last_total,
+                    now.duration_since(*last_time),
+                    now.duration_since(*start_time),
+                    self.decay,
+                    *smoothed_bytes_per_sec,
+                    *double_smoothed_bytes_per_sec,
+                ) else {
                     return;
-                }
+                };
 
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "Rate estimation requires fractional bytes-per-second arithmetic"
-                )]
-                let instant_bps = delta_bytes as f64 / delta_secs;
-                let weight = throughput_weight(elapsed, self.decay);
-                *smoothed_bytes_per_sec =
-                    (*smoothed_bytes_per_sec).mul_add(weight, instant_bps * (1.0 - weight));
-
-                let sample_span = now.duration_since(*start_time);
-                let total_weight = 1.0 - throughput_weight(sample_span, self.decay);
-                if total_weight > f64::EPSILON {
-                    let normalized = *smoothed_bytes_per_sec / total_weight;
-                    *double_smoothed_bytes_per_sec = (*double_smoothed_bytes_per_sec)
-                        .mul_add(weight, normalized * (1.0 - weight));
-                }
-
+                *smoothed_bytes_per_sec = next_smoothed;
+                *double_smoothed_bytes_per_sec = next_double_smoothed;
                 *last_total = total;
                 *last_time = now;
             }
@@ -277,6 +245,37 @@ impl RateEstimator {
             bps as u64
         }
     }
+}
+
+fn update_smoothed_rates(
+    delta_bytes: u64,
+    elapsed: Duration,
+    sample_span: Duration,
+    decay: Duration,
+    smoothed_bytes_per_sec: f64,
+    double_smoothed_bytes_per_sec: f64,
+) -> Option<(f64, f64)> {
+    let delta_secs = elapsed.as_secs_f64();
+    if delta_secs <= f64::EPSILON {
+        return None;
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "Rate estimation requires fractional bytes-per-second arithmetic"
+    )]
+    let instant_bps = delta_bytes as f64 / delta_secs;
+    let weight = throughput_weight(elapsed, decay);
+    let next_smoothed = smoothed_bytes_per_sec.mul_add(weight, instant_bps * (1.0 - weight));
+
+    let total_weight = 1.0 - throughput_weight(sample_span, decay);
+    let next_double_smoothed = if total_weight > f64::EPSILON {
+        let normalized = next_smoothed / total_weight;
+        double_smoothed_bytes_per_sec.mul_add(weight, normalized * (1.0 - weight))
+    } else {
+        double_smoothed_bytes_per_sec
+    };
+    Some((next_smoothed, next_double_smoothed))
 }
 
 fn throughput_weight(elapsed: Duration, decay: Duration) -> f64 {

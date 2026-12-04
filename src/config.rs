@@ -470,7 +470,7 @@ pub enum ServiceCredentials {
     },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct RawServiceCredentials {
     #[serde(default)]
     encrypted: bool,
@@ -482,45 +482,29 @@ struct RawServiceCredentials {
     saved_session: Option<crate::core::SavedMegaSession>,
 }
 
+#[derive(Serialize)]
+struct RawServiceCredentialsRef<'a> {
+    encrypted: bool,
+    email: &'a str,
+    password: &'a str,
+    mfa: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_session: Option<&'a crate::core::SavedMegaSession>,
+}
+
 impl Serialize for ServiceCredentials {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
-        let raw = match self {
-            Self::Unconfigured => RawServiceCredentials {
-                encrypted: false,
-                email: String::new(),
-                password: String::new(),
-                mfa: String::new(),
-                saved_session: None,
-            },
-            Self::Plaintext {
-                email,
-                password,
-                mfa,
-                saved_session,
-            } => RawServiceCredentials {
-                encrypted: false,
-                email: email.clone(),
-                password: password.clone(),
-                mfa: mfa.clone(),
-                saved_session: saved_session.clone(),
-            },
-            Self::Encrypted {
-                email,
-                password,
-                mfa,
-                saved_session,
-            } => RawServiceCredentials {
-                encrypted: true,
-                email: email.clone(),
-                password: password.clone(),
-                mfa: mfa.clone(),
-                saved_session: saved_session.clone(),
-            },
-        };
-        raw.serialize(serializer)
+        RawServiceCredentialsRef {
+            encrypted: self.is_encrypted(),
+            email: self.raw_email(),
+            password: self.raw_password(),
+            mfa: self.raw_mfa(),
+            saved_session: self.saved_session(),
+        }
+        .serialize(serializer)
     }
 }
 
@@ -561,29 +545,25 @@ impl<'de> Deserialize<'de> for ServiceCredentials {
 
 impl fmt::Debug for ServiceCredentials {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unconfigured => formatter.write_str("ServiceCredentials::Unconfigured"),
-            Self::Plaintext { saved_session, .. } => formatter
-                .debug_struct("ServiceCredentials::Plaintext")
-                .field("email", &"[REDACTED]")
-                .field("password", &"[REDACTED]")
-                .field("mfa", &"[REDACTED]")
-                .field(
-                    "saved_session",
-                    &saved_session.as_ref().map(|_| "[REDACTED]"),
-                )
-                .finish(),
-            Self::Encrypted { saved_session, .. } => formatter
-                .debug_struct("ServiceCredentials::Encrypted")
-                .field("email", &"[REDACTED]")
-                .field("password", &"[REDACTED]")
-                .field("mfa", &"[REDACTED]")
-                .field(
-                    "saved_session",
-                    &saved_session.as_ref().map(|_| "[REDACTED]"),
-                )
-                .finish(),
-        }
+        let (variant, saved_session) = match self {
+            Self::Unconfigured => return formatter.write_str("ServiceCredentials::Unconfigured"),
+            Self::Plaintext { saved_session, .. } => {
+                ("ServiceCredentials::Plaintext", saved_session)
+            }
+            Self::Encrypted { saved_session, .. } => {
+                ("ServiceCredentials::Encrypted", saved_session)
+            }
+        };
+        formatter
+            .debug_struct(variant)
+            .field("email", &"[REDACTED]")
+            .field("password", &"[REDACTED]")
+            .field("mfa", &"[REDACTED]")
+            .field(
+                "saved_session",
+                &saved_session.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
     }
 }
 
@@ -1033,12 +1013,7 @@ impl ServiceConfig {
 
         let parent = crate::fs::parent_or_current_dir(path);
         let save_id = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let file_name = path.file_name().unwrap_or_default().to_string_lossy();
-        let temporary_path = parent.join(format!(
-            ".{file_name}.{}.{}.tmp",
-            std::process::id(),
-            save_id
-        ));
+        let temporary_path = sibling_temp_path(parent, path, save_id, "tmp");
 
         let result = crate::fs::write_durable_temp_file(
             &temporary_path,
@@ -1091,12 +1066,7 @@ fn save_config_with_credential_key(
             ));
         }
     }
-    let key_temporary_path = parent.join(format!(
-        ".{}.{}.{}.tmp",
-        key_path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id(),
-        save_id
-    ));
+    let key_temporary_path = sibling_temp_path(parent, &key_path, save_id, "tmp");
     let key_contents = format!("{}\n", key.encode());
     if let Err(error) = crate::fs::write_durable_temp_file(
         &key_temporary_path,
@@ -1109,12 +1079,7 @@ fn save_config_with_credential_key(
         return Err(error);
     }
 
-    let key_backup_path = parent.join(format!(
-        ".{}.{}.{}.bak",
-        key_path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id(),
-        save_id
-    ));
+    let key_backup_path = sibling_temp_path(parent, &key_path, save_id, "bak");
     let had_key = key_path.exists();
     if had_key
         && let Err(error) = std::fs::copy(&key_path, &key_backup_path).map_err(|error| {
@@ -1193,8 +1158,16 @@ pub(crate) fn prepare_download_root(root: Option<&Path>) -> std::io::Result<Opti
     Ok(Some(absolute))
 }
 
+fn sibling_temp_path(parent: &Path, path: &Path, save_id: u64, ext: &str) -> PathBuf {
+    let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+    parent.join(format!(
+        ".{file_name}.{}.{save_id}.{ext}",
+        std::process::id()
+    ))
+}
+
 fn credential_key_path(path: &Path) -> std::path::PathBuf {
-    std::path::PathBuf::from(format!("{}.key", path.display()))
+    path.with_added_extension("key")
 }
 
 #[cfg(test)]

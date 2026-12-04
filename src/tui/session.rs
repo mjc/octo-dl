@@ -230,7 +230,7 @@ impl SessionAdapter {
             path: file.path.clone(),
             size: file.size,
             lifecycle: file.lifecycle.clone(),
-            progress: file.progress.clone(),
+            progress: file.progress,
             accounting: file.accounting,
         }
     }

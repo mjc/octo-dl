@@ -285,11 +285,6 @@ impl TryFrom<UnvalidatedSessionSnapshot> for SessionSnapshot {
     }
 }
 
-#[cfg(not(test))]
-fn resolve_state_dir(state_directory: Option<&str>, data_dir: Option<PathBuf>) -> PathBuf {
-    resolve_state_dir_with_env(state_directory, data_dir)
-}
-
 fn resolve_state_dir_with_env(state_directory: Option<&str>, data_dir: Option<PathBuf>) -> PathBuf {
     state_directory
         .map(str::trim)
@@ -346,7 +341,7 @@ impl SessionSnapshot {
         #[cfg(not(test))]
         {
             let state_directory = std::env::var("STATE_DIRECTORY").ok();
-            resolve_state_dir(state_directory.as_deref(), dirs::data_dir())
+            resolve_state_dir_with_env(state_directory.as_deref(), dirs::data_dir())
         }
     }
 
@@ -437,50 +432,39 @@ impl SessionSnapshot {
             }
         }
 
-        let mut canonical_sessions = canonical_sessions
+        canonical_sessions
             .into_values()
             .map(|(_, session, _)| session)
-            .collect::<Vec<_>>();
-        canonical_sessions.sort_by(|a, b| {
-            session_resume_priority(b)
-                .cmp(&session_resume_priority(a))
-                .then_with(|| b.created.cmp(&a.created))
-        });
-
-        canonical_sessions.into_iter().next()
+            .max_by(|a, b| {
+                session_resume_priority(a)
+                    .cmp(&session_resume_priority(b))
+                    .then_with(|| a.created.cmp(&b.created))
+            })
     }
 
     pub fn mark_file_complete(&mut self, file_id: &str) {
         if let Some(file) = self.find_file_mut(file_id) {
-            file.lifecycle = FileLifecycle::Complete;
-            file.progress.visible_completed_bytes = file.size;
-            file.accounting = FileAccounting::Preexisting;
+            mark_snapshot_file_complete(file);
         }
     }
 
     pub fn mark_file_error(&mut self, file_id: &str, error: &str) {
         if let Some(file) = self.find_file_mut(file_id) {
-            file.lifecycle = FileLifecycle::Failed {
-                message: error.to_string(),
-            };
+            mark_snapshot_file_error(file, error);
         }
     }
 
     #[cfg(any(feature = "cli", test))]
     pub(crate) fn mark_file_complete_by_id_or_path(&mut self, file_id: &str, path: &str) {
         if let Some(file) = self.find_file_or_legacy_path_mut(file_id, path) {
-            file.lifecycle = FileLifecycle::Complete;
-            file.progress.visible_completed_bytes = file.size;
-            file.accounting = FileAccounting::Preexisting;
+            mark_snapshot_file_complete(file);
         }
     }
 
     #[cfg(any(feature = "cli", test))]
     pub(crate) fn mark_file_error_by_id_or_path(&mut self, file_id: &str, path: &str, error: &str) {
         if let Some(file) = self.find_file_or_legacy_path_mut(file_id, path) {
-            file.lifecycle = FileLifecycle::Failed {
-                message: error.to_string(),
-            };
+            mark_snapshot_file_error(file, error);
         }
     }
 
@@ -520,15 +504,18 @@ impl SessionSnapshot {
         file_id: &str,
         path: &str,
     ) -> Option<&mut FileSnapshot> {
-        if self.find_file(file_id).is_some() {
-            return self.find_file_mut(file_id);
+        let mut legacy_match = None;
+        for (pkg_idx, package) in self.packages.iter().enumerate() {
+            for (file_idx, file) in package.files.iter().enumerate() {
+                if file.id == file_id {
+                    return Some(&mut self.packages[pkg_idx].files[file_idx]);
+                }
+                if legacy_match.is_none() && file.id.as_str() == file.path && file.path == path {
+                    legacy_match = Some((pkg_idx, file_idx));
+                }
+            }
         }
-        self.packages.iter_mut().find_map(|package| {
-            package
-                .files
-                .iter_mut()
-                .find(|file| file.id.as_str() == file.path && file.path == path)
-        })
+        legacy_match.map(|(pkg_idx, file_idx)| &mut self.packages[pkg_idx].files[file_idx])
     }
 
     pub fn iter_files(&self) -> impl Iterator<Item = &FileSnapshot> {
@@ -551,14 +538,14 @@ impl<'a> ValidatedSessionSnapshot<'a> {
         Ok(Self(snapshot))
     }
 
-    fn write_durably(self, destination: &SessionSavePath) -> std::io::Result<()> {
-        fs::create_dir_all(&destination.parent)?;
+    fn write_durably(self, destination: &SessionSavePath<'_>) -> std::io::Result<()> {
+        fs::create_dir_all(destination.parent)?;
         #[cfg(unix)]
         if !destination.parent.as_os_str().is_empty() && destination.parent != Path::new(".") {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&destination.parent, fs::Permissions::from_mode(0o700))?;
+            fs::set_permissions(destination.parent, fs::Permissions::from_mode(0o700))?;
         }
-        let bytes = encode_snapshot(&destination.target, self.0)?;
+        let bytes = encode_snapshot(destination.target, self.0)?;
         let result = (|| {
             crate::fs::write_durable_temp_file(
                 &destination.temporary,
@@ -566,8 +553,8 @@ impl<'a> ValidatedSessionSnapshot<'a> {
                 "temporary session snapshot",
                 crate::fs::DurableTempFileMode::Truncate,
             )?;
-            fs::rename(&destination.temporary, &destination.target)?;
-            crate::fs::sync_directory(&destination.parent)?;
+            fs::rename(&destination.temporary, destination.target)?;
+            crate::fs::sync_directory(destination.parent)?;
             Ok(())
         })();
         if result.is_err() && destination.temporary.exists() {
@@ -577,23 +564,35 @@ impl<'a> ValidatedSessionSnapshot<'a> {
     }
 }
 
-struct SessionSavePath {
-    target: PathBuf,
-    parent: PathBuf,
+fn mark_snapshot_file_complete(file: &mut FileSnapshot) {
+    file.lifecycle = FileLifecycle::Complete;
+    file.progress.visible_completed_bytes = file.size;
+    file.accounting = FileAccounting::Preexisting;
+}
+
+fn mark_snapshot_file_error(file: &mut FileSnapshot, error: &str) {
+    file.lifecycle = FileLifecycle::Failed {
+        message: error.to_string(),
+    };
+}
+
+struct SessionSavePath<'a> {
+    target: &'a Path,
+    parent: &'a Path,
     temporary: PathBuf,
 }
 
-impl SessionSavePath {
-    fn new(path: &Path) -> std::io::Result<Self> {
+impl<'a> SessionSavePath<'a> {
+    fn new(path: &'a Path) -> std::io::Result<Self> {
         if path.file_name().is_none() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "session save path must name a file",
             ));
         }
-        let parent = crate::fs::parent_or_current_dir(path).to_path_buf();
+        let parent = crate::fs::parent_or_current_dir(path);
         Ok(Self {
-            target: path.to_path_buf(),
+            target: path,
             parent,
             temporary: temporary_save_path(path),
         })
@@ -693,33 +692,42 @@ pub fn validate_snapshot(snapshot: &SessionSnapshot) -> Result<(), SnapshotValid
         return Err(SnapshotValidationError::Empty);
     }
 
-    let mut packages_by_id = std::collections::HashSet::new();
-    let mut tracked_urls = std::collections::HashSet::new();
+    let mut packages_by_id = std::collections::HashSet::with_capacity_and_hasher(
+        snapshot.packages.len(),
+        rustc_hash::FxBuildHasher,
+    );
+    let mut tracked_urls = std::collections::HashSet::with_capacity_and_hasher(
+        snapshot.urls.len(),
+        rustc_hash::FxBuildHasher,
+    );
     for url in &snapshot.urls {
-        if !tracked_urls.insert(url.url.clone()) {
+        if !tracked_urls.insert(url.url.as_str()) {
             return Err(SnapshotValidationError::DuplicateUrl(url.url.clone()));
         }
     }
 
-    let mut package_keys = std::collections::HashSet::new();
+    let mut package_keys = std::collections::HashSet::with_capacity_and_hasher(
+        snapshot.packages.len(),
+        rustc_hash::FxBuildHasher,
+    );
     for package in &snapshot.packages {
         if !packages_by_id.insert(package.id) {
             return Err(SnapshotValidationError::DuplicatePackageId(package.id));
         }
-        if !package_keys.insert(package.key.clone()) {
+        if !package_keys.insert(&package.key) {
             return Err(SnapshotValidationError::DuplicatePackageKey(
                 package.key.clone(),
             ));
         }
     }
 
-    let mut file_ids = std::collections::HashSet::new();
+    let mut file_ids = std::collections::HashSet::with_hasher(rustc_hash::FxBuildHasher);
     for package in &snapshot.packages {
         if package.files.is_empty() {
             return Err(SnapshotValidationError::EmptyPackage(package.id));
         }
         for file in &package.files {
-            if !file_ids.insert(file.id.clone()) {
+            if !file_ids.insert(&file.id) {
                 return Err(SnapshotValidationError::DuplicateFileId(file.id.clone()));
             }
             if file.package_id != package.id {
@@ -729,7 +737,7 @@ pub fn validate_snapshot(snapshot: &SessionSnapshot) -> Result<(), SnapshotValid
                     expected: package.id,
                 });
             }
-            if !tracked_urls.contains(&file.source_url) {
+            if !tracked_urls.contains(file.source_url.as_str()) {
                 return Err(SnapshotValidationError::UntrackedSourceUrl {
                     file_id: file.id.clone(),
                     source_url: file.source_url.clone(),
@@ -750,8 +758,8 @@ mod tests {
     fn bare_session_filename_uses_current_directory_as_parent() {
         let destination = SessionSavePath::new(Path::new("session.postcard")).unwrap();
 
-        assert_eq!(destination.parent, PathBuf::from("."));
-        assert_eq!(destination.target, PathBuf::from("session.postcard"));
+        assert_eq!(destination.parent, Path::new("."));
+        assert_eq!(destination.target, Path::new("session.postcard"));
     }
 
     #[test]

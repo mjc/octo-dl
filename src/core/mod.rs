@@ -11,7 +11,7 @@ pub use model::{
     PackageKey, PackageProgressState, PackageState, PackageStatus, SessionMeta, SessionRunStatus,
     TotalsState, UrlId, visible_completed_bytes_for_display,
 };
-pub use progress::{DownloadProgressSink, ProgressDelta, RateEstimator};
+pub use progress::{ProgressDelta, RateEstimator};
 pub use reducer::{
     CoreEffect, CoreEffects, CoreEvent, PackageCollision, ResolvedFile, ResolvedPackage, reduce,
     snapshot_from_state, state_from_snapshot,

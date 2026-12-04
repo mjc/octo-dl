@@ -30,15 +30,7 @@ pub fn push_formatted_bytes(out: &mut String, bytes: u64) {
 }
 
 fn write_formatted_bytes(out: &mut impl fmt::Write, bytes: u64) -> fmt::Result {
-    let parts = ByteParts::new(bytes);
-    push_decimal(out, parts.whole)?;
-    if let Some(fraction) = parts.fraction {
-        out.write_char('.')?;
-        out.write_char(char::from(b'0' + fraction / 10))?;
-        out.write_char(char::from(b'0' + fraction % 10))?;
-    }
-    out.write_char(' ')?;
-    out.write_str(parts.unit)
+    ByteParts::new(bytes).write_to(out)
 }
 
 const KB: u64 = 1024;
@@ -81,7 +73,6 @@ impl ByteParts {
         decimal_len(self.whole) + if self.fraction.is_some() { 3 } else { 0 } + 1 + self.unit.len()
     }
 
-    #[cfg(any(feature = "tui", test))]
     pub(crate) const fn fraction_digits(&self) -> Option<[u8; 2]> {
         let Some(fraction) = self.fraction else {
             return None;
@@ -89,17 +80,21 @@ impl ByteParts {
         Some([b'0' + (fraction / 10), b'0' + (fraction % 10)])
     }
 
+    pub(crate) fn write_to(&self, out: &mut impl fmt::Write) -> fmt::Result {
+        push_decimal(out, self.whole)?;
+        if let Some(digits) = self.fraction_digits() {
+            out.write_char('.')?;
+            out.write_char(char::from(digits[0]))?;
+            out.write_char(char::from(digits[1]))?;
+        }
+        out.write_char(' ')?;
+        out.write_str(self.unit)
+    }
+
     #[cfg(any(feature = "tui", test))]
     pub(crate) fn push_to(&self, out: &mut String) {
-        let mut buf = [0_u8; 20];
-        out.push_str(decimal_str(self.whole, &mut buf));
-        if let Some(digits) = self.fraction_digits() {
-            out.push('.');
-            out.push(char::from(digits[0]));
-            out.push(char::from(digits[1]));
-        }
-        out.push(' ');
-        out.push_str(self.unit);
+        self.write_to(out)
+            .expect("writing formatted bytes to a string should not fail");
     }
 }
 

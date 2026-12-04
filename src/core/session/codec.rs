@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::config::DownloadConfig;
 use crate::core::model::{PackageId, PackageKey, SessionRunStatus, UrlId};
@@ -18,13 +18,13 @@ enum SessionEncoding {
     Toml,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 struct PostcardSessionUrlSnapshot {
     url: UrlId,
     error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 struct PostcardPackageSnapshot {
     id: PackageId,
     key: PackageKey,
@@ -33,7 +33,7 @@ struct PostcardPackageSnapshot {
     error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 struct PostcardSessionSnapshot {
     version: u32,
     id: String,
@@ -45,11 +45,75 @@ struct PostcardSessionSnapshot {
     credentials: SavedCredentials,
 }
 
-impl From<&SessionUrlSnapshot> for PostcardSessionUrlSnapshot {
-    fn from(url: &SessionUrlSnapshot) -> Self {
+#[derive(Serialize)]
+struct PostcardSessionUrlSnapshotRef<'a> {
+    url: &'a str,
+    error: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct PostcardPackageSnapshotRef<'a> {
+    id: PackageId,
+    key: &'a PackageKey,
+    display_name: &'a str,
+    files: &'a [FileSnapshot],
+    error: Option<&'a str>,
+}
+
+fn serialize_postcard_urls<S>(
+    urls: &&[SessionUrlSnapshot],
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    serializer.collect_seq(urls.iter().map(|url| PostcardSessionUrlSnapshotRef {
+        url: url.url.as_str(),
+        error: url.error.as_deref(),
+    }))
+}
+
+fn serialize_postcard_packages<S>(
+    packages: &&[PackageSnapshot],
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    serializer.collect_seq(packages.iter().map(|package| PostcardPackageSnapshotRef {
+        id: package.id,
+        key: &package.key,
+        display_name: package.display_name.as_str(),
+        files: package.files.as_slice(),
+        error: package.error.as_deref(),
+    }))
+}
+
+#[derive(Serialize)]
+struct PostcardSessionSnapshotRef<'a> {
+    version: u32,
+    id: &'a str,
+    created: DateTime<Utc>,
+    status: SessionRunStatus,
+    #[serde(serialize_with = "serialize_postcard_urls")]
+    urls: &'a [SessionUrlSnapshot],
+    #[serde(serialize_with = "serialize_postcard_packages")]
+    packages: &'a [PackageSnapshot],
+    config: &'a DownloadConfig,
+    credentials: &'a SavedCredentials,
+}
+
+impl<'a> From<&'a SessionSnapshot> for PostcardSessionSnapshotRef<'a> {
+    fn from(snapshot: &'a SessionSnapshot) -> Self {
         Self {
-            url: url.url.clone(),
-            error: url.error.clone(),
+            version: snapshot.version,
+            id: snapshot.id.as_str(),
+            created: snapshot.created,
+            status: snapshot.status,
+            urls: snapshot.urls.as_slice(),
+            packages: snapshot.packages.as_slice(),
+            config: &snapshot.config,
+            credentials: &snapshot.credentials,
         }
     }
 }
@@ -63,18 +127,6 @@ impl From<PostcardSessionUrlSnapshot> for SessionUrlSnapshot {
     }
 }
 
-impl From<&PackageSnapshot> for PostcardPackageSnapshot {
-    fn from(package: &PackageSnapshot) -> Self {
-        Self {
-            id: package.id,
-            key: package.key.clone(),
-            display_name: package.display_name.clone(),
-            files: package.files.clone(),
-            error: package.error.clone(),
-        }
-    }
-}
-
 impl From<PostcardPackageSnapshot> for PackageSnapshot {
     fn from(package: PostcardPackageSnapshot) -> Self {
         Self {
@@ -83,29 +135,6 @@ impl From<PostcardPackageSnapshot> for PackageSnapshot {
             display_name: package.display_name,
             files: package.files,
             error: package.error,
-        }
-    }
-}
-
-impl From<&SessionSnapshot> for PostcardSessionSnapshot {
-    fn from(snapshot: &SessionSnapshot) -> Self {
-        Self {
-            version: snapshot.version,
-            id: snapshot.id.to_string(),
-            created: snapshot.created,
-            status: snapshot.status,
-            urls: snapshot
-                .urls
-                .iter()
-                .map(PostcardSessionUrlSnapshot::from)
-                .collect(),
-            packages: snapshot
-                .packages
-                .iter()
-                .map(PostcardPackageSnapshot::from)
-                .collect(),
-            config: snapshot.config.clone(),
-            credentials: snapshot.credentials.clone(),
         }
     }
 }
@@ -187,8 +216,10 @@ pub(super) fn temporary_save_path(path: &Path) -> PathBuf {
 
 pub(super) fn encode_snapshot(path: &Path, snapshot: &SessionSnapshot) -> std::io::Result<Vec<u8>> {
     match session_encoding_for_path(path) {
-        SessionEncoding::Postcard => postcard::to_stdvec(&PostcardSessionSnapshot::from(snapshot))
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
+        SessionEncoding::Postcard => {
+            postcard::to_stdvec(&PostcardSessionSnapshotRef::from(snapshot))
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+        }
         SessionEncoding::Toml => toml::to_string(snapshot)
             .map(String::into_bytes)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error)),

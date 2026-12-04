@@ -11,15 +11,12 @@ pub enum DlcError {
     /// The DLC content is shorter than the minimum supported size.
     #[error("DLC content too small (minimum {minimum} bytes)")]
     ContentTooSmall { minimum: usize },
-    /// The fixed-size encryption key is missing.
-    #[error("DLC content is missing its encryption key")]
-    MissingEncryptionKey,
     /// A DLC component is not valid UTF-8.
     #[error("DLC {component} is not valid UTF-8")]
     InvalidUtf8 {
         component: &'static str,
         #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
+        source: std::str::Utf8Error,
     },
     /// A DLC component is not valid standard base64.
     #[error("DLC {component} is not valid base64")]
@@ -28,9 +25,6 @@ pub enum DlcError {
         #[source]
         source: base64::DecodeError,
     },
-    /// The DLC key or encrypted data does not begin on a UTF-8 boundary.
-    #[error("DLC {component} does not start on a UTF-8 boundary")]
-    InvalidUtf8Boundary { component: &'static str },
     /// The decryption service request failed.
     #[error("DLC decryption service request failed")]
     ServiceRequest(#[source] reqwest::Error),
