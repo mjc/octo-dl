@@ -20,6 +20,57 @@ enum RevalidationProgressEvent {
     },
 }
 
+struct RevalidationAccumulator {
+    validation: ResumeValidation,
+    revalidated: usize,
+    rejected: usize,
+    checked_bytes: u64,
+    last_progress_report: Instant,
+}
+
+impl RevalidationAccumulator {
+    fn new(validation: ResumeValidation) -> Self {
+        Self {
+            validation,
+            revalidated: 0,
+            rejected: 0,
+            checked_bytes: 0,
+            last_progress_report: Instant::now(),
+        }
+    }
+
+    fn candidate_is_trusted(&self, candidate: &TrustedResumeChunkCandidate) -> bool {
+        self.validation
+            .trusted_chunks
+            .get(candidate.index)
+            .is_some_and(Option::is_some)
+    }
+
+    fn record(&mut self, candidate: TrustedResumeChunkCandidate, trusted: bool) {
+        if trusted {
+            self.revalidated = self.revalidated.saturating_add(1);
+            trust_resume_candidate(&mut self.validation, candidate);
+        } else {
+            self.rejected = self.rejected.saturating_add(1);
+        }
+        self.checked_bytes = self.checked_bytes.saturating_add(candidate.length);
+    }
+
+    fn take_progress(&mut self, total_bytes: u64, now: Instant) -> Option<(u64, u64)> {
+        if total_bytes == 0
+            || !should_emit_resume_validation_progress(self.last_progress_report, now)
+        {
+            return None;
+        }
+        self.last_progress_report = now;
+        Some((self.checked_bytes.min(total_bytes), total_bytes))
+    }
+
+    fn into_parts(self) -> (ResumeValidation, usize, usize) {
+        (self.validation, self.revalidated, self.rejected)
+    }
+}
+
 #[cfg(unix)]
 fn read_exact_at_std_file(
     file: &std::fs::File,
@@ -66,15 +117,12 @@ fn revalidate_candidates_blocking(
         aes_iv,
         candidates,
         trusted_candidate_bytes,
-        mut validation,
+        validation,
         cancellation_token,
         progress_tx,
     } = task;
     let mut buffer = vec![0; REVALIDATION_BUFFER_BYTES];
-    let mut revalidated = 0usize;
-    let mut rejected = 0usize;
-    let mut checked_bytes = 0_u64;
-    let mut last_progress_report = Instant::now();
+    let mut accumulator = RevalidationAccumulator::new(validation);
 
     for candidate in candidates {
         if cancellation_token
@@ -83,11 +131,7 @@ fn revalidate_candidates_blocking(
         {
             return Err(Error::Cancelled);
         }
-        if validation
-            .trusted_chunks
-            .get(candidate.index)
-            .is_some_and(Option::is_some)
-        {
+        if accumulator.candidate_is_trusted(&candidate) {
             continue;
         }
 
@@ -132,33 +176,23 @@ fn revalidate_candidates_blocking(
             }
         };
 
-        if trusted {
-            revalidated = revalidated.saturating_add(1);
-            trust_resume_candidate(&mut validation, candidate);
-        } else {
-            rejected = rejected.saturating_add(1);
-        }
-
-        checked_bytes = checked_bytes.saturating_add(candidate.length);
+        accumulator.record(candidate, trusted);
         let now = Instant::now();
         if let Some(tx) = progress_tx.as_ref()
-            && trusted_candidate_bytes > 0
-            && should_emit_resume_validation_progress(last_progress_report, now)
-        {
-            if tx
+            && let Some((checked_bytes, total_bytes)) =
+                accumulator.take_progress(trusted_candidate_bytes, now)
+            && tx
                 .blocking_send(RevalidationProgressEvent::Summary {
-                    checked_bytes: checked_bytes.min(trusted_candidate_bytes),
-                    total_bytes: trusted_candidate_bytes,
+                    checked_bytes,
+                    total_bytes,
                 })
                 .is_err()
-            {
-                return Err(Error::Cancelled);
-            }
-            last_progress_report = now;
+        {
+            return Err(Error::Cancelled);
         }
     }
 
-    Ok((validation, revalidated, rejected))
+    Ok(accumulator.into_parts())
 }
 
 async fn revalidate_candidates_from_open_file(
@@ -257,49 +291,32 @@ async fn revalidate_candidates_via_fs<F: FileSystem>(
     input: &SidecarValidationInput<'_>,
     candidates: Vec<TrustedResumeChunkCandidate>,
     trusted_candidate_bytes: u64,
-    mut validation: ResumeValidation,
+    validation: ResumeValidation,
     cancellation_token: Option<&CancellationToken>,
 ) -> Result<(ResumeValidation, usize, usize)> {
     let mut buffer = vec![0; REVALIDATION_BUFFER_BYTES];
-    let mut revalidated = 0usize;
-    let mut rejected = 0usize;
-    let mut checked_bytes = 0_u64;
-    let mut last_progress_report = Instant::now();
+    let mut accumulator = RevalidationAccumulator::new(validation);
     for candidate in candidates {
         if cancellation_token.is_some_and(CancellationToken::is_cancelled) {
             return Err(Error::Cancelled);
         }
-        if validation
-            .trusted_chunks
-            .get(candidate.index)
-            .is_some_and(Option::is_some)
-        {
+        if accumulator.candidate_is_trusted(&candidate) {
             continue;
         }
-        if revalidate_candidate_from_part(fs, input, candidate, &mut buffer, cancellation_token)
-            .await?
-        {
-            revalidated = revalidated.saturating_add(1);
-            trust_resume_candidate(&mut validation, candidate);
-        } else {
-            rejected = rejected.saturating_add(1);
-        }
-        checked_bytes = checked_bytes.saturating_add(candidate.length);
+        let trusted =
+            revalidate_candidate_from_part(fs, input, candidate, &mut buffer, cancellation_token)
+                .await?;
+        accumulator.record(candidate, trusted);
         let now = Instant::now();
         if let Some((name, progress)) = input.progress
-            && trusted_candidate_bytes > 0
-            && should_emit_resume_validation_progress(last_progress_report, now)
+            && let Some((checked_bytes, total_bytes)) =
+                accumulator.take_progress(trusted_candidate_bytes, now)
         {
-            progress.on_resume_validation_progress(
-                name,
-                checked_bytes.min(trusted_candidate_bytes),
-                trusted_candidate_bytes,
-            );
-            last_progress_report = now;
+            progress.on_resume_validation_progress(name, checked_bytes, total_bytes);
         }
     }
 
-    Ok((validation, revalidated, rejected))
+    Ok(accumulator.into_parts())
 }
 
 pub(super) async fn revalidate_candidates_from_part<F: FileSystem>(
