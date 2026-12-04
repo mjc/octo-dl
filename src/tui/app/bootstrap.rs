@@ -648,8 +648,16 @@ impl App {
                 });
 
         if service_config.api.api_key.is_none() {
-            let key = ApiKey::new(uuid::Uuid::new_v4().simple().to_string())
-                .expect("generated API key must be non-empty");
+            use aes_gcm::aead::rand_core::RngCore as _;
+            use std::fmt::Write as _;
+
+            let mut bytes = [0_u8; 16];
+            aes_gcm::aead::OsRng.fill_bytes(&mut bytes);
+            let mut raw = String::with_capacity(bytes.len() * 2);
+            for byte in bytes {
+                let _ = write!(raw, "{byte:02x}");
+            }
+            let key = ApiKey::new(raw).expect("generated API key must be non-empty");
             log::info!("Generated new API key");
             service_config.api.api_key = Some(key);
             self.api_key.clone_from(&service_config.api.api_key);

@@ -36,6 +36,7 @@ struct CliConfig {
     download_overrides: CliDownloadOverrides,
     config_path: Option<PathBuf>,
     resume: bool,
+    help: bool,
 }
 
 #[derive(Default)]
@@ -775,6 +776,7 @@ where
     let mut concurrent_files = None;
     let mut force_overwrite = None;
     let mut resume = false;
+    let mut help = false;
     let mut config_path = None;
 
     let mut args = args.into_iter();
@@ -793,8 +795,8 @@ where
                 resume = true;
             }
             "-h" | "--help" => {
-                print_usage();
-                std::process::exit(0);
+                help = true;
+                break;
             }
             "--config" => {
                 config_path = Some(PathBuf::from(
@@ -843,6 +845,7 @@ where
         },
         config_path,
         resume,
+        help,
     })
 }
 
@@ -907,6 +910,10 @@ fn get_credentials() -> crate::Result<(String, String, Option<String>)> {
 /// Returns an error if download operations fail or configuration loading fails.
 pub async fn run() -> crate::Result<()> {
     let mut config = parse_args(std::env::args().skip(1)).map_err(crate::Error::Download)?;
+    if config.help {
+        print_usage();
+        return Ok(());
+    }
 
     // Check for resumable session
     if config.resume {
@@ -931,10 +938,12 @@ pub async fn run() -> crate::Result<()> {
                 session_remaining_count(&session)
             );
             println!("Use --resume to continue, or provide URLs to start a new session.");
-            std::process::exit(0);
+            return Ok(());
         }
         print_usage();
-        std::process::exit(1);
+        return Err(crate::Error::Download(
+            "no download URLs or DLC files provided".to_string(),
+        ));
     }
 
     let credential_key = load_cli_credential_key(config.config_path.as_deref())?;
@@ -952,8 +961,8 @@ pub async fn run() -> crate::Result<()> {
             let expanded_path = match crate::expand_dlc_path(dlc_path) {
                 Ok(path) => path,
                 Err(error) => {
-                    eprintln!("Error: {error}");
-                    std::process::exit(1);
+                    println!();
+                    return Err(crate::Error::Download(error));
                 }
             };
             match crate::parse_dlc_file(&expanded_path, &http, &dlc_cache).await {
@@ -962,9 +971,9 @@ pub async fn run() -> crate::Result<()> {
                     config.urls.extend(urls);
                     deduplicate_source_urls(&mut config.urls);
                 }
-                Err(e) => {
-                    eprintln!("Error: {e}");
-                    std::process::exit(1);
+                Err(error) => {
+                    println!();
+                    return Err(error);
                 }
             }
         }

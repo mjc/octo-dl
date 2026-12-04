@@ -40,7 +40,10 @@ impl CredentialKey {
     /// Creates a fresh random credential key.
     #[must_use]
     pub fn generate() -> Self {
-        let bytes = *uuid::Uuid::new_v4().as_bytes();
+        use aes_gcm::aead::rand_core::RngCore as _;
+
+        let mut bytes = [0_u8; 16];
+        aes_gcm::aead::OsRng.fill_bytes(&mut bytes);
         Self(bytes)
     }
 
@@ -1056,72 +1059,96 @@ impl ServiceConfig {
             return replace_config_file(&temporary_path, path, parent);
         };
 
-        let key_path = credential_key_path(path);
-        if key_path.exists() && !key_path.is_file() {
-            let _ = std::fs::remove_file(&temporary_path);
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("credential key path is not a file: {}", key_path.display()),
-            ));
-        }
-        let key_temporary_path = parent.join(format!(
-            ".{}.{}.{}.tmp",
-            key_path.file_name().unwrap_or_default().to_string_lossy(),
-            std::process::id(),
-            save_id
-        ));
-        let key_contents = format!("{}\n", key.encode());
-        let key_result = write_durable_temp_file(
-            &key_temporary_path,
-            key_contents.as_bytes(),
-            "temporary credential key file",
-        );
-        if let Err(error) = key_result {
-            let _ = std::fs::remove_file(&temporary_path);
-            let _ = std::fs::remove_file(&key_temporary_path);
-            return Err(error);
-        }
-
-        let key_backup_path = parent.join(format!(
-            ".{}.{}.{}.bak",
-            key_path.file_name().unwrap_or_default().to_string_lossy(),
-            std::process::id(),
-            save_id
-        ));
-        let had_key = key_path.exists();
-        if had_key {
-            std::fs::copy(&key_path, &key_backup_path)
-                .map_err(|error| path_io_error("backup credential key", &key_backup_path, error))?;
-        }
-        if let Err(error) = std::fs::rename(&key_temporary_path, &key_path) {
-            let _ = std::fs::remove_file(&temporary_path);
-            let _ = std::fs::remove_file(&key_temporary_path);
-            let _ = std::fs::remove_file(&key_backup_path);
-            return Err(path_io_error("replace credential key", &key_path, error));
-        }
-        if let Err(error) = std::fs::rename(&temporary_path, path) {
-            let _ = std::fs::remove_file(&temporary_path);
-            let restore_result = if had_key {
-                std::fs::remove_file(&key_path)
-                    .and_then(|()| std::fs::rename(&key_backup_path, &key_path))
-            } else {
-                std::fs::remove_file(&key_path)
-            };
-            return Err(match restore_result {
-                Ok(()) => path_io_error("replace config file", path, error),
-                Err(restore_error) => std::io::Error::new(
-                    error.kind(),
-                    format!(
-                        "replace config file {}: {error}; failed to restore credential key {}: {restore_error}",
-                        path.display(),
-                        key_path.display()
-                    ),
-                ),
-            });
-        }
-        let _ = std::fs::remove_file(&key_backup_path);
-        sync_directory(parent)
+        save_config_with_credential_key(path, parent, save_id, &temporary_path, key)
     }
+}
+
+fn save_config_with_credential_key(
+    path: &Path,
+    parent: &Path,
+    save_id: u64,
+    temporary_path: &Path,
+    key: CredentialKey,
+) -> std::io::Result<()> {
+    let key_path = credential_key_path(path);
+    match std::fs::symlink_metadata(&key_path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                let _ = std::fs::remove_file(temporary_path);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("credential key path is not a file: {}", key_path.display()),
+                ));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            let _ = std::fs::remove_file(temporary_path);
+            return Err(path_io_error("inspect credential key", &key_path, error));
+        }
+    }
+    let key_temporary_path = parent.join(format!(
+        ".{}.{}.{}.tmp",
+        key_path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id(),
+        save_id
+    ));
+    let key_contents = format!("{}\n", key.encode());
+    if let Err(error) = write_durable_temp_file(
+        &key_temporary_path,
+        key_contents.as_bytes(),
+        "temporary credential key file",
+    ) {
+        let _ = std::fs::remove_file(temporary_path);
+        let _ = std::fs::remove_file(&key_temporary_path);
+        return Err(error);
+    }
+
+    let key_backup_path = parent.join(format!(
+        ".{}.{}.{}.bak",
+        key_path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id(),
+        save_id
+    ));
+    let had_key = key_path.exists();
+    if had_key
+        && let Err(error) = std::fs::copy(&key_path, &key_backup_path)
+            .map_err(|error| path_io_error("backup credential key", &key_backup_path, error))
+    {
+        let _ = std::fs::remove_file(temporary_path);
+        let _ = std::fs::remove_file(&key_temporary_path);
+        let _ = std::fs::remove_file(&key_backup_path);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&key_temporary_path, &key_path) {
+        let _ = std::fs::remove_file(temporary_path);
+        let _ = std::fs::remove_file(&key_temporary_path);
+        let _ = std::fs::remove_file(&key_backup_path);
+        return Err(path_io_error("replace credential key", &key_path, error));
+    }
+    if let Err(error) = std::fs::rename(temporary_path, path) {
+        let _ = std::fs::remove_file(temporary_path);
+        let restore_result = if had_key {
+            std::fs::remove_file(&key_path)
+                .and_then(|()| std::fs::rename(&key_backup_path, &key_path))
+        } else {
+            std::fs::remove_file(&key_path)
+        };
+        let _ = std::fs::remove_file(&key_backup_path);
+        return Err(match restore_result {
+            Ok(()) => path_io_error("replace config file", path, error),
+            Err(restore_error) => std::io::Error::new(
+                error.kind(),
+                format!(
+                    "replace config file {}: {error}; failed to restore credential key {}: {restore_error}",
+                    path.display(),
+                    key_path.display()
+                ),
+            ),
+        });
+    }
+    let _ = std::fs::remove_file(&key_backup_path);
+    sync_directory(parent)
 }
 
 /// Parses a socket address and ensures it targets a loopback interface.

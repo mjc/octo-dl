@@ -218,33 +218,47 @@ pub(super) fn save_sidecar_atomic_sync(
         Err(error) => return Err(error),
     }
     let data = serialize_sidecar(sidecar)?;
-    let mut file = std::fs::File::create(&tmp)?;
-    #[cfg(test)]
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
     {
-        if let Some(injection) = injection {
-            inject_failure(Some(injection), SidecarFailurePoint::Write)?;
-        }
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
     }
-    before(SidecarWriteStep::Write)?;
-    std::io::Write::write_all(&mut file, &data)?;
-    std::io::Write::flush(&mut file)?;
-    #[cfg(test)]
-    {
-        if let Some(injection) = injection {
-            inject_failure(Some(injection), SidecarFailurePoint::FileSync)?;
+    let mut file = options.open(&tmp)?;
+    let result = (|| -> io::Result<()> {
+        #[cfg(test)]
+        {
+            if let Some(injection) = injection {
+                inject_failure(Some(injection), SidecarFailurePoint::Write)?;
+            }
         }
-    }
-    before(SidecarWriteStep::FileSync)?;
-    file.sync_data()?;
-    drop(file);
-    #[cfg(test)]
-    {
-        if let Some(injection) = injection {
-            inject_failure(Some(injection), SidecarFailurePoint::Rename)?;
+        before(SidecarWriteStep::Write)?;
+        std::io::Write::write_all(&mut file, &data)?;
+        std::io::Write::flush(&mut file)?;
+        #[cfg(test)]
+        {
+            if let Some(injection) = injection {
+                inject_failure(Some(injection), SidecarFailurePoint::FileSync)?;
+            }
         }
+        before(SidecarWriteStep::FileSync)?;
+        file.sync_data()?;
+        drop(file);
+        #[cfg(test)]
+        {
+            if let Some(injection) = injection {
+                inject_failure(Some(injection), SidecarFailurePoint::Rename)?;
+            }
+        }
+        before(SidecarWriteStep::Rename)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    before(SidecarWriteStep::Rename)?;
-    std::fs::rename(&tmp, path)?;
+    result?;
 
     let parent = crate::fs::parent_or_current_dir(path);
     #[cfg(test)]

@@ -88,13 +88,19 @@ impl SessionStats {
     }
 }
 
+#[derive(Default)]
+struct PeakTracker {
+    peak: u64,
+    history: Vec<(u64, u64)>,
+}
+
 /// Internal helper for tracking per-file download statistics during download.
 pub struct DownloadStatsTracker {
     start_time: Instant,
     total_bytes: u64,
     downloaded: AtomicU64,
     peak_speed: AtomicU64,
-    peak_history: Mutex<Vec<(u64, u64)>>,
+    peak_tracker: Mutex<PeakTracker>,
 }
 
 impl DownloadStatsTracker {
@@ -106,7 +112,7 @@ impl DownloadStatsTracker {
             total_bytes,
             downloaded: AtomicU64::new(0),
             peak_speed: AtomicU64::new(0),
-            peak_history: Mutex::new(Vec::new()),
+            peak_tracker: Mutex::new(PeakTracker::default()),
         }
     }
 
@@ -133,13 +139,14 @@ impl DownloadStatsTracker {
 
     /// Updates the speed tracker with the current speed.
     /// Tracks peak speed and time to reach 80% of peak.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the shared peak-history mutex is poisoned.
     pub fn update_speed(&self, speed: u64) {
-        let prev_peak = self.peak_speed.fetch_max(speed, Ordering::Relaxed);
-        if speed > prev_peak {
+        let mut tracker = self
+            .peak_tracker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if speed > tracker.peak {
+            tracker.peak = speed;
+            self.peak_speed.store(speed, Ordering::Relaxed);
             // Record only new peak samples; the earliest sample at >= 80% of the
             // final peak must also be a running peak.
             let ms = self
@@ -148,10 +155,7 @@ impl DownloadStatsTracker {
                 .as_millis()
                 .try_into()
                 .unwrap_or(u64::MAX);
-            self.peak_history
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push((speed, ms));
+            tracker.history.push((speed, ms));
         }
     }
 
@@ -181,20 +185,18 @@ impl DownloadStatsTracker {
 
     /// Returns the time to reach 80% of peak speed, if achieved.
     #[must_use]
-    ///
-    /// # Panics
-    ///
-    /// Panics if the shared peak-history mutex is poisoned.
     pub fn time_to_80pct(&self) -> Option<Duration> {
-        let peak = self.peak_speed();
-        if peak == 0 {
+        let tracker = self
+            .peak_tracker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if tracker.peak == 0 {
             return None;
         }
-        self.peak_history
-            .lock()
-            .unwrap()
+        tracker
+            .history
             .iter()
-            .find(|(speed, _)| u128::from(*speed) * 5 >= u128::from(peak) * 4)
+            .find(|(speed, _)| u128::from(*speed) * 5 >= u128::from(tracker.peak) * 4)
             .map(|(_, ms)| Duration::from_millis(*ms))
     }
 
@@ -262,11 +264,13 @@ impl SessionStatsBuilder {
     /// Records a completed file download.
     pub fn add_download(&mut self, file_stats: &FileStats) {
         self.files_downloaded += 1;
-        self.total_bytes += file_stats.size;
-        self.network_bytes += file_stats.network_bytes;
-        self.reused_bytes += file_stats.reused_bytes;
+        self.total_bytes = self.total_bytes.saturating_add(file_stats.size);
+        self.network_bytes = self.network_bytes.saturating_add(file_stats.network_bytes);
+        self.reused_bytes = self.reused_bytes.saturating_add(file_stats.reused_bytes);
         if let Some(ramp) = file_stats.ramp_up_time {
-            self.total_ramp_up_ms += ramp.as_millis().try_into().unwrap_or(u64::MAX);
+            self.total_ramp_up_ms = self
+                .total_ramp_up_ms
+                .saturating_add(ramp.as_millis().try_into().unwrap_or(u64::MAX));
             self.ramp_up_count += 1;
         }
     }
@@ -394,7 +398,7 @@ mod tests {
             total_bytes: 1000,
             downloaded: AtomicU64::new(0),
             peak_speed: AtomicU64::new(0),
-            peak_history: Mutex::new(Vec::new()),
+            peak_tracker: Mutex::new(PeakTracker::default()),
         };
         tracker.update_speed(10);
         tracker.update_speed(400);
@@ -510,5 +514,20 @@ mod tests {
             prop_assert_eq!(stats.peak_speed, peak_speed);
             prop_assert_eq!(stats.average_ramp_up, expected_average_ramp_up);
         }
+    }
+
+    #[test]
+    fn download_stats_tracker_recovers_from_poisoned_mutex() {
+        let tracker = std::sync::Arc::new(DownloadStatsTracker::new(1024));
+        tracker.update_speed(100);
+        let poisoned = std::sync::Arc::clone(&tracker);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = poisoned.peak_tracker.lock().unwrap();
+            panic!("intentional mutex poison");
+        }));
+
+        tracker.update_speed(200);
+        assert_eq!(tracker.peak_speed(), 200);
+        assert!(tracker.time_to_80pct().is_some());
     }
 }

@@ -86,29 +86,30 @@ impl<F: FileSystem> Downloader<F> {
         {
             return Err(Self::report_part_path_mismatch(&ctx, error));
         }
-        self.fs.rename_file(part_path, direct_path).await?;
+        if let Err(error) = self.fs.rename_file(part_path, direct_path).await {
+            return Err(Self::report_part_path_mismatch(&ctx, Error::Io(error)));
+        }
         // Rename publishes the output path; this sync is the separate
         // durability acknowledgement required before completion.
         let output_parent = crate::fs::parent_or_current_dir(direct_path);
-        self.fs
-            .sync_directory(output_parent)
-            .await
-            .map_err(|error| {
-                Error::Io(crate::fs::contextualize_io_error(
-                    &format!(
-                        "output rename completed but durability acknowledgement failed for {logical_path}"
-                    ),
-                    output_parent,
-                    error,
-                ))
-            })?;
-        delete_sidecar(sidecar_path).await.map_err(|error| {
-            Error::Io(crate::fs::contextualize_io_error(
+        if let Err(error) = self.fs.sync_directory(output_parent).await {
+            let error = Error::Io(crate::fs::contextualize_io_error(
+                &format!(
+                    "output rename completed but durability acknowledgement failed for {logical_path}"
+                ),
+                output_parent,
+                error,
+            ));
+            return Err(Self::report_part_path_mismatch(&ctx, error));
+        }
+        if let Err(error) = delete_sidecar(sidecar_path).await {
+            let error = Error::Io(crate::fs::contextualize_io_error(
                 &format!("output {logical_path} is durable, but resume sidecar cleanup failed for"),
                 sidecar_path,
                 error,
-            ))
-        })?;
+            ));
+            return Err(Self::report_part_path_mismatch(&ctx, error));
+        }
 
         let file_stats = FileStats {
             size: ctx.node.size(),
@@ -151,16 +152,20 @@ impl<F: FileSystem> Downloader<F> {
                 } else {
                     match self.fs.sync_file(part_path).await {
                         Ok(()) => {
-                            ctx.chunk_verified
+                            if let Err(error) = ctx
+                                .chunk_verified
                                 .finish_sidecar_writer(SidecarWriterShutdown::Flush)
                                 .await
-                                .map_err(Error::Io)?;
+                            {
+                                log::warn!(
+                                    "Failed to flush resume sidecar after download failure: {error}"
+                                );
+                            }
                         }
                         Err(sync_err) => {
                             ctx.chunk_verified
                                 .finish_sidecar_writer(SidecarWriterShutdown::Abort)
                                 .await
-                                .map_err(Error::Io)
                                 .unwrap_or_else(|error| {
                                     log::warn!("Failed to stop resume sidecar writer: {error}");
                                 });
@@ -486,6 +491,86 @@ mod tests {
             progress.completed.load(std::sync::atomic::Ordering::SeqCst),
             0,
             "completion callback must follow sidecar cleanup"
+        );
+        harness.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn finish_download_result_preserves_original_error_when_sidecar_flush_fails() {
+        #[derive(Default)]
+        struct ErrorRecordingProgress(std::sync::Mutex<Vec<(String, String)>>);
+
+        impl super::super::callbacks::DownloadProgress for ErrorRecordingProgress {
+            fn on_error(&self, name: &str, error: &str) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((name.to_string(), error.to_string()));
+            }
+        }
+
+        let harness = super::super::test_support::FakeMegaDownloadHarness::new(
+            63,
+            300_000,
+            DownloadConfig::default(),
+        )
+        .await;
+        let node = harness.node();
+        let output_path = harness.output_path("video.bin");
+        let output = output_path.to_string_lossy().into_owned();
+        let part_path = super::super::sidecar::part_path(&output);
+        let sidecar_path = super::super::sidecar::sidecar_path(&output);
+        tokio::fs::create_dir_all(output_path.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&part_path, b"part").await.unwrap();
+        let part_file = tokio::fs::File::open(&part_path).await.unwrap();
+        tokio::fs::create_dir(&sidecar_path).await.unwrap();
+
+        let fs = super::super::test_support::MockFileSystem::new();
+        let downloader = super::super::test_support::mock_downloader(fs);
+        let tracker = super::super::resume_tracker::ResumeTracker::new(
+            node.size(),
+            *node.condensed_mac().unwrap(),
+            vec![None; mega::mega_chunk_boundaries(node.size()).len()],
+        );
+        let sidecar_writer = super::super::sidecar_writer::LazySidecarWriter::new(
+            sidecar_path.clone(),
+            part_path.clone(),
+        )
+        .unwrap();
+        let chunk_verified =
+            super::super::callbacks::ChunkVerifiedState::new(tracker, sidecar_writer);
+        chunk_verified.mark_verified(0, [1u8; 16]);
+        let progress = Arc::new(ErrorRecordingProgress::default());
+        let progress_callback: Arc<dyn super::super::callbacks::DownloadProgress> =
+            progress.clone();
+        let stats = DownloadStatsTracker::new(node.size());
+        let target = super::super::path::ResolvedOutputTarget::direct(&output);
+
+        let result = downloader
+            .finish_download_result(
+                DownloadFinishContext {
+                    node,
+                    target: &target,
+                    part_file: &part_file,
+                    reused_bytes: 0,
+                    stats: &stats,
+                    chunk_verified: &chunk_verified,
+                    progress: &progress_callback,
+                },
+                Err(Error::Download("original network failure".to_string())),
+            )
+            .await;
+
+        let error = result.expect_err("original download failure must be preserved");
+        assert!(error.to_string().contains("original network failure"));
+        assert_eq!(
+            progress.0.lock().unwrap().as_slice(),
+            &[(
+                output.clone(),
+                "Download failed: original network failure".to_string()
+            )]
         );
         harness.shutdown().await;
     }

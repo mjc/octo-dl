@@ -112,6 +112,19 @@ pub(crate) fn write_durable_temp_file(
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(not(unix))]
+    if let Ok(metadata) = std::fs::symlink_metadata(path)
+        && metadata.file_type().is_symlink()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to follow symlink for {description}: {}",
+                path.display()
+            ),
+        ));
     }
     let mut file = options
         .open(path)

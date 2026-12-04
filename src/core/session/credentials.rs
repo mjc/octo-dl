@@ -5,7 +5,8 @@ use std::{
 };
 
 use crate::config::CredentialKey;
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::rand_core::RngCore as _;
+use aes_gcm::aead::{Aead, KeyInit, OsRng};
 use aes_gcm::{Aes128Gcm, Nonce};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -126,7 +127,9 @@ impl std::fmt::Debug for SavedMegaSession {
 /// Creates a fresh, non-deterministic 128-bit key for a service config.
 #[must_use]
 pub fn generate_credential_key() -> String {
-    BASE64.encode(uuid::Uuid::new_v4().as_bytes())
+    let mut bytes = [0_u8; 16];
+    OsRng.fill_bytes(&mut bytes);
+    BASE64.encode(bytes)
 }
 
 /// Decodes a persisted service-config credential key.
@@ -145,13 +148,13 @@ pub fn decode_credential_key(encoded: &str) -> Option<[u8; 16]> {
 #[must_use]
 pub fn encrypt_credential_with_key(plaintext: &str, key: &CredentialKey) -> String {
     let cipher = Aes128Gcm::new(key.as_bytes().into());
-    let nonce_uuid = uuid::Uuid::new_v4();
-    let nonce_bytes = &nonce_uuid.as_bytes()[..12];
+    let mut nonce_bytes = [0_u8; 12];
+    OsRng.fill_bytes(&mut nonce_bytes);
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(nonce_bytes), plaintext.as_bytes())
+        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_bytes())
         .expect("AES-GCM encryption should succeed");
     let mut encoded = Vec::with_capacity(nonce_bytes.len() + ciphertext.len());
-    encoded.extend_from_slice(nonce_bytes);
+    encoded.extend_from_slice(&nonce_bytes);
     encoded.extend_from_slice(&ciphertext);
     format!(
         "{RANDOM_CREDENTIAL_VERSION_PREFIX}{}",
