@@ -614,6 +614,86 @@ where
         .collect()
 }
 
+async fn collect_and_register_cli_packages<'a>(
+    downloader: &crate::Downloader,
+    no_progress: &Arc<dyn DownloadProgress>,
+    all_nodes: &'a [(usize, String, mega::Nodes)],
+    session: &mut SessionSnapshot,
+    keep_file: impl FnMut(&str, &DownloadItem<'a>) -> bool,
+) -> crate::Result<Vec<CliPackageFiles<'a>>> {
+    let mut package_files = Vec::new();
+    for (url, package) in collect_cli_batch(downloader, no_progress, all_nodes, keep_file).await? {
+        println!(
+            "  {url} ... {} file(s)",
+            package.files.len() + package.skipped
+        );
+        let package_id = package.id;
+        append_cli_package_files(&mut package_files, package).map_err(crate::Error::Download)?;
+        let registered = package_files
+            .iter()
+            .find(|entry| entry.id == package_id)
+            .ok_or_else(|| {
+                crate::Error::Download(format!("Collected package {package_id} was not retained"))
+            })?;
+        register_cli_package_in_session(session, &url, registered)
+            .map_err(crate::Error::Download)?;
+    }
+    Ok(package_files)
+}
+
+async fn run_cli_downloads(
+    downloader: &crate::Downloader,
+    all_files: &[DownloadItem<'_>],
+    total_skipped: usize,
+    session: &mut SessionSnapshot,
+) -> crate::Result<bool> {
+    let progress = MultiProgress::new();
+    let total_size = all_files.iter().map(|item| item.node.size()).sum();
+    let total_bar = progress.add(make_total_progress_bar(total_size));
+    total_bar.enable_steady_tick(Duration::from_millis(250));
+    let cli_progress = Arc::new(CliDownloadProgress::new(
+        progress.clone(),
+        total_bar.clone(),
+    ));
+
+    let mut builder = SessionStatsBuilder::new();
+    builder.set_skipped(total_skipped);
+    let had_download_failures = download_all(
+        downloader,
+        all_files,
+        &cli_progress,
+        &mut builder,
+        Some(session),
+    )
+    .await?;
+
+    total_bar.finish_and_clear();
+    progress.clear().ok();
+    let stats = builder.build();
+    print_summary(&stats);
+    Ok(had_download_failures)
+}
+
+fn finalize_cli_session(
+    session: &mut SessionSnapshot,
+    had_fetch_failures: bool,
+    had_download_failures: bool,
+) -> crate::Result<()> {
+    if !cli_run_can_complete(had_fetch_failures, had_download_failures) {
+        session.status = SessionRunStatus::InProgress;
+        persist_session(session)?;
+        let message = if had_fetch_failures {
+            "Failed to fetch one or more URLs"
+        } else {
+            "One or more downloads failed"
+        };
+        return Err(crate::Error::Download(message.to_string()));
+    }
+
+    session.status = SessionRunStatus::Completed;
+    persist_session(session)
+}
+
 #[allow(clippy::similar_names)]
 async fn download_all(
     downloader: &crate::Downloader,
@@ -943,24 +1023,14 @@ pub async fn run() -> crate::Result<()> {
     }
 
     // Collect files from all fetched nodes, preserving the original URL index
-    let mut package_files: Vec<CliPackageFiles<'_>> = Vec::new();
-    for (url, package) in
-        collect_cli_batch(&downloader, &no_progress, &all_nodes, |_, _| true).await?
-    {
-        println!(
-            "  {url} ... {} file(s)",
-            package.files.len() + package.skipped
-        );
-        let package_id = package.id;
-        append_cli_package_files(&mut package_files, package).map_err(crate::Error::Download)?;
-        let Some(registered) = package_files.iter().find(|entry| entry.id == package_id) else {
-            return Err(crate::Error::Download(
-                "CLI package disappeared after being appended".to_string(),
-            ));
-        };
-        register_cli_package_in_session(&mut session_state, &url, registered)
-            .map_err(crate::Error::Download)?;
-    }
+    let package_files = collect_and_register_cli_packages(
+        &downloader,
+        &no_progress,
+        &all_nodes,
+        &mut session_state,
+        |_, _| true,
+    )
+    .await?;
 
     // Save initial session state
     persist_session(&mut session_state)?;
@@ -991,50 +1061,14 @@ pub async fn run() -> crate::Result<()> {
     }
 
     // Phase 3: Download all files
-    let progress = MultiProgress::new();
-    let total_size: u64 = all_files.iter().map(|i| i.node.size()).sum();
-    let total_bar = progress.add(make_total_progress_bar(total_size));
-    total_bar.enable_steady_tick(Duration::from_millis(250));
-    let cli_progress = Arc::new(CliDownloadProgress::new(
-        progress.clone(),
-        total_bar.clone(),
-    ));
+    let had_download_failures =
+        run_cli_downloads(&downloader, &all_files, total_skipped, &mut session_state).await?;
 
-    let mut builder = SessionStatsBuilder::new();
-    builder.set_skipped(total_skipped);
-
-    let had_download_failures = download_all(
-        &downloader,
-        &all_files,
-        &cli_progress,
-        &mut builder,
-        Some(&mut session_state),
+    finalize_cli_session(
+        &mut session_state,
+        had_fetch_failures,
+        had_download_failures,
     )
-    .await?;
-
-    total_bar.finish_and_clear();
-    progress.clear().ok();
-    let session_stats = builder.build();
-    print_summary(&session_stats);
-
-    if !cli_run_can_complete(had_fetch_failures, had_download_failures) {
-        session_state.status = SessionRunStatus::InProgress;
-        persist_session(&mut session_state)?;
-        if had_fetch_failures {
-            return Err(crate::Error::Download(
-                "Failed to fetch one or more URLs".to_string(),
-            ));
-        }
-        return Err(crate::Error::Download(
-            "One or more downloads failed".to_string(),
-        ));
-    }
-
-    // Mark session as completed
-    session_state.status = SessionRunStatus::Completed;
-    persist_session(&mut session_state)?;
-
-    Ok(())
 }
 
 /// Resume a previous incomplete session.
@@ -1112,31 +1146,20 @@ async fn resume_session(
         .collect();
 
     // Collect files, skipping already-completed ones
-    let mut package_files: Vec<CliPackageFiles<'_>> = Vec::new();
-    for (url, package) in collect_cli_batch(&downloader, &no_progress, &all_nodes, |url, item| {
-        let remote_id = crate::core::FileId::for_remote_file(url, item.node.handle());
-        resumable_file_ids.is_empty()
-            || resumable_file_ids.contains(&remote_id)
-            || resumable_file_ids.contains(item.path.as_str())
-            || !ignored_paths.contains(&item.path)
-    })
-    .await?
-    {
-        println!(
-            "  {url} ... {} file(s)",
-            package.files.len() + package.skipped
-        );
-        let package_id = package.id;
-        append_cli_package_files(&mut package_files, package).map_err(crate::Error::Download)?;
-        let registered = package_files
-            .iter()
-            .find(|entry| entry.id == package_id)
-            .ok_or_else(|| {
-                crate::Error::Download(format!("Collected package {package_id} was not retained"))
-            })?;
-        register_cli_package_in_session(&mut session, &url, registered)
-            .map_err(crate::Error::Download)?;
-    }
+    let package_files = collect_and_register_cli_packages(
+        &downloader,
+        &no_progress,
+        &all_nodes,
+        &mut session,
+        |url, item| {
+            let remote_id = crate::core::FileId::for_remote_file(url, item.node.handle());
+            resumable_file_ids.is_empty()
+                || resumable_file_ids.contains(&remote_id)
+                || resumable_file_ids.contains(item.path.as_str())
+                || !ignored_paths.contains(&item.path)
+        },
+    )
+    .await?;
 
     print_file_list(&package_files);
 
@@ -1163,49 +1186,10 @@ async fn resume_session(
     session.status = SessionRunStatus::InProgress;
     persist_session(&mut session)?;
 
-    let progress = MultiProgress::new();
-    let total_size: u64 = all_files.iter().map(|i| i.node.size()).sum();
-    let total_bar = progress.add(make_total_progress_bar(total_size));
-    total_bar.enable_steady_tick(Duration::from_millis(250));
-    let cli_progress = Arc::new(CliDownloadProgress::new(
-        progress.clone(),
-        total_bar.clone(),
-    ));
+    let had_download_failures =
+        run_cli_downloads(&downloader, &all_files, total_skipped, &mut session).await?;
 
-    let mut builder = SessionStatsBuilder::new();
-    builder.set_skipped(total_skipped);
-
-    let had_download_failures = download_all(
-        &downloader,
-        &all_files,
-        &cli_progress,
-        &mut builder,
-        Some(&mut session),
-    )
-    .await?;
-
-    total_bar.finish_and_clear();
-    progress.clear().ok();
-    let session_stats = builder.build();
-    print_summary(&session_stats);
-
-    if !cli_run_can_complete(had_fetch_failures, had_download_failures) {
-        session.status = SessionRunStatus::InProgress;
-        persist_session(&mut session)?;
-        if had_fetch_failures {
-            return Err(crate::Error::Download(
-                "Failed to fetch one or more URLs".to_string(),
-            ));
-        }
-        return Err(crate::Error::Download(
-            "One or more downloads failed".to_string(),
-        ));
-    }
-
-    session.status = SessionRunStatus::Completed;
-    persist_session(&mut session)?;
-
-    Ok(())
+    finalize_cli_session(&mut session, had_fetch_failures, had_download_failures)
 }
 
 async fn fetch_source_nodes(
