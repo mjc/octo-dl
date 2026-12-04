@@ -639,9 +639,25 @@ impl FileLifecycle {
     /// The reducer and asynchronous event ingress share this rule.
     #[must_use]
     pub const fn accepts_download_attempt_update(&self) -> bool {
+        !self.is_terminal()
+    }
+
+    #[must_use]
+    pub const fn accepts_progress_update(&self) -> bool {
         match self {
-            Self::Planned | Self::Queued | Self::Downloading | Self::Verifying { .. } => true,
-            Self::Complete | Self::Failed { .. } => false,
+            Self::Downloading
+            | Self::Queued
+            | Self::Verifying {
+                origin_complete: false,
+                ..
+            } => true,
+            Self::Planned
+            | Self::Complete
+            | Self::Failed { .. }
+            | Self::Verifying {
+                origin_complete: true,
+                ..
+            } => false,
         }
     }
 
@@ -962,29 +978,30 @@ impl DownloadState {
     }
 
     pub fn move_file_within_package_by(&mut self, file_id: &FileId, delta: isize) -> bool {
-        let Some(file) = self.files.get(file_id) else {
+        let Some((from_global, _, file)) = self.files.get_full(file_id) else {
             return false;
         };
         let package_id = file.package_id;
-        let indices = self
+        let index = self
             .files
-            .iter()
+            .values()
+            .take(from_global)
+            .filter(|existing| existing.package_id == package_id)
+            .count();
+        let target = index.saturating_add_signed(delta);
+        if target == index {
+            return false;
+        }
+        let Some((to_global, _)) = self
+            .files
+            .values()
             .enumerate()
-            .filter_map(|(index, (existing_id, existing_file))| {
-                (existing_file.package_id == package_id).then_some((index, existing_id))
-            })
-            .collect::<Vec<_>>();
-        let Some(index) = indices
-            .iter()
-            .position(|(_, existing)| *existing == file_id)
+            .filter(|(_, existing)| existing.package_id == package_id)
+            .nth(target)
         else {
             return false;
         };
-        let target = index.saturating_add_signed(delta);
-        if target >= indices.len() || target == index {
-            return false;
-        }
-        self.files.move_index(indices[index].0, indices[target].0);
+        self.files.move_index(from_global, to_global);
         true
     }
 
@@ -1051,6 +1068,7 @@ impl DownloadState {
     }
 
     pub(crate) fn reorder_files_by_package_order(&mut self) {
+        let file_count = self.files.len();
         let mut grouped =
             HashMap::<PackageId, Vec<(FileId, FileState)>, FxBuildHasher>::with_hasher(
                 FxBuildHasher,
@@ -1062,12 +1080,10 @@ impl DownloadState {
                 .push((file_id, file));
         }
 
-        let mut reordered = FileStateIndex::default();
+        let mut reordered = FileStateIndex::with_capacity_and_hasher(file_count, FxBuildHasher);
         for package_id in self.packages.keys() {
             if let Some(files) = grouped.remove(package_id) {
-                for (file_id, file) in files {
-                    reordered.insert(file_id, file);
-                }
+                reordered.extend(files);
             }
         }
         debug_assert!(
@@ -1075,14 +1091,13 @@ impl DownloadState {
             "all files should belong to a known package before reordering"
         );
         for files in grouped.into_values() {
-            for (file_id, file) in files {
-                reordered.insert(file_id, file);
-            }
+            reordered.extend(files);
         }
         self.files = reordered;
     }
 
     fn reorder_urls_by_package_order(&mut self) {
+        let url_count = self.urls.len();
         let mut source_url_package_ids =
             HashMap::<&str, PackageId, FxBuildHasher>::with_hasher(FxBuildHasher);
         for file in self.files.values() {
@@ -1103,7 +1118,7 @@ impl DownloadState {
             grouped.entry(package_id).or_default().push((url, state));
         }
 
-        let mut reordered = UrlStateIndex::with_hasher(FxBuildHasher);
+        let mut reordered = UrlStateIndex::with_capacity_and_hasher(url_count, FxBuildHasher);
         for package_id in self.packages.keys() {
             if let Some(urls) = grouped.remove(package_id) {
                 reordered.extend(urls);

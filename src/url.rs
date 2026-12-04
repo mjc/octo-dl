@@ -105,10 +105,7 @@ impl DlcPath {
         if input.is_empty() {
             return Err(SourceParseError::Empty);
         }
-        if input.contains("://") {
-            return Err(SourceParseError::UnsupportedDlcPath(input.to_string()));
-        }
-        if input.as_bytes().contains(&0) {
+        if input.contains("://") || input.as_bytes().contains(&0) {
             return Err(SourceParseError::UnsupportedDlcPath(input.to_string()));
         }
         if !is_dlc_path(input) {
@@ -216,38 +213,21 @@ impl FromStr for DownloadSource {
 }
 
 /// Errors returned when a submission is not a supported MEGA or DLC source.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum SourceParseError {
+    #[error("download source is empty")]
     Empty,
+    #[error("unsupported download source {0:?}; expected a mega.nz URL or .dlc path")]
     UnsupportedSource(String),
+    #[error(
+        "unsupported MEGA URL {0:?}; expected /file/<id>, /folder/<id>, or a legacy #!/#F! link"
+    )]
     UnsupportedMegaUrl(String),
+    #[error("unsupported DLC path {0:?}")]
     UnsupportedDlcPath(String),
+    #[error("DLC source must have a .dlc extension: {0:?}")]
     NotDlcPath(String),
 }
-
-impl fmt::Display for SourceParseError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Empty => formatter.write_str("download source is empty"),
-            Self::UnsupportedSource(source) => write!(
-                formatter,
-                "unsupported download source {source:?}; expected a mega.nz URL or .dlc path"
-            ),
-            Self::UnsupportedMegaUrl(url) => write!(
-                formatter,
-                "unsupported MEGA URL {url:?}; expected /file/<id>, /folder/<id>, or a legacy #!/#F! link"
-            ),
-            Self::UnsupportedDlcPath(path) => {
-                write!(formatter, "unsupported DLC path {path:?}")
-            }
-            Self::NotDlcPath(path) => {
-                write!(formatter, "DLC source must have a .dlc extension: {path:?}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for SourceParseError {}
 
 fn split_mega_url(input: &str) -> Option<(&str, &str)> {
     input

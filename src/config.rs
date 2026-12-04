@@ -14,10 +14,6 @@ use crate::core::{
     decode_credential_key, decrypt_credential_with_key, encrypt_credential_with_key,
 };
 
-const fn default_download_path() -> Option<NonEmptyPath> {
-    None
-}
-
 const fn default_mega_chunks_per_request() -> NonZeroUsize {
     NonZeroUsize::new(2).expect("two is non-zero")
 }
@@ -159,7 +155,7 @@ impl<'de> Deserialize<'de> for NonEmptyPath {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadConfig {
     /// Download directory path (used in service mode).
-    #[serde(default = "default_download_path")]
+    #[serde(default)]
     pub path: Option<NonEmptyPath>,
     /// Number of parallel chunks per file download.
     #[serde(default = "default_chunks_per_file")]
@@ -767,10 +763,11 @@ impl ApiKey {
     /// or trailing whitespace, or contains non-printable / non-ASCII bytes.
     pub fn new(value: impl Into<String>) -> Result<Self, ApiKeyError> {
         let value = value.into();
-        if value.trim().is_empty() {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
             return Err(ApiKeyError::Empty);
         }
-        if value != value.trim() {
+        if value != trimmed {
             return Err(ApiKeyError::OuterWhitespace);
         }
         if !value.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
@@ -948,10 +945,7 @@ impl ServiceConfig {
             credentials: ServiceCredentials::Unconfigured,
             credential_key: Some(CredentialKey::generate()),
             api: ApiConfig::default(),
-            download: DownloadConfig {
-                path: None,
-                ..DownloadConfig::default()
-            },
+            download: DownloadConfig::default(),
         };
         template.save(path)?;
         Ok(template)
@@ -991,13 +985,9 @@ impl ServiceConfig {
 
     #[cfg(any(feature = "cli", feature = "tui", test))]
     pub(crate) fn ensure_credential_key(&mut self) -> CredentialKey {
-        if let Some(key) = self.credential_key {
-            return key;
-        }
-
-        let key = CredentialKey::generate();
-        self.credential_key = Some(key);
-        key
+        *self
+            .credential_key
+            .get_or_insert_with(CredentialKey::generate)
     }
 
     /// Saves the config back to disk with 0o600 permissions.
@@ -1012,27 +1002,31 @@ impl ServiceConfig {
         let parent = crate::fs::parent_or_current_dir(path);
         let save_id = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
         let temporary_path = sibling_temp_path(parent, path, save_id, "tmp");
+        let mut temp_guard = crate::fs::TempFileGuard::new(&temporary_path);
 
-        let result = crate::fs::write_durable_temp_file(
+        crate::fs::write_durable_temp_file(
             &temporary_path,
             toml_str.as_bytes(),
             "temporary config file",
             crate::fs::DurableTempFileMode::CreateNew,
-        );
-
-        if result.is_err() {
-            let _ = std::fs::remove_file(&temporary_path);
-        }
-        result?;
+        )?;
 
         let Some(key) = self.credential_key else {
             std::fs::rename(&temporary_path, path).map_err(|error| {
                 crate::fs::contextualize_io_error("replace config file", path, error)
             })?;
+            temp_guard.disarm();
             return crate::fs::sync_directory(parent);
         };
 
-        save_config_with_credential_key(path, parent, save_id, &temporary_path, key)
+        save_config_with_credential_key(
+            path,
+            parent,
+            save_id,
+            &mut temp_guard,
+            &temporary_path,
+            key,
+        )
     }
 }
 
@@ -1040,74 +1034,58 @@ fn save_config_with_credential_key(
     path: &Path,
     parent: &Path,
     save_id: u64,
+    temp_guard: &mut crate::fs::TempFileGuard<'_>,
     temporary_path: &Path,
     key: CredentialKey,
 ) -> std::io::Result<()> {
     let key_path = credential_key_path(path);
-    match std::fs::symlink_metadata(&key_path) {
+    let had_key = match std::fs::symlink_metadata(&key_path) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() || !metadata.is_file() {
-                let _ = std::fs::remove_file(temporary_path);
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     format!("credential key path is not a file: {}", key_path.display()),
                 ));
             }
+            true
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => {
-            let _ = std::fs::remove_file(temporary_path);
             return Err(crate::fs::contextualize_io_error(
                 "inspect credential key",
                 &key_path,
                 error,
             ));
         }
-    }
+    };
     let key_temporary_path = sibling_temp_path(parent, &key_path, save_id, "tmp");
+    let mut key_temp_guard = crate::fs::TempFileGuard::new(&key_temporary_path);
     let key_contents = format!("{}\n", key.encode());
-    if let Err(error) = crate::fs::write_durable_temp_file(
+    crate::fs::write_durable_temp_file(
         &key_temporary_path,
         key_contents.as_bytes(),
         "temporary credential key file",
         crate::fs::DurableTempFileMode::CreateNew,
-    ) {
-        let _ = std::fs::remove_file(temporary_path);
-        let _ = std::fs::remove_file(&key_temporary_path);
-        return Err(error);
-    }
+    )?;
 
     let key_backup_path = sibling_temp_path(parent, &key_path, save_id, "bak");
-    let had_key = key_path.exists();
-    if had_key
-        && let Err(error) = std::fs::copy(&key_path, &key_backup_path).map_err(|error| {
+    let _key_backup_guard = crate::fs::TempFileGuard::new(&key_backup_path);
+    if had_key {
+        std::fs::copy(&key_path, &key_backup_path).map_err(|error| {
             crate::fs::contextualize_io_error("backup credential key", &key_backup_path, error)
-        })
-    {
-        let _ = std::fs::remove_file(temporary_path);
-        let _ = std::fs::remove_file(&key_temporary_path);
-        let _ = std::fs::remove_file(&key_backup_path);
-        return Err(error);
+        })?;
     }
-    if let Err(error) = std::fs::rename(&key_temporary_path, &key_path) {
-        let _ = std::fs::remove_file(temporary_path);
-        let _ = std::fs::remove_file(&key_temporary_path);
-        let _ = std::fs::remove_file(&key_backup_path);
-        return Err(crate::fs::contextualize_io_error(
-            "replace credential key",
-            &key_path,
-            error,
-        ));
-    }
+    std::fs::rename(&key_temporary_path, &key_path).map_err(|error| {
+        crate::fs::contextualize_io_error("replace credential key", &key_path, error)
+    })?;
+    key_temp_guard.disarm();
     if let Err(error) = std::fs::rename(temporary_path, path) {
-        let _ = std::fs::remove_file(temporary_path);
         let restore_result = if had_key {
             std::fs::remove_file(&key_path)
                 .and_then(|()| std::fs::rename(&key_backup_path, &key_path))
         } else {
             std::fs::remove_file(&key_path)
         };
-        let _ = std::fs::remove_file(&key_backup_path);
         return Err(match restore_result {
             Ok(()) => crate::fs::contextualize_io_error("replace config file", path, error),
             Err(restore_error) => std::io::Error::new(
@@ -1120,7 +1098,7 @@ fn save_config_with_credential_key(
             ),
         });
     }
-    let _ = std::fs::remove_file(&key_backup_path);
+    temp_guard.disarm();
     crate::fs::sync_directory(parent)
 }
 

@@ -242,7 +242,11 @@ pub async fn run_bench(options: &BenchOptions) -> Result<BenchResult> {
         options.seed,
     )
     .await?;
-    let server = FakeMegaServer::spawn(fixture.clone(), options.server_worker_threads)?;
+    let public_url = fixture.public_url();
+    let handle = fixture.handle().to_string();
+    let output_path = download_dir.join(fixture.file_name());
+    let size = fixture.size();
+    let server = FakeMegaServer::spawn(fixture, options.server_worker_threads)?;
 
     let http = mega::http_client_builder()?.build()?;
     let bench_http = http.clone();
@@ -250,16 +254,14 @@ pub async fn run_bench(options: &BenchOptions) -> Result<BenchResult> {
         .origin(server.origin().clone())
         .build(http)
         .map_err(Error::Mega)?;
-    let public_url = fixture.public_url();
     let nodes = client
         .fetch_public_nodes(&public_url)
         .await
         .map_err(Error::Mega)?;
-    let node = nodes.get_node_by_handle(fixture.handle()).ok_or_else(|| {
+    let node = nodes.get_node_by_handle(&handle).ok_or_else(|| {
         Error::Download("fake MEGA node missing from fetched metadata".to_string())
     })?;
-    let output_path = download_dir.join(fixture.file_name());
-    let download_base_url = format!("{}download/{}", server.origin(), fixture.handle());
+    let download_base_url = format!("{}download/{handle}", server.origin());
 
     let start = std::time::Instant::now();
     benchmark_parallel_memory_download(
@@ -278,7 +280,7 @@ pub async fn run_bench(options: &BenchOptions) -> Result<BenchResult> {
         root_dir: options.root_dir.clone(),
         public_url,
         output_path,
-        bytes: fixture.size(),
+        bytes: size,
         elapsed,
     })
 }
@@ -437,8 +439,7 @@ fn build_ciphertext_fixture(
     aes_key: &[u8; 16],
     aes_iv: [u8; 8],
 ) -> Result<(Bytes, [u8; 8])> {
-    let mut plain = vec![0u8; FIXTURE_BUFFER_BYTES];
-    let mut cipher = vec![0u8; FIXTURE_BUFFER_BYTES];
+    let mut buffer = vec![0u8; FIXTURE_BUFFER_BYTES];
     let ciphertext_capacity = usize::try_from(size)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "fixture size exceeds usize"))?;
     let mut ciphertext = Vec::with_capacity(ciphertext_capacity);
@@ -454,14 +455,11 @@ fn build_ciphertext_fixture(
         while remaining > 0 {
             let step = usize::try_from(remaining.min(FIXTURE_BUFFER_BYTES as u64))
                 .map_err(io::Error::other)?;
-            let plain_slice = &mut plain[..step];
-            fill_deterministic_plaintext(seed, offset, plain_slice);
-            chunk_mac.update(plain_slice);
-
-            let cipher_slice = &mut cipher[..step];
-            cipher_slice.copy_from_slice(plain_slice);
-            ctr.apply_keystream(cipher_slice);
-            ciphertext.extend_from_slice(cipher_slice);
+            let slice = &mut buffer[..step];
+            fill_deterministic_plaintext(seed, offset, slice);
+            chunk_mac.update(slice);
+            ctr.apply_keystream(slice);
+            ciphertext.extend_from_slice(slice);
 
             offset += step as u64;
             remaining -= step as u64;
@@ -569,14 +567,17 @@ async fn benchmark_parallel_memory_download(
                 let mut url = String::with_capacity(base_url.len() + 48);
 
                 while let Some(run) = claim_cursor.claim(&chunks, max_chunks_per_request) {
+                    use std::fmt::Write as _;
+
                     let first = run.first(&chunks);
                     let last = run.last(&chunks);
                     url.clear();
-                    url.push_str(&base_url);
-                    url.push('/');
-                    url.push_str(&first.offset.to_string());
-                    url.push('-');
-                    url.push_str(&(last.offset + last.length - 1).to_string());
+                    let _ = write!(
+                        &mut url,
+                        "{base_url}/{}-{}",
+                        first.offset,
+                        last.offset + last.length - 1
+                    );
 
                     let body = http
                         .get(url.as_str())
@@ -585,7 +586,7 @@ async fn benchmark_parallel_memory_download(
                         .error_for_status()?
                         .bytes()
                         .await?;
-                    let mut body = body.to_vec();
+                    let mut body = Vec::from(body);
                     let expected_len =
                         usize::try_from(run.total_length(&chunks)).map_err(io::Error::other)?;
                     if body.len() != expected_len {

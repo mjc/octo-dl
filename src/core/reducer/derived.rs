@@ -183,7 +183,7 @@ pub(super) fn apply_file_change(
     }
 }
 
-pub(super) fn recompute_derived(state: &mut DownloadState) {
+pub fn recompute_derived(state: &mut DownloadState) {
     for package in state.packages.values_mut() {
         package.progress = PackageProgressState::default();
     }

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
@@ -53,6 +54,58 @@ pub(crate) fn parent_or_current_dir(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
+pub(crate) struct TempFileGuard<'a>(Option<&'a Path>);
+
+impl<'a> TempFileGuard<'a> {
+    pub(crate) const fn new(path: &'a Path) -> Self {
+        Self(Some(path))
+    }
+
+    pub(crate) const fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TempFileGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg_attr(
+    unix,
+    expect(
+        clippy::unused_async,
+        reason = "Non-Unix platforms inspect symlink metadata asynchronously"
+    )
+)]
+async fn configure_part_open_nofollow(
+    options: &mut tokio::fs::OpenOptions,
+    path: &Path,
+) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let _ = path;
+        options.custom_flags(libc::O_NOFOLLOW);
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = options;
+        if let Ok(metadata) = tokio::fs::symlink_metadata(path).await
+            && metadata.file_type().is_symlink()
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("refusing to open symlink as part file: {}", path.display()),
+            ));
+        }
+        Ok(())
+    }
+}
+
 async fn open_part_file_inner(
     path: &Path,
     size: Option<u64>,
@@ -64,19 +117,7 @@ async fn open_part_file_inner(
         .write(true)
         .create(true)
         .truncate(!preserve_existing);
-    #[cfg(unix)]
-    {
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    #[cfg(not(unix))]
-    if let Ok(metadata) = tokio::fs::symlink_metadata(path).await
-        && metadata.file_type().is_symlink()
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("refusing to open symlink as part file: {}", path.display()),
-        ));
-    }
+    configure_part_open_nofollow(&mut options, path).await?;
 
     let file = options.open(path).await?;
     if let Some(size) = size {
@@ -90,19 +131,7 @@ async fn open_existing_part_file_read_inner(
 ) -> std::io::Result<Option<tokio::fs::File>> {
     let mut options = tokio::fs::OpenOptions::new();
     options.read(true);
-    #[cfg(unix)]
-    {
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    #[cfg(not(unix))]
-    if let Ok(metadata) = tokio::fs::symlink_metadata(path).await
-        && metadata.file_type().is_symlink()
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("refusing to open symlink as part file: {}", path.display()),
-        ));
-    }
+    configure_part_open_nofollow(&mut options, path).await?;
     match options.open(path).await {
         Ok(file) => Ok(Some(file)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -165,9 +194,10 @@ pub(crate) fn write_durable_temp_file(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(
-            |error| contextualize_io_error(format!("set {description} permissions"), path, error),
-        )?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| {
+                contextualize_io_error(format!("set {description} permissions"), path, error)
+            })?;
     }
 
     Ok(())
@@ -235,6 +265,18 @@ impl FileFingerprint {
             }
         }
     }
+
+    #[must_use]
+    pub fn same_identity(self, other: Self) -> bool {
+        #[cfg(unix)]
+        {
+            self.dev == other.dev && self.ino == other.ino
+        }
+        #[cfg(not(unix))]
+        {
+            self == other
+        }
+    }
 }
 
 /// Abstraction over file system operations for testability.
@@ -280,15 +322,7 @@ pub trait FileSystem: Send + Sync {
         &self,
         path: &Path,
     ) -> impl Future<Output = std::io::Result<tokio::fs::File>> + Send {
-        async move {
-            tokio::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(path)
-                .await
-        }
+        open_part_file_inner(path, None, true)
     }
 
     /// Reads from the already-open part file, so path replacement cannot
@@ -334,14 +368,7 @@ pub trait FileSystem: Send + Sync {
                 return Ok(false);
             };
 
-            #[cfg(unix)]
-            {
-                Ok(open_file.dev == path_file.dev && open_file.ino == path_file.ino)
-            }
-            #[cfg(not(unix))]
-            {
-                Ok(open_file == path_file)
-            }
+            Ok(open_file.same_identity(path_file))
         }
     }
 
@@ -388,7 +415,7 @@ pub trait FileSystem: Send + Sync {
 /// Default file system implementation using `tokio::fs`.
 #[derive(Debug, Clone, Default)]
 pub struct TokioFileSystem {
-    download_root: Option<PathBuf>,
+    download_root: Option<Arc<Path>>,
 }
 
 pub(crate) fn canonicalize_allow_missing(path: &Path) -> std::io::Result<PathBuf> {
@@ -447,31 +474,38 @@ impl TokioFileSystem {
     }
 
     pub(crate) fn with_download_root(mut self, root: Option<PathBuf>) -> Self {
-        self.download_root = root;
+        self.download_root = root.map(Arc::from);
         self
     }
 
-    async fn resolve_with_root_async(
+    async fn resolve_with_root_async<'a>(
         &self,
-        path: &Path,
+        path: &'a Path,
         resolver: fn(&Path, &Path) -> std::io::Result<PathBuf>,
-    ) -> std::io::Result<PathBuf> {
+    ) -> std::io::Result<Cow<'a, Path>> {
         let Some(root) = &self.download_root else {
-            return Ok(path.to_path_buf());
+            return Ok(Cow::Borrowed(path));
         };
-        let root = root.clone();
+        let root = Arc::clone(root);
         let path = path.to_path_buf();
         tokio::task::spawn_blocking(move || resolver(&root, &path))
             .await
             .map_err(std::io::Error::other)?
+            .map(Cow::Owned)
     }
 
-    async fn resolve_download_path_async(&self, path: &Path) -> std::io::Result<PathBuf> {
+    async fn resolve_download_path_async<'a>(
+        &self,
+        path: &'a Path,
+    ) -> std::io::Result<Cow<'a, Path>> {
         self.resolve_with_root_async(path, resolve_within_download_root)
             .await
     }
 
-    async fn resolve_part_file_path_async(&self, path: &Path) -> std::io::Result<PathBuf> {
+    async fn resolve_part_file_path_async<'a>(
+        &self,
+        path: &'a Path,
+    ) -> std::io::Result<Cow<'a, Path>> {
         self.resolve_with_root_async(path, resolve_part_within_download_root)
             .await
     }
@@ -570,16 +604,7 @@ impl FileSystem for TokioFileSystem {
         }
         let open_fingerprint = FileFingerprint::from_metadata(&open_file);
         let path_fingerprint = FileFingerprint::from_metadata(&path_file);
-
-        #[cfg(unix)]
-        {
-            Ok(open_fingerprint.dev == path_fingerprint.dev
-                && open_fingerprint.ino == path_fingerprint.ino)
-        }
-        #[cfg(not(unix))]
-        {
-            Ok(open_fingerprint == path_fingerprint)
-        }
+        Ok(open_fingerprint.same_identity(path_fingerprint))
     }
 
     async fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
@@ -632,14 +657,14 @@ impl FileSystem for TokioFileSystem {
     }
 
     async fn sync_directory(&self, path: &Path) -> std::io::Result<()> {
-        let path = self.resolve_download_path_async(path).await?;
+        let path = self.resolve_download_path_async(path).await?.into_owned();
         tokio::task::spawn_blocking(move || crate::fs::sync_directory(&path))
             .await
             .map_err(std::io::Error::other)?
     }
 
     async fn sync_file(&self, path: &Path) -> std::io::Result<()> {
-        let path = self.resolve_download_path_async(path).await?;
+        let path = self.resolve_download_path_async(path).await?.into_owned();
         tokio::task::spawn_blocking(move || sync_file_blocking(&path))
             .await
             .map_err(std::io::Error::other)?

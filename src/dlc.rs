@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use aes::Aes128;
 use aes::cipher::{BlockDecryptMut, KeyInit, KeyIvInit};
-use base64::Engine;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use cbc::Decryptor;
 use indexmap::IndexSet;
 use regex::Regex;
@@ -21,6 +22,7 @@ const JDOWNLOADER_KEY: &[u8] = &[
 ];
 
 const DLC_SERVICE: &str = "https://service.jdownloader.org/dlcrypt/service.php";
+const DLC_USER_AGENT: &str = concat!("JDownloader/2.0 (octo-dl/", env!("CARGO_PKG_VERSION"), ")");
 const MIN_DLC_SIZE: usize = 100;
 const DLC_KEY_LENGTH: usize = 88;
 const MAX_RETRY_COUNT: u32 = 3;
@@ -33,9 +35,6 @@ static URL_TAG_REGEX: LazyLock<Regex> =
 ///
 /// Returns an error when a leading tilde is present and the home directory cannot be found.
 pub fn expand_dlc_path(path: &str) -> std::result::Result<String, String> {
-    if !path.starts_with('~') {
-        return Ok(path.to_string());
-    }
     let Some(rest) = path.strip_prefix('~') else {
         return Ok(path.to_string());
     };
@@ -143,18 +142,19 @@ pub async fn parse_dlc_data(
         })?;
 
     // Validate key format (should be base64) and decode the encrypted payload once.
-    base64::engine::general_purpose::STANDARD
+    BASE64
         .decode(dlc_key)
         .map_err(|source| DlcError::InvalidBase64 {
             component: "key",
             source,
         })?;
-    let encrypted_bytes = base64::engine::general_purpose::STANDARD
-        .decode(encrypted_base64)
-        .map_err(|source| DlcError::InvalidBase64 {
-            component: "encrypted data",
-            source,
-        })?;
+    let encrypted_bytes =
+        BASE64
+            .decode(encrypted_base64)
+            .map_err(|source| DlcError::InvalidBase64 {
+                component: "encrypted data",
+                source,
+            })?;
 
     // Get decryption key from service (with caching)
     let decryption_key = get_decryption_key(dlc_key, http_client, cache).await?;
@@ -184,8 +184,8 @@ async fn get_decryption_key(
         return Ok(cached);
     }
 
-    let mut last_error = None;
-    for retry in 0..=MAX_RETRY_COUNT {
+    let mut retry = 0;
+    loop {
         match call_decryption_service(dlc_key, http_client).await {
             Ok(key) => {
                 cache.set(dlc_key.to_string(), key.clone());
@@ -198,7 +198,7 @@ async fn get_decryption_key(
                     retry + 1,
                     MAX_RETRY_COUNT,
                 );
-                last_error = Some(error);
+                retry += 1;
                 tokio::time::sleep(delay).await;
             }
             Err(error) => {
@@ -206,9 +206,6 @@ async fn get_decryption_key(
             }
         }
     }
-    Err(DlcError::ServiceRetriesExceeded(Box::new(
-        last_error.unwrap_or(DlcError::MalformedServiceResponse),
-    )))
 }
 
 /// Call `JDownloader`'s DLC decryption service
@@ -216,15 +213,12 @@ async fn call_decryption_service(
     dlc_key: &str,
     http_client: &reqwest::Client,
 ) -> std::result::Result<String, DlcError> {
-    let version = env!("CARGO_PKG_VERSION");
-    let user_agent = format!("JDownloader/2.0 (octo-dl/{version})");
-
     // Build parameters matching JDownloader's actual format
     let params = [("destType", "jdtc6"), ("srcType", "dlc"), ("data", dlc_key)];
 
     let response = http_client
         .post(DLC_SERVICE)
-        .header("User-Agent", &user_agent)
+        .header("User-Agent", DLC_USER_AGENT)
         .form(&params)
         .send()
         .await
@@ -237,18 +231,13 @@ async fn call_decryption_service(
     let text = response.text().await.map_err(DlcError::ServiceRequest)?;
 
     // Extract the RC value from <rc>...</rc>
-    let start = text
-        .find("<rc>")
+    let (_, after) = text
+        .split_once("<rc>")
         .ok_or(DlcError::MalformedServiceResponse)?;
-    let end = text
-        .find("</rc>")
+    let (rc_value, _) = after
+        .split_once("</rc>")
         .ok_or(DlcError::MalformedServiceResponse)?;
-
-    if start >= end {
-        return Err(DlcError::MalformedServiceResponse);
-    }
-
-    let rc_value = text[start + 4..end].trim();
+    let rc_value = rc_value.trim();
 
     // Check for rate limit error
     if rc_value == "2YVhzRFdjR2dDQy9JL25aVXFjQ1RPZ" {
@@ -265,12 +254,13 @@ fn decrypt_service_key(encrypted_key: &str) -> std::result::Result<String, DlcEr
     use aes::cipher::generic_array::GenericArray;
 
     // Base64 decode the encrypted key
-    let encrypted_bytes = base64::engine::general_purpose::STANDARD
-        .decode(encrypted_key)
-        .map_err(|source| DlcError::InvalidBase64 {
-            component: "service key",
-            source,
-        })?;
+    let encrypted_bytes =
+        BASE64
+            .decode(encrypted_key)
+            .map_err(|source| DlcError::InvalidBase64 {
+                component: "service key",
+                source,
+            })?;
 
     // Decrypt using AES/ECB with JDownloader's hardcoded key
     // ECB mode: decrypt each block independently
@@ -299,23 +289,23 @@ fn decrypt_service_key(encrypted_key: &str) -> std::result::Result<String, DlcEr
         component: "service key",
         source: source.utf8_error(),
     })?;
-    let final_key = base64::engine::general_purpose::STANDARD
+    let final_key = BASE64
         .decode(&decoded)
         .map_err(|source| DlcError::InvalidBase64 {
             component: "decrypted service key",
             source,
         })?;
 
-    // Convert to string and take first 16 characters
-    let key_str = String::from_utf8(final_key).map_err(|source| DlcError::InvalidUtf8 {
+    // Convert to string and take first 16 ASCII bytes
+    let mut key_str = String::from_utf8(final_key).map_err(|source| DlcError::InvalidUtf8 {
         component: "decrypted service key",
         source: source.utf8_error(),
     })?;
-    let extracted: String = key_str.chars().take(16).collect();
-    if extracted.len() != 16 {
+    if key_str.len() < 16 || !key_str.as_bytes()[..16].is_ascii() {
         return Err(DlcError::DecryptionFailed);
     }
-    Ok(extracted)
+    key_str.truncate(16);
+    Ok(key_str)
 }
 
 /// Decrypt AES-128 CBC encrypted data

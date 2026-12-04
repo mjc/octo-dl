@@ -197,12 +197,13 @@ impl DownloadStatsTracker {
     /// Converts this tracker into final file statistics.
     #[must_use]
     pub fn into_file_stats(self) -> FileStats {
+        let elapsed = self.elapsed();
         FileStats {
             size: self.total_bytes,
             network_bytes: self.downloaded.load(Ordering::Relaxed),
             reused_bytes: 0,
-            elapsed: self.elapsed(),
-            average_speed: self.average_speed(),
+            elapsed,
+            average_speed: compute_average_speed(self.total_bytes, elapsed),
             peak_speed: self.peak_speed(),
             ramp_up_time: self.time_to_80pct(),
         }
@@ -271,21 +272,11 @@ impl SessionStatsBuilder {
 
     /// Builds the final session statistics.
     #[must_use]
-    ///
-    /// # Panics
-    ///
-    /// Panics if the ramp-up count is zero while calculating its average.
     pub fn build(self) -> SessionStats {
-        let average_ramp_up = if self.ramp_up_count > 0 {
-            let ramp_up_count = self.ramp_up_count;
-            Some(Duration::from_millis(
-                self.total_ramp_up_ms
-                    .checked_div(ramp_up_count)
-                    .expect("ramp-up count is positive"),
-            ))
-        } else {
-            None
-        };
+        let average_ramp_up = self
+            .total_ramp_up_ms
+            .checked_div(self.ramp_up_count)
+            .map(Duration::from_millis);
 
         SessionStats {
             files_downloaded: self.files_downloaded,

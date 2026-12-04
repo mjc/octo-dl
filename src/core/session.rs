@@ -546,21 +546,16 @@ impl<'a> ValidatedSessionSnapshot<'a> {
             fs::set_permissions(destination.parent, fs::Permissions::from_mode(0o700))?;
         }
         let bytes = encode_snapshot(destination.target, self.0)?;
-        let result = (|| {
-            crate::fs::write_durable_temp_file(
-                &destination.temporary,
-                &bytes,
-                "temporary session snapshot",
-                crate::fs::DurableTempFileMode::Truncate,
-            )?;
-            fs::rename(&destination.temporary, destination.target)?;
-            crate::fs::sync_directory(destination.parent)?;
-            Ok(())
-        })();
-        if result.is_err() && destination.temporary.exists() {
-            let _ = fs::remove_file(&destination.temporary);
-        }
-        result
+        let mut temporary_guard = crate::fs::TempFileGuard::new(&destination.temporary);
+        crate::fs::write_durable_temp_file(
+            &destination.temporary,
+            &bytes,
+            "temporary session snapshot",
+            crate::fs::DurableTempFileMode::Truncate,
+        )?;
+        fs::rename(&destination.temporary, destination.target)?;
+        temporary_guard.disarm();
+        crate::fs::sync_directory(destination.parent)
     }
 }
 
@@ -666,11 +661,7 @@ pub enum SnapshotValidationError {
 
 #[must_use]
 pub fn is_valid_session_id(id: &str) -> bool {
-    !id.is_empty()
-        && id != "."
-        && id != ".."
-        && !id.contains(['/', '\\', '\0'])
-        && !id.contains("..")
+    !id.is_empty() && id != "." && !id.contains(['/', '\\', '\0']) && !id.contains("..")
 }
 
 /// Checks that a persisted session snapshot satisfies its invariants.

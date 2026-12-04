@@ -74,20 +74,16 @@ impl CredentialKey {
             Err(error) => return Err(error),
         }
         let temporary = directory.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
-        let result = (|| {
-            crate::fs::write_durable_temp_file(
-                &temporary,
-                self.encode().as_bytes(),
-                "session credential key",
-                crate::fs::DurableTempFileMode::CreateNew,
-            )?;
-            std::fs::rename(&temporary, directory.join(format!("{id}.key")))?;
-            crate::fs::sync_directory(&directory)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&temporary);
-        }
-        result
+        let mut temporary_guard = crate::fs::TempFileGuard::new(&temporary);
+        crate::fs::write_durable_temp_file(
+            &temporary,
+            self.encode().as_bytes(),
+            "session credential key",
+            crate::fs::DurableTempFileMode::CreateNew,
+        )?;
+        std::fs::rename(&temporary, directory.join(format!("{id}.key")))?;
+        temporary_guard.disarm();
+        crate::fs::sync_directory(&directory)
     }
 }
 
@@ -224,38 +220,50 @@ impl SavedCredentials {
         legacy_config_key: impl FnOnce() -> io::Result<CredentialKey>,
     ) -> io::Result<CredentialKey> {
         let directory = CredentialKey::session_key_directory();
-        let key = if let Some(envelope) = self.email.strip_prefix(SESSION_CREDENTIAL_VERSION_PREFIX)
-        {
+        if let Some(envelope) = self.email.strip_prefix(SESSION_CREDENTIAL_VERSION_PREFIX) {
             let (id, _) = envelope.split_once(':').ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
                     "invalid session credential envelope",
                 )
             })?;
-            match CredentialKey::load_session_key(&directory, id) {
-                Ok(key) => key,
+            let (key, needs_persist) = match CredentialKey::load_session_key(&directory, id) {
+                Ok(key) => (key, false),
                 // Recover a missing archive only from the exact original key;
                 // decrypt_with_key below verifies its identity as well as GCM.
-                Err(error) if error.kind() == io::ErrorKind::NotFound => legacy_config_key()?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    (legacy_config_key()?, true)
+                }
                 Err(error) => return Err(error),
+            };
+            if self.decrypt_with_key(&key).is_none() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "failed to decrypt session credentials",
+                ));
             }
-        } else {
-            let archived = std::fs::read_dir(&directory).ok().and_then(|entries| {
-                entries.filter_map(Result::ok).find_map(|entry| {
-                    let path = entry.path();
-                    if path.extension()?.to_str()? != "key" {
-                        return None;
-                    }
-                    let id = path.file_stem()?.to_str()?;
-                    let key = CredentialKey::load_session_key(&directory, id).ok()?;
-                    self.decrypt_with_key(&key).map(|_| key)
-                })
-            });
-            match archived {
-                Some(key) => key,
-                None => legacy_config_key()?,
+            if needs_persist {
+                key.persist_for_sessions()?;
             }
-        };
+            return Ok(key);
+        }
+
+        let archived = std::fs::read_dir(&directory).ok().and_then(|entries| {
+            entries.filter_map(Result::ok).find_map(|entry| {
+                let path = entry.path();
+                if path.extension()?.to_str()? != "key" {
+                    return None;
+                }
+                let id = path.file_stem()?.to_str()?;
+                let key = CredentialKey::load_session_key(&directory, id).ok()?;
+                self.decrypt_with_key(&key).map(|_| key)
+            })
+        });
+        if let Some(key) = archived {
+            return Ok(key);
+        }
+
+        let key = legacy_config_key()?;
         if self.decrypt_with_key(&key).is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,

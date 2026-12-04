@@ -206,45 +206,48 @@ fn mutate_file_with_session_recompute<F>(
     file_id: &FileId,
     recompute_session: bool,
     mutation: F,
-) where
-    F: FnOnce(&mut FileState),
+) -> bool
+where
+    F: FnOnce(&mut FileState) -> bool,
 {
-    let delta = state.files.get_mut(file_id).map(|file| {
+    let delta = state.files.get_mut(file_id).and_then(|file| {
         let before = FileDerivedState::from(&*file);
-        mutation(file);
+        if !mutation(file) {
+            return None;
+        }
         let after = FileDerivedState::from(&*file);
-        (before, after)
+        Some((before, after))
     });
-    if let Some((before, after)) = delta {
-        derived::apply_file_change(state, before, after, recompute_session);
-    }
+    let Some((before, after)) = delta else {
+        return false;
+    };
+    derived::apply_file_change(state, before, after, recompute_session);
+    true
 }
 
-fn mutate_file<F>(state: &mut DownloadState, file_id: &FileId, mutation: F)
+fn mutate_file<F>(state: &mut DownloadState, file_id: &FileId, mutation: F) -> bool
 where
-    F: FnOnce(&mut FileState),
+    F: FnOnce(&mut FileState) -> bool,
 {
-    mutate_file_with_session_recompute(state, file_id, true, mutation);
+    mutate_file_with_session_recompute(state, file_id, true, mutation)
 }
 
 fn complete_file(state: &mut DownloadState, file_id: &FileId) {
-    if state
-        .files
-        .get(file_id)
-        .is_some_and(|file| !file.lifecycle.is_terminal())
-    {
-        mutate_file(state, file_id, |file| {
-            let restore_network_bytes = match file.lifecycle {
-                FileLifecycle::Verifying {
-                    origin_complete: true,
-                    restore_downloaded_network_bytes,
-                } => Some(restore_downloaded_network_bytes),
-                _ => None,
-            };
-            file.lifecycle = FileLifecycle::Complete;
-            normalize_completed_file_progress(&mut file.progress, restore_network_bytes, file.size);
-        });
-    }
+    mutate_file(state, file_id, |file| {
+        if file.lifecycle.is_terminal() {
+            return false;
+        }
+        let restore_network_bytes = match file.lifecycle {
+            FileLifecycle::Verifying {
+                origin_complete: true,
+                restore_downloaded_network_bytes,
+            } => Some(restore_downloaded_network_bytes),
+            _ => None,
+        };
+        file.lifecycle = FileLifecycle::Complete;
+        normalize_completed_file_progress(&mut file.progress, restore_network_bytes, file.size);
+        true
+    });
 }
 
 fn insert_file_state_with_session_recompute(
@@ -310,96 +313,93 @@ fn reduce_impl(
                 state.track_url(package.source_url.clone());
             }
             if package.files.is_empty() {
-                handle_empty_package_resolution(state, &package, &mut effects, persist_session);
-                return effects;
-            }
-            let incoming_package_id = package.id;
-            let mut reassigned_progress = PackageProgressState::default();
-            let mut reordered_files = false;
-            let previous_package = state
-                .packages
-                .iter()
-                .find(|(_, existing)| existing.key == package.key)
-                .map(|(id, existing)| {
-                    let preserve_display_name = existing.display_name != existing.key.as_str()
-                        && package.display_name == package.source_url;
-                    (
-                        *id,
-                        preserve_display_name.then(|| existing.display_name.clone()),
-                    )
-                });
-
-            if let Some((previous_package_id, _)) = previous_package.as_ref()
-                && previous_package_id != &incoming_package_id
-                && let Some(previous_state) = state.packages.shift_remove(previous_package_id)
-            {
-                reordered_files = previous_state.progress.file_count() > 0;
-                for file in state.files.values_mut() {
-                    if file.package_id == *previous_package_id {
-                        PackageProgressBucket::from_lifecycle(&file.lifecycle)
-                            .add_to(&mut reassigned_progress);
-                        file.package_id = incoming_package_id;
-                    }
-                }
-            }
-
-            let existing_display_name = previous_package.and_then(|(_, preserved)| preserved);
-            let keep_existing_name = existing_display_name.is_some();
-            let package_display_name = existing_display_name.unwrap_or(package.display_name);
-
-            let mut package_error = package
-                .collision
-                .as_ref()
-                .map(|collision| format!("path collision on {}", collision.file_id));
-            match state.packages.entry(incoming_package_id) {
-                indexmap::map::Entry::Occupied(mut entry) => {
-                    let package_entry = entry.get_mut();
-                    package_entry.key = package.key;
-                    if !keep_existing_name {
-                        package_entry.display_name = package_display_name;
-                    }
-                    package_entry.progress.merge(reassigned_progress);
-                }
-                indexmap::map::Entry::Vacant(entry) => {
-                    entry.insert(PackageState {
-                        id: incoming_package_id,
-                        key: package.key,
-                        display_name: package_display_name,
-                        progress: reassigned_progress,
-                        error: None,
+                handle_empty_package_resolution(state, &package, &mut effects);
+            } else {
+                let incoming_package_id = package.id;
+                let mut reassigned_progress = PackageProgressState::default();
+                let mut reordered_files = false;
+                let previous_package = state
+                    .packages
+                    .iter()
+                    .find(|(_, existing)| existing.key == package.key)
+                    .map(|(id, existing)| {
+                        let preserve_display_name = existing.display_name != existing.key.as_str()
+                            && package.display_name == package.source_url;
+                        (*id, preserve_display_name)
                     });
+
+                let mut preserved_display_name = None;
+                if let Some((previous_package_id, preserve_display_name)) = previous_package
+                    && previous_package_id != incoming_package_id
+                    && let Some(previous_state) = state.packages.shift_remove(&previous_package_id)
+                {
+                    reordered_files = previous_state.progress.file_count() > 0;
+                    if preserve_display_name {
+                        preserved_display_name = Some(previous_state.display_name);
+                    }
+                    for file in state.files.values_mut() {
+                        if file.package_id == previous_package_id {
+                            PackageProgressBucket::from_lifecycle(&file.lifecycle)
+                                .add_to(&mut reassigned_progress);
+                            file.package_id = incoming_package_id;
+                        }
+                    }
                 }
-            }
 
-            if let Some(collision) = package.collision.as_ref() {
-                effects.push(collision_status_effect(collision));
-            }
+                let keep_existing_name = previous_package.is_some_and(|(_, preserve)| preserve);
+                let package_display_name = preserved_display_name.unwrap_or(package.display_name);
 
-            for resolved in package.files {
-                let existing_package_id = state
-                    .files
-                    .get(&resolved.file_id)
-                    .map(|existing| existing.package_id);
-                match existing_package_id {
-                    Some(existing_package_id) if existing_package_id != incoming_package_id => {
+                let mut package_error = package
+                    .collision
+                    .as_ref()
+                    .map(|collision| format!("path collision on {}", collision.file_id));
+                match state.packages.entry(incoming_package_id) {
+                    indexmap::map::Entry::Occupied(mut entry) => {
+                        let package_entry = entry.get_mut();
+                        package_entry.key = package.key;
+                        if !keep_existing_name {
+                            package_entry.display_name = package_display_name;
+                        }
+                        package_entry.progress.merge(reassigned_progress);
+                    }
+                    indexmap::map::Entry::Vacant(entry) => {
+                        entry.insert(PackageState {
+                            id: incoming_package_id,
+                            key: package.key,
+                            display_name: package_display_name,
+                            progress: reassigned_progress,
+                            error: None,
+                        });
+                    }
+                }
+
+                if let Some(collision) = package.collision.as_ref() {
+                    effects.push(collision_status_effect(collision));
+                }
+
+                for resolved in package.files {
+                    let mut collided_package_id = None;
+                    let found_existing = mutate_file_with_session_recompute(
+                        state,
+                        &resolved.file_id,
+                        false,
+                        |file| {
+                            if file.package_id != incoming_package_id {
+                                collided_package_id = Some(file.package_id);
+                                return false;
+                            }
+                            file.source_url.clone_from(&package.source_url);
+                            file.path.clone_from(&resolved.path);
+                            file.size = resolved.size;
+                            true
+                        },
+                    );
+                    if let Some(existing_package_id) = collided_package_id {
                         package_error = Some(format!(
                             "path collision on {} with package {}",
                             resolved.file_id, existing_package_id
                         ));
-                    }
-                    Some(_) => {
-                        mutate_file_with_session_recompute(
-                            state,
-                            &resolved.file_id,
-                            false,
-                            |file| {
-                                file.source_url.clone_from(&package.source_url);
-                                file.path = resolved.path;
-                                file.size = resolved.size;
-                            },
-                        );
-                    }
-                    None => {
+                    } else if !found_existing {
                         let file = FileState {
                             id: resolved.file_id,
                             package_id: incoming_package_id,
@@ -413,59 +413,53 @@ fn reduce_impl(
                         insert_file_state_with_session_recompute(state, file, false);
                     }
                 }
+                if let Some(package_entry) = state.packages.get_mut(&incoming_package_id) {
+                    package_entry.error = package_error;
+                }
+                if reordered_files {
+                    state.reorder_files_by_package_order();
+                }
+                recompute_session_status(state);
             }
-            if let Some(package_entry) = state.packages.get_mut(&incoming_package_id) {
-                package_entry.error = package_error;
-            }
-            if reordered_files {
-                state.reorder_files_by_package_order();
-            }
-            recompute_session_status(state);
         }
         CoreEvent::FileQueued { file_id } => {
-            if state
-                .files
-                .get(&file_id)
-                .is_some_and(|file| !file.lifecycle.is_terminal())
-            {
-                mutate_file(state, &file_id, |file| {
-                    file.lifecycle = FileLifecycle::Queued;
-                });
-            }
+            mutate_file(state, &file_id, |file| {
+                if file.lifecycle.is_terminal() {
+                    return false;
+                }
+                file.lifecycle = FileLifecycle::Queued;
+                true
+            });
         }
         CoreEvent::FileStarted { file_id, size } => {
-            if state
-                .files
-                .get(&file_id)
-                .is_some_and(|file| !file.lifecycle.is_terminal())
-            {
-                mutate_file(state, &file_id, |file| {
-                    file.size = size;
-                    file.lifecycle = FileLifecycle::Downloading;
-                    file.progress = FileProgressState::default();
-                    file.accounting = FileAccounting::CurrentRun;
-                });
-            }
+            mutate_file(state, &file_id, |file| {
+                if file.lifecycle.is_terminal() {
+                    return false;
+                }
+                file.size = size;
+                file.lifecycle = FileLifecycle::Downloading;
+                file.progress = FileProgressState::default();
+                file.accounting = FileAccounting::CurrentRun;
+                true
+            });
         }
         CoreEvent::FileResumeStarted { file_id, size } => {
-            if state
-                .files
-                .get(&file_id)
-                .is_some_and(|file| !file.lifecycle.is_terminal())
-            {
-                mutate_file(state, &file_id, |file| {
-                    let preserved_verified = file.progress.verified_existing_bytes.min(size);
-                    let preserved_visible = file.progress.visible_completed_bytes.min(size);
-                    file.size = size;
-                    file.lifecycle = FileLifecycle::Downloading;
-                    file.progress = FileProgressState {
-                        verified_existing_bytes: preserved_verified,
-                        downloaded_network_bytes: 0,
-                        visible_completed_bytes: preserved_visible,
-                    };
-                    file.accounting = FileAccounting::CurrentRun;
-                });
-            }
+            mutate_file(state, &file_id, |file| {
+                if file.lifecycle.is_terminal() {
+                    return false;
+                }
+                let preserved_verified = file.progress.verified_existing_bytes.min(size);
+                let preserved_visible = file.progress.visible_completed_bytes.min(size);
+                file.size = size;
+                file.lifecycle = FileLifecycle::Downloading;
+                file.progress = FileProgressState {
+                    verified_existing_bytes: preserved_verified,
+                    downloaded_network_bytes: 0,
+                    visible_completed_bytes: preserved_visible,
+                };
+                file.accounting = FileAccounting::CurrentRun;
+                true
+            });
         }
         CoreEvent::FileProgress {
             file_id,
@@ -473,49 +467,21 @@ fn reduce_impl(
             network_bytes_delta,
         } => {
             mutate_file(state, &file_id, |file| {
-                if match file.lifecycle {
-                    FileLifecycle::Downloading
-                    | FileLifecycle::Queued
-                    | FileLifecycle::Verifying {
-                        origin_complete: false,
-                        ..
-                    } => true,
-                    FileLifecycle::Planned
-                    | FileLifecycle::Complete
-                    | FileLifecycle::Failed { .. }
-                    | FileLifecycle::Verifying {
-                        origin_complete: true,
-                        ..
-                    } => false,
-                } {
-                    file.progress.visible_completed_bytes = file
-                        .progress
-                        .visible_completed_bytes
-                        .saturating_add(total_bytes_delta)
-                        .min(file.size);
-                    file.progress.downloaded_network_bytes = file
-                        .progress
-                        .downloaded_network_bytes
-                        .saturating_add(network_bytes_delta)
-                        .min(file.size);
-                    if match file.lifecycle {
-                        FileLifecycle::Queued
-                        | FileLifecycle::Verifying {
-                            origin_complete: false,
-                            ..
-                        } => true,
-                        FileLifecycle::Planned
-                        | FileLifecycle::Downloading
-                        | FileLifecycle::Complete
-                        | FileLifecycle::Failed { .. }
-                        | FileLifecycle::Verifying {
-                            origin_complete: true,
-                            ..
-                        } => false,
-                    } {
-                        file.lifecycle = FileLifecycle::Downloading;
-                    }
+                if !file.lifecycle.accepts_progress_update() {
+                    return false;
                 }
+                file.progress.visible_completed_bytes = file
+                    .progress
+                    .visible_completed_bytes
+                    .saturating_add(total_bytes_delta)
+                    .min(file.size);
+                file.progress.downloaded_network_bytes = file
+                    .progress
+                    .downloaded_network_bytes
+                    .saturating_add(network_bytes_delta)
+                    .min(file.size);
+                file.lifecycle = FileLifecycle::Downloading;
+                true
             });
         }
         CoreEvent::FileVerificationStarted { file_id } => {
@@ -543,83 +509,79 @@ fn reduce_impl(
                     downloaded_network_bytes: 0,
                     visible_completed_bytes: 0,
                 };
+                true
             });
         }
         CoreEvent::FileVerificationProgress {
             file_id,
             bytes_delta,
         } => {
-            if state
-                .files
-                .get(&file_id)
-                .is_some_and(|file| file.lifecycle.is_verifying())
-            {
-                mutate_file(state, &file_id, |file| {
-                    file.progress.visible_completed_bytes = file
-                        .progress
-                        .visible_completed_bytes
-                        .saturating_add(bytes_delta)
-                        .min(file.size);
-                });
-            }
+            mutate_file(state, &file_id, |file| {
+                if !file.lifecycle.is_verifying() {
+                    return false;
+                }
+                file.progress.visible_completed_bytes = file
+                    .progress
+                    .visible_completed_bytes
+                    .saturating_add(bytes_delta)
+                    .min(file.size);
+                true
+            });
         }
         CoreEvent::FileReuseDetected {
             file_id,
             reused_bytes,
             reused_chunks: _,
         } => {
-            if state
-                .files
-                .get(&file_id)
-                .is_some_and(|file| !file.lifecycle.is_terminal())
-            {
-                mutate_file(state, &file_id, |file| {
-                    file.progress.verified_existing_bytes = file
-                        .progress
+            mutate_file(state, &file_id, |file| {
+                if file.lifecycle.is_terminal() {
+                    return false;
+                }
+                file.progress.verified_existing_bytes = file
+                    .progress
+                    .verified_existing_bytes
+                    .saturating_add(reused_bytes)
+                    .min(file.size);
+                file.progress.visible_completed_bytes = file.progress.visible_completed_bytes.max(
+                    file.progress
                         .verified_existing_bytes
-                        .saturating_add(reused_bytes)
-                        .min(file.size);
-                    file.progress.visible_completed_bytes =
-                        file.progress.visible_completed_bytes.max(
-                            file.progress
-                                .verified_existing_bytes
-                                .saturating_add(file.progress.downloaded_network_bytes)
-                                .min(file.size),
-                        );
-                });
-            }
+                        .saturating_add(file.progress.downloaded_network_bytes)
+                        .min(file.size),
+                );
+                true
+            });
         }
         CoreEvent::FileResumeReverified {
             file_id,
             verified_bytes,
             verified_chunks: _,
         } => {
-            if state
-                .files
-                .get(&file_id)
-                .is_some_and(|file| !file.lifecycle.is_terminal())
-            {
-                mutate_file(state, &file_id, |file| {
-                    let verified = verified_bytes.min(file.size);
-                    file.progress.verified_existing_bytes = verified;
-                    file.progress.visible_completed_bytes = verified;
-                    file.progress.downloaded_network_bytes = 0;
-                });
-            }
+            mutate_file(state, &file_id, |file| {
+                if file.lifecycle.is_terminal() {
+                    return false;
+                }
+                let verified = verified_bytes.min(file.size);
+                file.progress.verified_existing_bytes = verified;
+                file.progress.visible_completed_bytes = verified;
+                file.progress.downloaded_network_bytes = 0;
+                true
+            });
         }
         CoreEvent::FileCompleted { file_id } | CoreEvent::FileVerificationCompleted { file_id } => {
             complete_file(state, &file_id);
         }
         CoreEvent::FileFailed { file_id, message } => {
             mutate_file(state, &file_id, |file| {
-                if !file.lifecycle.is_terminal() {
-                    file.lifecycle = FileLifecycle::Failed { message };
+                if file.lifecycle.is_terminal() {
+                    return false;
                 }
+                file.lifecycle = FileLifecycle::Failed { message };
+                true
             });
         }
         CoreEvent::FileCancelled { file_id } => {
             mutate_file(state, &file_id, |file| match file.lifecycle {
-                FileLifecycle::Complete | FileLifecycle::Failed { .. } => {}
+                FileLifecycle::Complete | FileLifecycle::Failed { .. } => false,
                 FileLifecycle::Verifying {
                     origin_complete: true,
                     restore_downloaded_network_bytes,
@@ -630,19 +592,15 @@ fn reduce_impl(
                         Some(restore_downloaded_network_bytes),
                         file.size,
                     );
+                    true
                 }
                 FileLifecycle::Verifying {
                     origin_complete: false,
                     ..
-                } => {
-                    file.lifecycle = FileLifecycle::Queued;
-                    if file.progress.visible_completed_bytes == 0 {
-                        file.progress.visible_completed_bytes =
-                            file.progress.verified_existing_bytes.min(file.size);
-                        file.progress.downloaded_network_bytes = 0;
-                    }
                 }
-                FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Downloading => {
+                | FileLifecycle::Planned
+                | FileLifecycle::Queued
+                | FileLifecycle::Downloading => {
                     let was_downloading = file.lifecycle.is_downloading();
                     file.lifecycle = FileLifecycle::Queued;
                     if !was_downloading && file.progress.visible_completed_bytes == 0 {
@@ -650,6 +608,7 @@ fn reduce_impl(
                             file.progress.verified_existing_bytes.min(file.size);
                         file.progress.downloaded_network_bytes = 0;
                     }
+                    true
                 }
             });
         }
@@ -706,41 +665,38 @@ fn reduce_impl(
             }
         }
         CoreEvent::FileRetryRequested { file_id } => {
-            if state
-                .files
-                .get(&file_id)
-                .is_some_and(|file| file.lifecycle.is_failed())
-            {
-                mutate_file(state, &file_id, |file| {
-                    file.lifecycle = FileLifecycle::Queued;
-                    file.accounting = FileAccounting::CurrentRun;
-                    file.progress.visible_completed_bytes = 0;
-                    file.progress.downloaded_network_bytes = 0;
-                    file.progress.verified_existing_bytes = 0;
-                    effects.push(CoreEffect::DeleteResumeArtifacts {
-                        path: file.path.clone(),
-                    });
-                    effects.push(CoreEffect::EnqueueFileDownload {
-                        file_id: file_id.clone(),
-                    });
-                });
-            }
-        }
-        CoreEvent::FileResetRequested { file_id } => {
-            mutate_file(state, &file_id, |file| {
+            let mut delete_path = None;
+            if mutate_file(state, &file_id, |file| {
+                if !file.lifecycle.is_failed() {
+                    return false;
+                }
                 file.lifecycle = FileLifecycle::Queued;
                 file.accounting = FileAccounting::CurrentRun;
                 file.progress = FileProgressState::default();
-                effects.push(CoreEffect::DeleteOutputArtifacts {
-                    path: file.path.clone(),
-                });
-                effects.push(CoreEffect::DeleteResumeArtifacts {
-                    path: file.path.clone(),
-                });
-                effects.push(CoreEffect::EnqueueFileDownload {
-                    file_id: file_id.clone(),
-                });
-            });
+                delete_path = Some(file.path.clone());
+                true
+            }) {
+                if let Some(path) = delete_path {
+                    effects.push(CoreEffect::DeleteResumeArtifacts { path });
+                }
+                effects.push(CoreEffect::EnqueueFileDownload { file_id });
+            }
+        }
+        CoreEvent::FileResetRequested { file_id } => {
+            let mut delete_path = None;
+            if mutate_file(state, &file_id, |file| {
+                file.lifecycle = FileLifecycle::Queued;
+                file.accounting = FileAccounting::CurrentRun;
+                file.progress = FileProgressState::default();
+                delete_path = Some(file.path.clone());
+                true
+            }) {
+                if let Some(path) = delete_path {
+                    effects.push(CoreEffect::DeleteOutputArtifacts { path: path.clone() });
+                    effects.push(CoreEffect::DeleteResumeArtifacts { path });
+                }
+                effects.push(CoreEffect::EnqueueFileDownload { file_id });
+            }
         }
         CoreEvent::PackageMoveRequested { package_id, delta } => {
             let _ = state.move_package_by(&package_id, delta);
@@ -772,8 +728,7 @@ fn reduce_impl(
 fn handle_empty_package_resolution(
     state: &mut DownloadState,
     package: &ResolvedPackage,
-    effects: &mut SmallVec<[CoreEffect; 2]>,
-    persist_session: bool,
+    effects: &mut CoreEffects,
 ) {
     if let Some(collision) = package.collision.as_ref() {
         effects.push(collision_status_effect(collision));
@@ -783,34 +738,32 @@ fn handle_empty_package_resolution(
         .iter()
         .filter_map(|(id, existing)| (existing.key == package.key).then_some(*id))
         .collect();
-    if !removed_package_ids.is_empty() {
+    if removed_package_ids.is_empty() {
+        remove_unreferenced_source_url(state, &package.source_url);
+        recompute_session_status(state);
+    } else {
         state
             .packages
             .retain(|_, existing| existing.key != package.key);
         let mut removed_source_urls = std::collections::HashSet::new();
-        state.files.retain(|file_id, file| {
+        let mut remaining_files = FileStateIndex::default();
+        for (file_id, file) in std::mem::take(&mut state.files) {
             if removed_package_ids.contains(&file.package_id) {
-                if state.selection.as_ref() == Some(file_id) {
+                if state.selection.as_ref() == Some(&file_id) {
                     state.selection = None;
                 }
-                removed_source_urls.insert(file.source_url.clone());
-                false
+                removed_source_urls.insert(file.source_url);
             } else {
-                true
+                remaining_files.insert(file_id, file);
             }
-        });
+        }
+        state.files = remaining_files;
         for source_url in removed_source_urls {
             remove_unreferenced_source_url(state, &source_url);
         }
+        remove_unreferenced_source_url(state, &package.source_url);
         recompute_derived(state);
     }
-    remove_unreferenced_source_url(state, &package.source_url);
-    recompute_session_status(state);
-    if persist_session {
-        effects.push(CoreEffect::PersistSession(snapshot_from_state(state)));
-    }
-    effects.push(CoreEffect::PublishViewSnapshot);
-    maybe_debug_assert_invariants(state);
 }
 
 pub fn reduce(state: &mut DownloadState, event: CoreEvent) -> CoreEffects {
@@ -825,13 +778,14 @@ pub(crate) fn reduce_without_session_persist(
     reduce_impl(state, event, false)
 }
 
-pub(crate) fn rebuild_derived_state(state: &mut DownloadState) {
-    recompute_derived(state);
-}
+pub(crate) use derived::recompute_derived as rebuild_derived_state;
 
 #[cfg(debug_assertions)]
 fn debug_assert_invariants(state: &DownloadState) {
-    let mut package_keys = std::collections::HashSet::new();
+    let mut package_keys = std::collections::HashSet::<
+        &crate::core::model::PackageKey,
+        rustc_hash::FxBuildHasher,
+    >::with_hasher(rustc_hash::FxBuildHasher);
     let package_positions = state
         .packages
         .keys()
@@ -846,7 +800,7 @@ fn debug_assert_invariants(state: &DownloadState) {
             package_id, &package.id,
             "package map key must equal package.id"
         );
-        let package_key_is_unique = package_keys.insert(package.key.clone());
+        let package_key_is_unique = package_keys.insert(&package.key);
         debug_assert!(
             package_key_is_unique,
             "only one package may exist per package key"

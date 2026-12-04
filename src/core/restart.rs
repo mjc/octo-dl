@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -6,6 +7,7 @@ use crate::core::model::{
     FileStateIndex, PackageProgressState, PackageState, PackageStateIndex, SessionMeta, UrlId,
 };
 use crate::core::session::SessionSnapshot;
+#[cfg(test)]
 use chrono::Utc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,32 +65,28 @@ where
     let mut snapshot = FilesystemSnapshot::default();
     let mut seen = HashSet::<String>::new();
     for raw_path in paths {
-        let relative_or_direct_path = raw_path.as_ref().to_string();
-        if !seen.insert(relative_or_direct_path.clone()) {
+        let raw_path = raw_path.as_ref();
+        if seen.contains(raw_path) {
             continue;
         }
+        seen.insert(raw_path.to_owned());
         let path = match root {
-            Some(root) if !Path::new(&relative_or_direct_path).is_absolute() => {
-                match crate::download::resolve_output_path_under_root(
-                    root,
-                    &relative_or_direct_path,
-                ) {
-                    Ok(path) => path,
+            Some(root) if !Path::new(raw_path).is_absolute() => {
+                match crate::download::resolve_output_path_under_root(root, raw_path) {
+                    Ok(path) => Cow::Owned(path),
                     Err(error) => {
-                        log::warn!(
-                            "Skipping unsafe restart path {relative_or_direct_path}: {error}"
-                        );
+                        log::warn!("Skipping unsafe restart path {raw_path}: {error}");
                         continue;
                     }
                 }
             }
-            _ => Path::new(&relative_or_direct_path).to_path_buf(),
+            _ => Cow::Borrowed(Path::new(raw_path)),
         };
         if let Ok(metadata) = std::fs::metadata(&path)
             && metadata.is_file()
         {
             snapshot.complete_files.push(FilesystemFile {
-                path: relative_or_direct_path,
+                path: raw_path.to_owned(),
                 size: metadata.len(),
             });
             continue;
@@ -105,7 +103,7 @@ where
                 None
             };
             snapshot.partial_files.push(PartialFileSnapshot {
-                path: relative_or_direct_path,
+                path: raw_path.to_owned(),
                 bytes: metadata.len(),
                 resume_sidecar_bytes,
             });
@@ -164,22 +162,7 @@ pub fn reconcile_restart(
             urls,
             packages,
         ),
-        None => (
-            SessionMeta {
-                session_id: crate::core::SessionId::new_v4(),
-                created: Utc::now(),
-                status: crate::core::model::SessionRunStatus::InProgress,
-                config: crate::config::DownloadConfig::default(),
-                credentials: crate::core::session::SavedCredentials::encrypt_with_key(
-                    "",
-                    "",
-                    None,
-                    &crate::config::CredentialKey::generate(),
-                ),
-            },
-            Vec::new(),
-            Vec::new(),
-        ),
+        None => (SessionMeta::new(), Vec::new(), Vec::new()),
     };
     let mut state = DownloadState::new(session_meta);
 
@@ -248,8 +231,6 @@ pub fn reconcile_restart(
                     file.progress.visible_completed_bytes = file.size;
                     file.accounting = FileAccounting::Preexisting;
                     preexisting_complete_file_ids.push(file.id.clone());
-                    files.insert(file.id.clone(), file);
-                    continue;
                 }
                 crate::download::InspectedLocalFile::Partial {
                     existing_partial_bytes,

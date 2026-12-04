@@ -6,13 +6,22 @@ use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use octo_dl::cli_flags::{CLI_BARE_FLAGS, CLI_VALUE_FLAGS, takes_value};
+use octo_dl::cli_flags::{CLI_BARE_FLAGS, CLI_VALUE_FLAGS};
 use octo_dl::config::ApiKey;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UiMode {
     Headless,
     Tui,
+}
+
+impl UiMode {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Headless => "headless",
+            Self::Tui => "tui",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,23 +53,6 @@ enum StartupPlan {
         config_path: Option<PathBuf>,
         api_key: Option<ApiKey>,
     },
-}
-
-/// Returns true if `args` contains positional arguments (URLs, DLC paths, etc.)
-/// as opposed to just flags and their values.
-fn has_positional_args(args: &[String]) -> bool {
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        if takes_value(arg) {
-            i += 2; // skip flag + its value
-        } else if arg.starts_with('-') {
-            i += 1; // skip bare flag
-        } else {
-            return true; // positional arg found
-        }
-    }
-    false
 }
 
 fn print_usage() {
@@ -119,7 +111,7 @@ fn help_requested(args: &[String]) -> bool {
 const fn startup_log_mode(options: &RuntimeOptions) -> Option<&'static str> {
     match options.ui {
         Some(UiMode::Tui) => None,
-        Some(UiMode::Headless) => Some("headless"),
+        Some(UiMode::Headless) => Some(UiMode::Headless.as_str()),
         None => Some("cli"),
     }
 }
@@ -202,10 +194,7 @@ fn set_ui_mode(options: &mut RuntimeOptions, mode: UiMode, flag: &str) -> Result
     match options.ui {
         Some(existing) if existing != mode => Err(format!(
             "{flag} conflicts with previously selected mode {}; choose one of --tui, --headless, or --ui",
-            match existing {
-                UiMode::Headless => "headless",
-                UiMode::Tui => "tui",
-            }
+            existing.as_str()
         )),
         _ => {
             options.ui = Some(mode);
@@ -214,24 +203,27 @@ fn set_ui_mode(options: &mut RuntimeOptions, mode: UiMode, flag: &str) -> Result
     }
 }
 
+fn next_flag_value<'a>(
+    iter: &mut std::slice::Iter<'a, String>,
+    message: &str,
+) -> Result<&'a String, String> {
+    iter.next().ok_or_else(|| message.to_string())
+}
+
 fn parse_runtime_options(args: &[String]) -> Result<RuntimeOptions, String> {
     let mut options = RuntimeOptions::default();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
             "--tui" => set_ui_mode(&mut options, UiMode::Tui, "--tui")?,
             "--headless" => set_ui_mode(&mut options, UiMode::Headless, "--headless")?,
             "--api" | "--web" => {
                 return Err(format!(
-                    "{} has been removed; use --headless/--tui or --ui headless|tui, plus --tui-listen/--tui-attach",
-                    args[i]
+                    "{arg} has been removed; use --headless/--tui or --ui headless|tui, plus --tui-listen/--tui-attach"
                 ));
             }
             "--ui" => {
-                i += 1;
-                let Some(value) = args.get(i) else {
-                    return Err("--ui requires headless or tui".to_string());
-                };
+                let value = next_flag_value(&mut iter, "--ui requires headless or tui")?;
                 let mode = match value.as_str() {
                     "headless" => UiMode::Headless,
                     "tui" => UiMode::Tui,
@@ -240,44 +232,29 @@ fn parse_runtime_options(args: &[String]) -> Result<RuntimeOptions, String> {
                 set_ui_mode(&mut options, mode, "--ui")?;
             }
             "--tui-listen" => {
-                i += 1;
-                let Some(value) = args.get(i) else {
-                    return Err("--tui-listen requires IP:PORT".to_string());
-                };
-                options.tui_listen = Some(value.clone());
+                options.tui_listen =
+                    Some(next_flag_value(&mut iter, "--tui-listen requires IP:PORT")?.clone());
             }
             "--tui-attach" => {
-                i += 1;
-                let Some(value) = args.get(i) else {
-                    return Err("--tui-attach requires IP:PORT".to_string());
-                };
-                options.tui_attach = Some(value.clone());
+                options.tui_attach =
+                    Some(next_flag_value(&mut iter, "--tui-attach requires IP:PORT")?.clone());
             }
             "--api-key" => {
-                i += 1;
-                let Some(value) = args.get(i) else {
-                    return Err("--api-key requires a value".to_string());
-                };
+                let value = next_flag_value(&mut iter, "--api-key requires a value")?;
                 options.api_key =
-                    Some(ApiKey::new(value.clone()).map_err(|error| error.to_string())?);
+                    Some(ApiKey::new(value.as_str()).map_err(|error| error.to_string())?);
             }
             "--host" => {
-                i += 1;
-                let Some(value) = args.get(i) else {
-                    return Err("--host requires a value".to_string());
-                };
-                options.host = Some(value.clone());
+                options.host = Some(next_flag_value(&mut iter, "--host requires a value")?.clone());
             }
             "--config" => {
-                i += 1;
-                let Some(value) = args.get(i) else {
-                    return Err("--config requires a path".to_string());
-                };
-                options.config_path = Some(PathBuf::from(value));
+                options.config_path = Some(PathBuf::from(next_flag_value(
+                    &mut iter,
+                    "--config requires a path",
+                )?));
             }
             flag if CLI_VALUE_FLAGS.contains(&flag) => {
-                i += 1;
-                if args.get(i).is_none() {
+                if iter.next().is_none() {
                     return Err(format!("{flag} requires a value"));
                 }
             }
@@ -285,7 +262,6 @@ fn parse_runtime_options(args: &[String]) -> Result<RuntimeOptions, String> {
             arg if arg.starts_with('-') => return Err(format!("unknown option {arg}")),
             _ => {}
         }
-        i += 1;
     }
 
     if options.tui_attach.is_some() {
@@ -419,8 +395,21 @@ fn open_private_file(path: &std::path::Path, truncate: bool) -> io::Result<File>
         options.mode(0o600);
     }
     let file = options.open(path)?;
-    set_owner_only_file_permissions(path)?;
+    set_owner_only_permissions_on_file(&file)?;
     Ok(file)
+}
+
+fn set_owner_only_permissions_on_file(file: &File) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+    }
+    Ok(())
 }
 
 fn set_owner_only_file_permissions(path: &std::path::Path) -> io::Result<()> {
@@ -480,11 +469,10 @@ fn load_attach_config_values(
     config_path: Option<&std::path::Path>,
     api_key: Option<ApiKey>,
 ) -> io::Result<octo_dl::tui::AttachConfig> {
-    if let Some(api_key) = api_key {
-        return Ok(octo_dl::tui::AttachConfig::from_api_key(Some(api_key)));
-    }
-
-    let api_key = octo_dl::tui::attach_api_key(config_path)?;
+    let api_key = match api_key {
+        Some(api_key) => Some(api_key),
+        None => octo_dl::tui::attach_api_key(config_path)?,
+    };
     Ok(octo_dl::tui::AttachConfig::from_api_key(api_key))
 }
 
@@ -573,14 +561,9 @@ async fn main() -> octo_dl::Result<()> {
             }
         }
         StartupPlan::Cli => {
-            // CLI mode — check if there are any positional args (URLs/DLC)
-            let has_positional = has_positional_args(&args);
-            if !has_positional && !args.iter().any(|a| a == "-r" || a == "--resume") {
-                // No URLs, no --resume, and not TUI/API — show help
-                if args.is_empty() {
-                    print_usage();
-                    std::process::exit(0);
-                }
+            if args.is_empty() {
+                print_usage();
+                std::process::exit(0);
             }
 
             #[cfg(feature = "cli")]
@@ -599,27 +582,6 @@ async fn main() -> octo_dl::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn positional_args_ignore_cli_flag_values() {
-        let args = vec![
-            "--ui".to_string(),
-            "headless".to_string(),
-            "--chunks".to_string(),
-            "4".to_string(),
-        ];
-        assert!(!has_positional_args(&args));
-    }
-
-    #[test]
-    fn positional_args_detect_url_after_global_flag_value() {
-        let args = vec![
-            "--host".to_string(),
-            "0.0.0.0".to_string(),
-            "https://mega.nz/file/test".to_string(),
-        ];
-        assert!(has_positional_args(&args));
-    }
 
     #[test]
     fn help_requested_matches_global_help_flags() {
@@ -740,7 +702,6 @@ mod tests {
             options.api_key.as_ref().map(ApiKey::expose_secret),
             Some("attach-secret")
         );
-        assert!(!has_positional_args(&args));
     }
 
     #[test]
