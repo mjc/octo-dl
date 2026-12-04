@@ -10,7 +10,10 @@ use super::resume_validation::{
     ResumeValidation, SidecarValidationInput, TrustedResumeChunkCandidate,
     mark_sidecar_source_if_trusted, should_emit_resume_validation_progress, trust_resume_candidate,
 };
-use super::verify::{REVALIDATION_BUFFER_BYTES, revalidation_buffer_len};
+use super::verify::{
+    ChunkMacError, REVALIDATION_BUFFER_BYTES, compute_chunk_mac_blocking, read_exact_at_std_file,
+    revalidation_buffer_len,
+};
 
 enum RevalidationProgressEvent {
     Chunk(u64),
@@ -71,27 +74,6 @@ impl RevalidationAccumulator {
     }
 }
 
-#[cfg(unix)]
-fn read_exact_at_std_file(
-    file: &std::fs::File,
-    offset: u64,
-    buf: &mut [u8],
-) -> std::io::Result<()> {
-    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
-}
-
-#[cfg(not(unix))]
-fn read_exact_at_std_file(
-    file: &mut std::fs::File,
-    offset: u64,
-    buf: &mut [u8],
-) -> std::io::Result<()> {
-    use std::io::{Read, Seek};
-
-    file.seek(std::io::SeekFrom::Start(offset))?;
-    file.read_exact(buf)
-}
-
 struct BlockingRevalidationTask {
     file: std::fs::File,
     boundaries: Vec<mega::MegaChunk>,
@@ -137,42 +119,38 @@ fn revalidate_candidates_blocking(
 
         let trusted = match boundaries.get(candidate.index) {
             None => false,
-            Some(boundary) => {
-                let mut mac = mega::MegaChunkMac::new(&aes_key, &aes_iv);
-                let mut offset = boundary.offset;
-                let end = boundary.offset.saturating_add(boundary.length);
-                let mut read_ok = true;
-
-                while offset < end {
-                    if cancellation_token
-                        .as_ref()
-                        .is_some_and(CancellationToken::is_cancelled)
-                    {
-                        return Err(Error::Cancelled);
-                    }
-                    let read_len = revalidation_buffer_len(end - offset);
-                    let read_buffer = &mut buffer[..read_len];
-                    #[cfg(unix)]
-                    let read_result = read_exact_at_std_file(&file, offset, read_buffer);
-                    #[cfg(not(unix))]
-                    let read_result = read_exact_at_std_file(&mut file, offset, read_buffer);
-                    if read_result.is_err() {
-                        read_ok = false;
-                        break;
-                    }
-                    mac.update(read_buffer);
-                    let read_len_u64 = u64::try_from(read_len).unwrap_or(0);
-                    if let Some(tx) = progress_tx.as_ref()
-                        && tx
-                            .blocking_send(RevalidationProgressEvent::Chunk(read_len_u64))
-                            .is_err()
-                    {
-                        return Err(Error::Cancelled);
-                    }
-                    offset = offset.saturating_add(read_len_u64);
+            Some(&boundary) => {
+                match compute_chunk_mac_blocking(
+                    boundary,
+                    &aes_key,
+                    aes_iv,
+                    &mut buffer,
+                    cancellation_token.as_ref(),
+                    |offset, read_buffer| {
+                        #[cfg(unix)]
+                        {
+                            read_exact_at_std_file(&file, offset, read_buffer)
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            read_exact_at_std_file(&mut file, offset, read_buffer)
+                        }
+                    },
+                    |read_len_u64| {
+                        if let Some(tx) = progress_tx.as_ref()
+                            && tx
+                                .blocking_send(RevalidationProgressEvent::Chunk(read_len_u64))
+                                .is_err()
+                        {
+                            return Err(ChunkMacError::Cancelled);
+                        }
+                        Ok(())
+                    },
+                ) {
+                    Ok(digest) => digest == candidate.expected_mac,
+                    Err(ChunkMacError::Cancelled) => return Err(Error::Cancelled),
+                    Err(ChunkMacError::Io(_)) => false,
                 }
-
-                read_ok && mac.finalize() == candidate.expected_mac
             }
         };
 

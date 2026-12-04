@@ -30,49 +30,45 @@ pub fn has_resume_sidecar(path: &str) -> bool {
     sidecar_path(path).exists()
 }
 
-pub(super) async fn remove_file_if_exists(path: &Path) -> io::Result<()> {
-    match tokio::fs::remove_file(path).await {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
-fn remove_file_if_exists_sync(path: &Path) -> io::Result<()> {
-    match std::fs::remove_file(path) {
+fn ignore_not_found(result: io::Result<()>) -> io::Result<()> {
+    match result {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
 }
 
-pub fn delete_output_artifact_sync(path: &str) -> io::Result<()> {
+fn ensure_not_reserved_output_path(path: &str) -> io::Result<()> {
     if has_reserved_artifact_name(Path::new(path)) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "reserved download artifact names cannot be output paths",
         ));
     }
+    Ok(())
+}
+
+pub(super) async fn remove_file_if_exists(path: &Path) -> io::Result<()> {
+    ignore_not_found(tokio::fs::remove_file(path).await)
+}
+
+fn remove_file_if_exists_sync(path: &Path) -> io::Result<()> {
+    ignore_not_found(std::fs::remove_file(path))
+}
+
+pub fn delete_output_artifact_sync(path: &str) -> io::Result<()> {
+    ensure_not_reserved_output_path(path)?;
     remove_file_if_exists_sync(Path::new(path))
 }
 
 pub fn delete_resume_artifacts_sync(path: &str) -> io::Result<()> {
-    if has_reserved_artifact_name(Path::new(path)) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "reserved download artifact names cannot be output paths",
-        ));
-    }
+    ensure_not_reserved_output_path(path)?;
     let sidecar = sidecar_path(path);
     remove_file_if_exists_sync(&part_path(path))?;
     remove_file_if_exists_sync(&sidecar)?;
     remove_file_if_exists_sync(&sidecar_tmp_path(&sidecar))?;
     let parent = crate::fs::parent_or_current_dir(&sidecar);
-    match crate::fs::sync_directory(parent) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
+    ignore_not_found(crate::fs::sync_directory(parent))
 }
 
 pub(super) async fn delete_sidecar(path: &Path) -> io::Result<()> {
@@ -82,12 +78,7 @@ pub(super) async fn delete_sidecar(path: &Path) -> io::Result<()> {
     let sync_result = tokio::task::spawn_blocking(move || crate::fs::sync_directory(&parent))
         .await
         .map_err(io::Error::other)?;
-    match sync_result {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    Ok(())
+    ignore_not_found(sync_result)
 }
 
 fn verified_bytes_from_sidecar(sidecar: &ResumeSidecar) -> Option<u64> {
@@ -127,23 +118,13 @@ pub(super) async fn resume_sidecar_verified_bytes_for_sidecar_async(
 }
 
 pub(super) async fn delete_resume_artifacts_for_path(path: &str) -> io::Result<()> {
-    if has_reserved_artifact_name(Path::new(path)) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "reserved download artifact names cannot be output paths",
-        ));
-    }
+    ensure_not_reserved_output_path(path)?;
     remove_file_if_exists(&part_path(path)).await?;
     delete_sidecar(&sidecar_path(path)).await
 }
 
 pub(super) async fn delete_download_artifacts_for_path(path: &str) -> io::Result<()> {
-    if has_reserved_artifact_name(Path::new(path)) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "reserved download artifact names cannot be output paths",
-        ));
-    }
+    ensure_not_reserved_output_path(path)?;
     remove_file_if_exists(Path::new(path)).await?;
     delete_resume_artifacts_for_path(path).await
 }

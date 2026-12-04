@@ -675,12 +675,6 @@ struct CorePackageRowRef<'a> {
     stats: PackageDisplayStats<'a>,
 }
 
-struct CorePackageRowBuilder<'a> {
-    package: &'a crate::core::PackageState,
-    file_ids: Vec<&'a FileId>,
-    stats: PackageDisplayStats<'a>,
-}
-
 struct PackageFileIdsRef<'a>(&'a [&'a FileId]);
 
 #[cfg(test)]
@@ -974,42 +968,20 @@ fn file_status_ref<'a>(
 }
 
 fn core_package_rows(app: &App) -> Vec<CorePackageRowRef<'_>> {
-    let mut package_rows = app
-        .core_state
-        .packages()
-        .values()
-        .map(|package| {
-            #[cfg(test)]
-            record_package_stats_call();
-            CorePackageRowBuilder {
-                package,
-                file_ids: Vec::with_capacity(package.progress.file_count()),
-                stats: PackageDisplayStats::empty(),
-            }
-        })
-        .collect::<Vec<_>>();
-    let mut remaining_files = app.core_state.files().values().peekable();
-    for package_row in &mut package_rows {
-        while let Some(file) =
-            remaining_files.next_if(|file| file.package_id == package_row.package.id)
-        {
-            package_row.file_ids.push(&file.id);
-            package_row.stats.record_file(app, file);
-        }
-    }
-    let no_remaining_files = remaining_files.next().is_none();
-    debug_assert!(
-        no_remaining_files,
-        "dashboard package rows expect files grouped in package order"
-    );
-    package_rows
+    app.core_state
+        .iter_packages_with_files()
         .into_iter()
-        .filter_map(|row| {
-            (row.stats.present_files > 0).then_some(CorePackageRowRef {
+        .filter_map(|(package, files)| {
+            if files.is_empty() {
+                return None;
+            }
+            let file_ids = files.iter().map(|file| &file.id).collect();
+            let stats = PackageDisplayStats::from_files(app, files);
+            Some(CorePackageRowRef {
                 app,
-                package: row.package,
-                file_ids: row.file_ids,
-                stats: row.stats,
+                package,
+                file_ids,
+                stats,
             })
         })
         .collect()

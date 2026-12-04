@@ -515,60 +515,44 @@ struct FileProgress {
     attempt_id: DownloadAttemptId,
 }
 
+impl FileProgress {
+    fn event_target(&self) -> super::event::FileEventTarget<'_> {
+        super::event::FileEventTarget {
+            tx: &self.tx,
+            id: self.id.clone(),
+            attempt_id: self.attempt_id,
+        }
+    }
+}
+
 impl DownloadProgress for FileProgress {
-    fn on_file_start(&self, _name: &str, size: u64) {
-        let _ = self.tx.send(DownloadEvent::FileStart {
-            id: self.id.clone(),
-            size,
-            attempt_id: self.attempt_id,
-        });
+    fn on_file_start(&self, name: &str, size: u64) {
+        self.event_target().on_file_start(name, size);
     }
 
-    fn on_resume_validation_start(&self, _name: &str) {
-        let _ = self.tx.send(DownloadEvent::ResumeValidationStarted {
-            id: self.id.clone(),
-            attempt_id: self.attempt_id,
-        });
+    fn on_resume_validation_start(&self, name: &str) {
+        self.event_target().on_resume_validation_start(name);
     }
 
-    fn on_resume_validation_chunk(&self, _name: &str, bytes_delta: u64) {
-        let _ = self.tx.send(DownloadEvent::ResumeValidationChunk {
-            id: self.id.clone(),
-            attempt_id: self.attempt_id,
-            bytes_delta,
-        });
+    fn on_resume_validation_chunk(&self, name: &str, bytes_delta: u64) {
+        self.event_target()
+            .on_resume_validation_chunk(name, bytes_delta);
     }
 
-    fn on_progress(&self, _name: &str, delta: ProgressDelta) {
-        let _ = self.tx.send(DownloadEvent::Progress {
-            id: self.id.clone(),
-            delta,
-            attempt_id: self.attempt_id,
-        });
+    fn on_progress(&self, name: &str, delta: ProgressDelta) {
+        self.event_target().on_progress(name, delta);
     }
 
-    fn on_resume_reused(&self, _name: &str, chunks: usize, bytes: u64) {
-        let _ = self.tx.send(DownloadEvent::ResumeReused {
-            id: self.id.clone(),
-            chunks,
-            bytes,
-            attempt_id: self.attempt_id,
-        });
+    fn on_resume_reused(&self, name: &str, chunks: usize, bytes: u64) {
+        self.event_target().on_resume_reused(name, chunks, bytes);
     }
 
-    fn on_file_complete(&self, _name: &str, _stats: &crate::FileStats) {
-        let _ = self.tx.send(DownloadEvent::FileComplete {
-            id: self.id.clone(),
-            attempt_id: self.attempt_id,
-        });
+    fn on_file_complete(&self, name: &str, stats: &crate::FileStats) {
+        self.event_target().on_file_complete(name, stats);
     }
 
-    fn on_error(&self, _name: &str, error: &str) {
-        let _ = self.tx.send(DownloadEvent::FileError {
-            id: self.id.clone(),
-            error: error.to_string(),
-            attempt_id: self.attempt_id,
-        });
+    fn on_error(&self, name: &str, error: &str) {
+        self.event_target().on_error(name, error);
     }
 }
 
@@ -1205,74 +1189,99 @@ async fn collect_verification_items(
     (requested, matched, items)
 }
 
-async fn verify_completed_files(
+async fn run_verification_batch<T, F, Fut>(
     source_url: String,
     file_ids: Vec<FileId>,
     operation_ids: HashMap<FileId, VerificationOperationId>,
+    target: VerificationTarget,
     runtime: &DownloadRuntime,
     tx: &DownloadEventSender,
-) {
-    let (requested, matched, items) = collect_verification_items(
-        &source_url,
-        file_ids,
-        VerificationTarget::Completed,
-        runtime,
-        tx,
-    )
-    .await;
+    run_item: F,
+) -> Vec<Option<T>>
+where
+    T: Send + 'static,
+    F: Fn(
+            Arc<crate::Downloader>,
+            FileId,
+            crate::OwnedDownloadItem,
+            Option<VerificationOperationId>,
+            DownloadEventSender,
+            Arc<VerificationProgress>,
+        ) -> Fut
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+    Fut: Future<Output = Result<Option<T>, (String, crate::Error)>> + Send,
+{
+    let (requested, matched, items) =
+        collect_verification_items(&source_url, file_ids, target, runtime, tx).await;
 
     let operation_ids = Arc::new(operation_ids);
     let operation_ids_for_items = Arc::clone(&operation_ids);
     let downloader = Arc::clone(&runtime.downloader);
     let tx_for_items = tx.clone();
-    let _ = for_each_verification_item(items, PACKAGE_REVERIFY_CONCURRENCY, move |(id, item)| {
-        let downloader = Arc::clone(&downloader);
-        let tx = tx_for_items.clone();
-        let operation_ids = Arc::clone(&operation_ids_for_items);
-        async move {
-            let operation_id = operation_ids.get(&id).copied();
-            let progress =
-                VerificationProgress::with_operation(tx.clone(), id.clone(), operation_id);
-            match downloader
-                .verify_completed_file_with_progress(&item.node, &item.path, Some(&progress))
-                .await
-            {
-                Ok(result) => {
-                    progress.flush_pending();
-                    let _ = tx.send(DownloadEvent::CompletedFileVerified {
-                        id,
-                        operation_id,
-                        bytes: result.bytes,
-                    });
-                    let mut message = String::with_capacity(item.path.len().saturating_add(40));
-                    let _ = write!(message, "Verified {}: ", item.path);
-                    crate::format::push_formatted_bytes(&mut message, result.bytes);
-                    message.push_str(" final file OK");
-                    let _ = tx.send(DownloadEvent::StatusMessage(message));
-                }
-                Err(error) => {
-                    progress.flush_pending();
-                    if let Some(operation_id) = operation_id {
-                        let _ = tx.send(DownloadEvent::VerificationFailed {
-                            id,
-                            operation_id,
-                            error: format!("Final verification failed: {error}"),
-                        });
-                    } else {
-                        let _ = tx.send(DownloadEvent::ScopeError {
-                            scope: super::event::ErrorScope::File(id),
-                            error: format!("Final verification failed: {error}"),
-                        });
+    let results =
+        for_each_verification_item(items, PACKAGE_REVERIFY_CONCURRENCY, move |(id, item)| {
+            let downloader = Arc::clone(&downloader);
+            let tx = tx_for_items.clone();
+            let operation_ids = Arc::clone(&operation_ids_for_items);
+            let run_item = run_item.clone();
+            async move {
+                let operation_id = operation_ids.get(&id).copied();
+                let progress = Arc::new(VerificationProgress::with_operation(
+                    tx.clone(),
+                    id.clone(),
+                    operation_id,
+                ));
+                let outcome = run_item(
+                    downloader,
+                    id.clone(),
+                    item,
+                    operation_id,
+                    tx.clone(),
+                    Arc::clone(&progress),
+                )
+                .await;
+                progress.flush_pending();
+                match outcome {
+                    Ok(value) => value,
+                    Err((error_prefix, error)) => {
+                        let message = format!("{error_prefix}: {error}");
+                        if let Some(operation_id) = operation_id {
+                            let _ = tx.send(DownloadEvent::VerificationFailed {
+                                id,
+                                operation_id,
+                                error: message,
+                            });
+                        } else {
+                            let _ = tx.send(DownloadEvent::ScopeError {
+                                scope: super::event::ErrorScope::File(id),
+                                error: message,
+                            });
+                        }
+                        None
                     }
                 }
             }
-        }
-    })
-    .await;
+        })
+        .await;
 
+    let (empty_prefix, missing_error, completed_flag) = match target {
+        VerificationTarget::Completed => (
+            "No completed file(s) found to verify for",
+            "Completed file was not found during verification",
+            true,
+        ),
+        VerificationTarget::Resume => (
+            "No matching file(s) found to reverify for",
+            "File was not found during reverify",
+            false,
+        ),
+    };
     if matched == 0 {
         let _ = tx.send(DownloadEvent::StatusMessage(format!(
-            "No completed file(s) found to verify for {source_url}"
+            "{empty_prefix} {source_url}"
         )));
     }
     for id in requested {
@@ -1280,15 +1289,56 @@ async fn verify_completed_files(
             let _ = tx.send(DownloadEvent::VerificationFailed {
                 id,
                 operation_id,
-                error: "Completed file was not found during verification".to_string(),
+                error: missing_error.to_string(),
             });
         } else {
             let _ = tx.send(DownloadEvent::VerificationSkipped {
                 id,
-                completed: true,
+                completed: completed_flag,
             });
         }
     }
+
+    results
+}
+
+async fn verify_completed_files(
+    source_url: String,
+    file_ids: Vec<FileId>,
+    operation_ids: HashMap<FileId, VerificationOperationId>,
+    runtime: &DownloadRuntime,
+    tx: &DownloadEventSender,
+) {
+    let _ = run_verification_batch(
+        source_url,
+        file_ids,
+        operation_ids,
+        VerificationTarget::Completed,
+        runtime,
+        tx,
+        |downloader, id, item, operation_id, tx, progress| async move {
+            let result = downloader
+                .verify_completed_file_with_progress(
+                    &item.node,
+                    &item.path,
+                    Some(progress.as_ref()),
+                )
+                .await
+                .map_err(|error| ("Final verification failed".to_string(), error))?;
+            let _ = tx.send(DownloadEvent::CompletedFileVerified {
+                id,
+                operation_id,
+                bytes: result.bytes,
+            });
+            let mut message = String::with_capacity(item.path.len().saturating_add(40));
+            let _ = write!(message, "Verified {}: ", item.path);
+            crate::format::push_formatted_bytes(&mut message, result.bytes);
+            message.push_str(" final file OK");
+            let _ = tx.send(DownloadEvent::StatusMessage(message));
+            Ok(Some(()))
+        },
+    )
+    .await;
 }
 
 async fn reverify_resume_files(
@@ -1298,106 +1348,53 @@ async fn reverify_resume_files(
     runtime: &DownloadRuntime,
     tx: &DownloadEventSender,
 ) -> HashMap<FileId, crate::ResumeReverify> {
-    let (requested, matched, items) = collect_verification_items(
-        &source_url,
+    run_verification_batch(
+        source_url,
         file_ids,
+        operation_ids,
         VerificationTarget::Resume,
         runtime,
         tx,
-    )
-    .await;
-
-    let operation_ids = Arc::new(operation_ids);
-    let operation_ids_for_items = Arc::clone(&operation_ids);
-    let downloader = Arc::clone(&runtime.downloader);
-    let tx_for_items = tx.clone();
-    let reverified =
-        for_each_verification_item(items, PACKAGE_REVERIFY_CONCURRENCY, move |(id, item)| {
-            let downloader = Arc::clone(&downloader);
-            let tx = tx_for_items.clone();
-            let operation_ids = Arc::clone(&operation_ids_for_items);
-            async move {
-                let operation_id = operation_ids.get(&id).copied();
-                let progress =
-                    VerificationProgress::with_operation(tx.clone(), id.clone(), operation_id);
-                match downloader
-                    .reverify_resume_file_with_progress(&item.node, &item.path, Some(&progress))
-                    .await
-                {
-                    Ok(result @ crate::ResumeReverify::Verified { chunks, bytes }) => {
-                        progress.flush_pending();
-                        let _ = tx.send(DownloadEvent::ResumeReverified {
-                            id: id.clone(),
-                            operation_id,
-                            chunks,
-                            bytes,
-                        });
-                        let _ = tx.send(DownloadEvent::StatusMessage(format!(
-                            "Reverified {}: {chunks} chunk(s), {} reusable",
-                            item.path,
-                            format_bytes(bytes)
-                        )));
-                        Some((id, result))
-                    }
-                    Ok(result @ crate::ResumeReverify::NoSidecar) => {
-                        progress.flush_pending();
-                        let _ = tx.send(DownloadEvent::ResumeReverified {
-                            id: id.clone(),
-                            operation_id,
-                            chunks: 0,
-                            bytes: 0,
-                        });
-                        let _ = tx.send(DownloadEvent::StatusMessage(format!(
-                            "Reverified {}: no resume sidecar",
-                            item.path
-                        )));
-                        Some((id, result))
-                    }
-                    Err(error) => {
-                        progress.flush_pending();
-                        if let Some(operation_id) = operation_id {
-                            let _ = tx.send(DownloadEvent::VerificationFailed {
-                                id,
-                                operation_id,
-                                error: format!("Reverify failed: {error}"),
-                            });
-                        } else {
-                            let _ = tx.send(DownloadEvent::ScopeError {
-                                scope: super::event::ErrorScope::File(id),
-                                error: format!("Reverify failed: {error}"),
-                            });
-                        }
-                        None
-                    }
+        |downloader, id, item, operation_id, tx, progress| async move {
+            match downloader
+                .reverify_resume_file_with_progress(&item.node, &item.path, Some(progress.as_ref()))
+                .await
+                .map_err(|error| ("Reverify failed".to_string(), error))?
+            {
+                result @ crate::ResumeReverify::Verified { chunks, bytes } => {
+                    let _ = tx.send(DownloadEvent::ResumeReverified {
+                        id: id.clone(),
+                        operation_id,
+                        chunks,
+                        bytes,
+                    });
+                    let _ = tx.send(DownloadEvent::StatusMessage(format!(
+                        "Reverified {}: {chunks} chunk(s), {} reusable",
+                        item.path,
+                        format_bytes(bytes)
+                    )));
+                    Ok(Some((id, result)))
+                }
+                result @ crate::ResumeReverify::NoSidecar => {
+                    let _ = tx.send(DownloadEvent::ResumeReverified {
+                        id: id.clone(),
+                        operation_id,
+                        chunks: 0,
+                        bytes: 0,
+                    });
+                    let _ = tx.send(DownloadEvent::StatusMessage(format!(
+                        "Reverified {}: no resume sidecar",
+                        item.path
+                    )));
+                    Ok(Some((id, result)))
                 }
             }
-        })
-        .await
-        .into_iter()
-        .flatten()
-        .collect();
-
-    if matched == 0 {
-        let _ = tx.send(DownloadEvent::StatusMessage(format!(
-            "No matching file(s) found to reverify for {source_url}"
-        )));
-    }
-    for id in requested {
-        if let Some(operation_id) = operation_ids.get(&id).copied() {
-            let _ = tx.send(DownloadEvent::VerificationFailed {
-                id,
-                operation_id,
-                error: "File was not found during reverify".to_string(),
-            });
-        } else {
-            let _ = tx.send(DownloadEvent::VerificationSkipped {
-                id,
-                completed: false,
-            });
-        }
-    }
-
-    reverified
+        },
+    )
+    .await
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn handle_download_join_result(

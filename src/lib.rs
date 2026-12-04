@@ -34,6 +34,7 @@
 
 #![cfg_attr(test, allow(clippy::disallowed_macros))]
 
+pub mod cli_flags;
 pub mod config;
 pub mod core;
 pub mod dlc;

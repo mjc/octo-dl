@@ -6,21 +6,8 @@ use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use octo_dl::cli_flags::{CLI_BARE_FLAGS, CLI_VALUE_FLAGS, takes_value};
 use octo_dl::config::ApiKey;
-
-/// Flags that consume the next argument as a value (not a positional arg).
-const FLAGS_WITH_VALUES: &[&str] = &[
-    "--host",
-    "--config",
-    "--ui",
-    "--tui-listen",
-    "--tui-attach",
-    "--api-key",
-    "-j",
-    "--chunks",
-    "-p",
-    "--parallel",
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UiMode {
@@ -65,7 +52,7 @@ fn has_positional_args(args: &[String]) -> bool {
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
-        if FLAGS_WITH_VALUES.contains(&arg) {
+        if takes_value(arg) {
             i += 2; // skip flag + its value
         } else if arg.starts_with('-') {
             i += 1; // skip bare flag
@@ -291,13 +278,13 @@ fn parse_runtime_options(args: &[String]) -> Result<RuntimeOptions, String> {
                 };
                 options.config_path = Some(PathBuf::from(value));
             }
-            "-j" | "--chunks" | "-p" | "--parallel" => {
+            flag if CLI_VALUE_FLAGS.contains(&flag) => {
                 i += 1;
                 if args.get(i).is_none() {
-                    return Err(format!("{} requires a value", args[i - 1]));
+                    return Err(format!("{flag} requires a value"));
                 }
             }
-            "-f" | "--force" | "-r" | "--resume" | "-h" | "--help" => {}
+            flag if CLI_BARE_FLAGS.contains(&flag) || flag == "-h" || flag == "--help" => {}
             arg if arg.starts_with('-') => return Err(format!("unknown option {arg}")),
             _ => {}
         }

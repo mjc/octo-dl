@@ -10,10 +10,6 @@ use super::rows::{
 };
 use crate::tui::app::{FileIdSet, FileUiMap, PackageExpansionOverrides, SortState, TransientRow};
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Keeps visible-row reconciliation in one ordered pass"
-)]
 pub(super) fn sync_visible_files(
     overlay_files: &mut IndexMap<FileId, TransientRow>,
     file_ui: &mut FileUiMap,
@@ -28,9 +24,12 @@ pub(super) fn sync_visible_files(
         core_state.files().len() + overlay_files.len(),
         rustc_hash::FxBuildHasher,
     );
-    let mut remaining_files = core_state.files().values().peekable();
-    for (package_order, package) in core_state.packages().values().enumerate() {
-        while let Some(file) = remaining_files.next_if(|file| file.package_id == package.id) {
+    for (package_order, (_package, files)) in core_state
+        .iter_packages_with_files()
+        .into_iter()
+        .enumerate()
+    {
+        for file in files {
             let status_rank = file_lifecycle_rank(&file.lifecycle);
             let reuse_cached_sort_key = file_ui
                 .get(&file.id)
@@ -60,11 +59,6 @@ pub(super) fn sync_visible_files(
             visible_ids.insert(file.id.clone());
         }
     }
-    let no_remaining_files = remaining_files.next().is_none();
-    debug_assert!(
-        no_remaining_files,
-        "visible sync expects files grouped in package order"
-    );
 
     overlay_files.retain(|id, _| !core_state.files().contains_key(id));
     for (id, entry) in overlay_files.iter() {

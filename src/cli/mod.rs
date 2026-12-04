@@ -796,17 +796,16 @@ where
                 print_usage();
                 std::process::exit(0);
             }
-            // Skip global flags handled by the unified binary
             "--config" => {
                 config_path = Some(PathBuf::from(
                     args.next()
                         .ok_or_else(|| "--config requires a path".to_string())?,
                 ));
             }
-            "--host" | "--ui" | "--tui-listen" | "--tui-attach" | "--api-key" => {
+            flag if crate::cli_flags::GLOBAL_VALUE_FLAGS.contains(&flag) => {
                 let _ = args.next(); // consume the value
             }
-            "--tui" | "--headless" => {}
+            flag if crate::cli_flags::GLOBAL_BARE_FLAGS.contains(&flag) => {}
             _ if !arg.starts_with('-') => match DownloadSource::parse(&arg) {
                 Ok(DownloadSource::Mega(url)) => urls.push(url.into_string()),
                 Ok(DownloadSource::Dlc(path)) => dlc_files.push(path.into_string()),
@@ -906,10 +905,6 @@ fn get_credentials() -> crate::Result<(String, String, Option<String>)> {
 ///
 /// # Errors
 /// Returns an error if download operations fail or configuration loading fails.
-#[expect(
-    clippy::too_many_lines,
-    reason = "CLI startup owns configuration, terminal mode, and download shutdown ordering"
-)]
 pub async fn run() -> crate::Result<()> {
     let mut config = parse_args(std::env::args().skip(1)).map_err(crate::Error::Download)?;
 
@@ -946,7 +941,6 @@ pub async fn run() -> crate::Result<()> {
 
     let (email, password, mfa) = get_credentials()?;
 
-    // Create HTTP client with custom user agent for DLC service
     let http = build_http_client()?;
 
     // Process DLC files before logging in
@@ -977,20 +971,11 @@ pub async fn run() -> crate::Result<()> {
         println!();
     }
 
-    let mut client = mega::Client::builder().build(http.clone())?;
-
-    println!("Logging in...");
-    client.login(&email, &password, mfa.as_deref()).await?;
-    println!("Logged in successfully.");
-
-    // Shared downloader owns collection and all payload writes.
     let mut fresh_download_config = effective_resume_config(&config.download_config, &config);
     prepare_cli_download_root(&mut fresh_download_config)?;
-    let downloader = crate::Downloader::new(client, fresh_download_config.clone());
-    let no_progress: Arc<dyn crate::DownloadProgress> = Arc::new(NoProgress);
 
     let mut session_state = SessionSnapshot::new(
-        fresh_download_config,
+        fresh_download_config.clone(),
         SavedCredentials::encrypt_with_key(&email, &password, None, &credential_key),
     );
     session_state.urls = config
@@ -1002,73 +987,19 @@ pub async fn run() -> crate::Result<()> {
         })
         .collect();
 
-    // Phase 1: Fetch all URLs and collect files
-    println!("Fetching file lists from {} URL(s)...\n", config.urls.len());
     let sources = config.urls.iter().cloned().enumerate().collect::<Vec<_>>();
-    let fetched_sources = fetch_source_nodes(&http, &sources).await;
-    let mut all_nodes: Vec<(usize, String, mega::Nodes)> = Vec::new();
-    let mut had_fetch_failures = false;
-    for (idx, url, result) in fetched_sources {
-        match result {
-            Ok(nodes) => {
-                ensure_session_url(&mut session_state, &url)?.error = None;
-                all_nodes.push((idx, url, nodes));
-            }
-            Err(error) => {
-                println!("  {url} ... ERROR: {error}");
-                had_fetch_failures = true;
-                ensure_session_url(&mut session_state, &url)?.error = Some(error);
-            }
-        }
-    }
-
-    // Collect files from all fetched nodes, preserving the original URL index
-    let package_files = collect_and_register_cli_packages(
-        &downloader,
-        &no_progress,
-        &all_nodes,
+    execute_cli_session(
+        &http,
+        &email,
+        &password,
+        mfa.as_deref(),
+        fresh_download_config,
         &mut session_state,
+        &sources,
+        FetchUrlUpdate::EnsureByUrl,
         |_, _| true,
     )
-    .await?;
-
-    // Save initial session state
-    persist_session(&mut session_state)?;
-
-    // Phase 2: Print what we found
-    print_file_list(&package_files);
-
-    let total_skipped: usize = package_files.iter().map(|package| package.skipped).sum();
-    let all_files: Vec<DownloadItem> = package_files
-        .into_iter()
-        .flat_map(|package| package.files)
-        .collect();
-
-    if all_files.is_empty() {
-        if had_fetch_failures {
-            session_state.status = SessionRunStatus::InProgress;
-            persist_session(&mut session_state)?;
-            return Err(crate::Error::Download(
-                "Failed to fetch one or more URLs".to_string(),
-            ));
-        }
-        if total_skipped > 0 {
-            println!("All files already downloaded.");
-        }
-        session_state.status = SessionRunStatus::Completed;
-        persist_session(&mut session_state)?;
-        return Ok(());
-    }
-
-    // Phase 3: Download all files
-    let had_download_failures =
-        run_cli_downloads(&downloader, &all_files, total_skipped, &mut session_state).await?;
-
-    finalize_cli_session(
-        &mut session_state,
-        had_fetch_failures,
-        had_download_failures,
-    )
+    .await
 }
 
 /// Resume a previous incomplete session.
@@ -1081,7 +1012,6 @@ async fn resume_session(
     prepare_cli_download_root(&mut resume_config)?;
     session.config.clone_from(&resume_config);
     let restart = build_restart_snapshot(&session)?;
-    // Decrypt credentials
     let (email, password, saved_mfa) = session
         .credentials
         .decrypt_with_key(credential_key)
@@ -1093,48 +1023,10 @@ async fn resume_session(
         .filter(|value| !value.trim().is_empty());
     let mfa = resume_mfa(saved_mfa, fresh_mfa).map_err(crate::Error::Download)?;
 
-    let http = build_http_client()?;
-
-    let mut client = mega::Client::builder().build(http.clone())?;
-
-    println!("Logging in...");
-    client.login(&email, &password, mfa.as_deref()).await?;
-    println!("Logged in successfully.");
     session.credentials =
         SavedCredentials::encrypt_with_key(&email, &password, None, credential_key);
 
-    let downloader = crate::Downloader::new(client, resume_config.clone());
-    let no_progress: Arc<dyn crate::DownloadProgress> = Arc::new(NoProgress);
-
-    // Re-fetch URLs and collect remaining files
     let remaining_urls = resumable_urls(&session, restart.resumable_urls());
-
-    println!(
-        "Fetching file lists from {} URL(s)...\n",
-        remaining_urls.len()
-    );
-    let fetched_sources = fetch_source_nodes(&http, &remaining_urls).await;
-    let mut all_nodes = Vec::new();
-    let mut had_fetch_failures = false;
-    for (url_idx, url, result) in fetched_sources {
-        match result {
-            Ok(nodes) => {
-                if let Some(entry) = session.urls.get_mut(url_idx) {
-                    entry.error = None;
-                }
-                all_nodes.push((url_idx, url, nodes));
-            }
-            Err(error) => {
-                had_fetch_failures = true;
-                println!("  {url} ... ERROR: {error}");
-                if let Some(entry) = session.urls.get_mut(url_idx) {
-                    entry.error = Some(error);
-                }
-            }
-        }
-    }
-
-    // Completed file paths from session state
     let resumable_file_ids: std::collections::HashSet<_> =
         restart.resume_file_ids.iter().cloned().collect();
     let ignored_paths: std::collections::HashSet<String> = restart
@@ -1145,12 +1037,16 @@ async fn resume_session(
         .map(|file| file.path.clone())
         .collect();
 
-    // Collect files, skipping already-completed ones
-    let package_files = collect_and_register_cli_packages(
-        &downloader,
-        &no_progress,
-        &all_nodes,
+    let http = build_http_client()?;
+    execute_cli_session(
+        &http,
+        &email,
+        &password,
+        mfa.as_deref(),
+        resume_config,
         &mut session,
+        &remaining_urls,
+        FetchUrlUpdate::ByOriginalIndex,
         |url, item| {
             should_collect_resumable_item(
                 url,
@@ -1161,8 +1057,77 @@ async fn resume_session(
             )
         },
     )
+    .await
+}
+
+#[derive(Clone, Copy)]
+enum FetchUrlUpdate {
+    EnsureByUrl,
+    ByOriginalIndex,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "CLI session execution coordinates login, fetch, collection, downloads, and persistence"
+)]
+async fn execute_cli_session(
+    http: &reqwest::Client,
+    email: &str,
+    password: &str,
+    mfa: Option<&str>,
+    download_config: DownloadConfig,
+    session_state: &mut SessionSnapshot,
+    sources: &[(usize, String)],
+    url_update: FetchUrlUpdate,
+    keep_file: impl FnMut(&str, &DownloadItem<'_>) -> bool,
+) -> crate::Result<()> {
+    let mut client = mega::Client::builder().build(http.clone())?;
+
+    println!("Logging in...");
+    client.login(email, password, mfa).await?;
+    println!("Logged in successfully.");
+
+    let downloader = crate::Downloader::new(client, download_config);
+    let no_progress: Arc<dyn crate::DownloadProgress> = Arc::new(NoProgress);
+
+    println!("Fetching file lists from {} URL(s)...\n", sources.len());
+    let fetched_sources = fetch_source_nodes(http, sources).await;
+    let mut all_nodes: Vec<(usize, String, mega::Nodes)> = Vec::new();
+    let mut had_fetch_failures = false;
+    for (idx, url, result) in fetched_sources {
+        let error = match result {
+            Ok(nodes) => {
+                all_nodes.push((idx, url.clone(), nodes));
+                None
+            }
+            Err(error) => {
+                println!("  {url} ... ERROR: {error}");
+                had_fetch_failures = true;
+                Some(error)
+            }
+        };
+        match url_update {
+            FetchUrlUpdate::EnsureByUrl => {
+                ensure_session_url(session_state, &url)?.error = error;
+            }
+            FetchUrlUpdate::ByOriginalIndex => {
+                if let Some(entry) = session_state.urls.get_mut(idx) {
+                    entry.error = error;
+                }
+            }
+        }
+    }
+
+    let package_files = collect_and_register_cli_packages(
+        &downloader,
+        &no_progress,
+        &all_nodes,
+        session_state,
+        keep_file,
+    )
     .await?;
 
+    persist_session(session_state)?;
     print_file_list(&package_files);
 
     let total_skipped: usize = package_files.iter().map(|package| package.skipped).sum();
@@ -1173,25 +1138,31 @@ async fn resume_session(
 
     if all_files.is_empty() {
         if had_fetch_failures {
-            session.status = SessionRunStatus::InProgress;
-            persist_session(&mut session)?;
+            session_state.status = SessionRunStatus::InProgress;
+            persist_session(session_state)?;
             return Err(crate::Error::Download(
                 "Failed to fetch one or more URLs".to_string(),
             ));
         }
-        println!("All files already downloaded.");
-        session.status = SessionRunStatus::Completed;
-        persist_session(&mut session)?;
+        let print_all_done = match url_update {
+            FetchUrlUpdate::ByOriginalIndex => true,
+            FetchUrlUpdate::EnsureByUrl => total_skipped > 0,
+        };
+        if print_all_done {
+            println!("All files already downloaded.");
+        }
+        session_state.status = SessionRunStatus::Completed;
+        persist_session(session_state)?;
         return Ok(());
     }
 
-    session.status = SessionRunStatus::InProgress;
-    persist_session(&mut session)?;
+    session_state.status = SessionRunStatus::InProgress;
+    persist_session(session_state)?;
 
     let had_download_failures =
-        run_cli_downloads(&downloader, &all_files, total_skipped, &mut session).await?;
+        run_cli_downloads(&downloader, &all_files, total_skipped, session_state).await?;
 
-    finalize_cli_session(&mut session, had_fetch_failures, had_download_failures)
+    finalize_cli_session(session_state, had_fetch_failures, had_download_failures)
 }
 
 async fn fetch_source_nodes(

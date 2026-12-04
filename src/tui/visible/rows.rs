@@ -47,29 +47,21 @@ struct PackageProjection<'a> {
 }
 
 fn package_projections(core_state: &DownloadState) -> IndexMap<PackageId, PackageProjection<'_>> {
-    let mut projections = core_state
-        .packages()
-        .iter()
+    core_state
+        .iter_packages_with_files()
+        .into_iter()
         .enumerate()
-        .map(|(order, (package_id, package))| {
+        .map(|(order, (package, files))| {
             (
-                *package_id,
+                package.id,
                 PackageProjection {
                     order,
                     display_name: package.display_name.as_str(),
-                    files: Vec::new(),
+                    files,
                 },
             )
         })
-        .collect::<IndexMap<_, _>>();
-
-    for file in core_state.files().values() {
-        if let Some(package) = projections.get_mut(&file.package_id) {
-            package.files.push(file);
-        }
-    }
-
-    projections
+        .collect()
 }
 
 pub(super) const fn file_status_rank(status: &FileStatus) -> u8 {

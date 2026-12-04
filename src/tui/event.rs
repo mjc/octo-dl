@@ -697,6 +697,69 @@ pub struct TuiProgress {
     attempt_ids: HashMap<FileId, DownloadAttemptId>,
 }
 
+pub(super) struct FileEventTarget<'a> {
+    pub(super) tx: &'a DownloadEventSender,
+    pub(super) id: FileId,
+    pub(super) attempt_id: DownloadAttemptId,
+}
+
+impl DownloadProgress for FileEventTarget<'_> {
+    fn on_file_start(&self, _name: &str, size: u64) {
+        let _ = self.tx.send(DownloadEvent::FileStart {
+            id: self.id.clone(),
+            size,
+            attempt_id: self.attempt_id,
+        });
+    }
+
+    fn on_resume_validation_start(&self, _name: &str) {
+        let _ = self.tx.send(DownloadEvent::ResumeValidationStarted {
+            id: self.id.clone(),
+            attempt_id: self.attempt_id,
+        });
+    }
+
+    fn on_resume_validation_chunk(&self, _name: &str, bytes_delta: u64) {
+        let _ = self.tx.send(DownloadEvent::ResumeValidationChunk {
+            id: self.id.clone(),
+            attempt_id: self.attempt_id,
+            bytes_delta,
+        });
+    }
+
+    fn on_progress(&self, _name: &str, delta: ProgressDelta) {
+        let _ = self.tx.send(DownloadEvent::Progress {
+            id: self.id.clone(),
+            delta,
+            attempt_id: self.attempt_id,
+        });
+    }
+
+    fn on_resume_reused(&self, _name: &str, chunks: usize, bytes: u64) {
+        let _ = self.tx.send(DownloadEvent::ResumeReused {
+            id: self.id.clone(),
+            chunks,
+            bytes,
+            attempt_id: self.attempt_id,
+        });
+    }
+
+    fn on_file_complete(&self, _name: &str, _stats: &FileStats) {
+        let _ = self.tx.send(DownloadEvent::FileComplete {
+            id: self.id.clone(),
+            attempt_id: self.attempt_id,
+        });
+    }
+
+    fn on_error(&self, _name: &str, error: &str) {
+        let _ = self.tx.send(DownloadEvent::FileError {
+            id: self.id.clone(),
+            error: error.to_string(),
+            attempt_id: self.attempt_id,
+        });
+    }
+}
+
 impl TuiProgress {
     #[cfg(test)]
     pub fn new<E>(tx: E) -> Self
@@ -767,72 +830,47 @@ impl TuiProgress {
             .copied()
             .unwrap_or(self.default_attempt_id)
     }
+
+    fn event_target(&self, name: &str) -> FileEventTarget<'_> {
+        let id = self.intern_id(name);
+        let attempt_id = self.attempt_id(&id);
+        FileEventTarget {
+            tx: &self.tx,
+            id,
+            attempt_id,
+        }
+    }
 }
 
 impl DownloadProgress for TuiProgress {
     fn on_file_start(&self, name: &str, size: u64) {
-        let id = self.intern_id(name);
-        let attempt_id = self.attempt_id(&id);
-        let _ = self.tx.send(DownloadEvent::FileStart {
-            id,
-            size,
-            attempt_id,
-        });
+        self.event_target(name).on_file_start(name, size);
     }
 
     fn on_resume_validation_start(&self, name: &str) {
-        let id = self.intern_id(name);
-        let attempt_id = self.attempt_id(&id);
-        let _ = self
-            .tx
-            .send(DownloadEvent::ResumeValidationStarted { id, attempt_id });
+        self.event_target(name).on_resume_validation_start(name);
     }
 
     fn on_resume_validation_chunk(&self, name: &str, bytes_delta: u64) {
-        let id = self.intern_id(name);
-        let attempt_id = self.attempt_id(&id);
-        let _ = self.tx.send(DownloadEvent::ResumeValidationChunk {
-            id,
-            attempt_id,
-            bytes_delta,
-        });
+        self.event_target(name)
+            .on_resume_validation_chunk(name, bytes_delta);
     }
 
     fn on_progress(&self, name: &str, delta: ProgressDelta) {
-        let id = self.intern_id(name);
-        let attempt_id = self.attempt_id(&id);
-        let _ = self.tx.send(DownloadEvent::Progress {
-            id,
-            delta,
-            attempt_id,
-        });
+        self.event_target(name).on_progress(name, delta);
     }
 
     fn on_resume_reused(&self, name: &str, chunks: usize, bytes: u64) {
-        let id = self.intern_id(name);
-        let attempt_id = self.attempt_id(&id);
-        let _ = self.tx.send(DownloadEvent::ResumeReused {
-            id,
-            chunks,
-            bytes,
-            attempt_id,
-        });
+        self.event_target(name)
+            .on_resume_reused(name, chunks, bytes);
     }
 
-    fn on_file_complete(&self, name: &str, _stats: &FileStats) {
-        let id = self.intern_id(name);
-        let attempt_id = self.attempt_id(&id);
-        let _ = self.tx.send(DownloadEvent::FileComplete { id, attempt_id });
+    fn on_file_complete(&self, name: &str, stats: &FileStats) {
+        self.event_target(name).on_file_complete(name, stats);
     }
 
     fn on_error(&self, name: &str, error: &str) {
-        let id = self.intern_id(name);
-        let attempt_id = self.attempt_id(&id);
-        let _ = self.tx.send(DownloadEvent::FileError {
-            id,
-            error: error.to_string(),
-            attempt_id,
-        });
+        self.event_target(name).on_error(name, error);
     }
 
     fn on_partial_detected(&self, name: &str, existing_size: u64, expected_size: u64) {
