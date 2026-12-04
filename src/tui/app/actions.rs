@@ -520,7 +520,18 @@ impl App {
         self.refresh_visible_progress_file(&id, Instant::now(), selected_row);
     }
 
-    pub(crate) fn handle_verification_progress_event(&mut self, id: FileId, bytes_delta: u64) {
+    pub(crate) fn handle_verification_progress_event_with_operation(
+        &mut self,
+        id: FileId,
+        operation_id: Option<VerificationOperationId>,
+        bytes_delta: u64,
+    ) {
+        if operation_id
+            .is_some_and(|operation_id| !self.verification_operation_matches(&id, operation_id))
+        {
+            log::info!("Ignoring stale verification progress operation for {id}");
+            return;
+        }
         if !self.is_verifying(&id) {
             log::info!("Ignoring verification progress for non-verifying file: {id}");
             return;
@@ -550,17 +561,9 @@ impl App {
         self.refresh_visible_progress_file(&id, Instant::now(), selected_row);
     }
 
-    pub(crate) fn handle_verification_progress_for_operation(
-        &mut self,
-        id: FileId,
-        operation_id: VerificationOperationId,
-        bytes_delta: u64,
-    ) {
-        if !self.verification_operation_matches(&id, operation_id) {
-            log::info!("Ignoring stale verification progress operation for {id}");
-            return;
-        }
-        self.handle_verification_progress_event(id, bytes_delta);
+    #[cfg(test)]
+    pub(crate) fn handle_verification_progress_event(&mut self, id: FileId, bytes_delta: u64) {
+        self.handle_verification_progress_event_with_operation(id, None, bytes_delta);
     }
 
     pub(crate) fn handle_resume_reused_event(
@@ -588,7 +591,19 @@ impl App {
         self.set_resume_reuse_status(&id, chunks, bytes);
     }
 
-    pub(crate) fn handle_resume_reverified_event(&mut self, id: FileId, chunks: usize, bytes: u64) {
+    pub(crate) fn handle_resume_reverified_event_with_operation(
+        &mut self,
+        id: FileId,
+        operation_id: Option<VerificationOperationId>,
+        chunks: usize,
+        bytes: u64,
+    ) {
+        if operation_id
+            .is_some_and(|operation_id| !self.verification_operation_matches(&id, operation_id))
+        {
+            log::info!("Ignoring stale resume reverify operation for {id}");
+            return;
+        }
         if self.reset_is_waiting_for_new_attempt(&id) || !self.verification_is_inflight(&id) {
             log::info!("Ignoring stale resume reverify for {id}");
             return;
@@ -616,21 +631,23 @@ impl App {
         self.set_resume_reuse_status(&id, chunks, bytes);
     }
 
-    pub(crate) fn handle_resume_reverified_for_operation(
-        &mut self,
-        id: FileId,
-        operation_id: VerificationOperationId,
-        chunks: usize,
-        bytes: u64,
-    ) {
-        if !self.verification_operation_matches(&id, operation_id) {
-            log::info!("Ignoring stale resume reverify operation for {id}");
-            return;
-        }
-        self.handle_resume_reverified_event(id, chunks, bytes);
+    #[cfg(test)]
+    pub(crate) fn handle_resume_reverified_event(&mut self, id: FileId, chunks: usize, bytes: u64) {
+        self.handle_resume_reverified_event_with_operation(id, None, chunks, bytes);
     }
 
-    pub(crate) fn handle_completed_file_verified_event(&mut self, id: FileId, bytes: u64) {
+    pub(crate) fn handle_completed_file_verified_event_with_operation(
+        &mut self,
+        id: FileId,
+        operation_id: Option<VerificationOperationId>,
+        bytes: u64,
+    ) {
+        if operation_id
+            .is_some_and(|operation_id| !self.verification_operation_matches(&id, operation_id))
+        {
+            log::info!("Ignoring stale completed-file verification operation for {id}");
+            return;
+        }
         if self.reset_is_waiting_for_new_attempt(&id) || !self.verification_is_inflight(&id) {
             log::info!("Ignoring stale completed-file verification for {id}");
             return;
@@ -668,17 +685,9 @@ impl App {
         self.set_alert_status(status);
     }
 
-    pub(crate) fn handle_completed_file_verified_for_operation(
-        &mut self,
-        id: FileId,
-        operation_id: VerificationOperationId,
-        bytes: u64,
-    ) {
-        if !self.verification_operation_matches(&id, operation_id) {
-            log::info!("Ignoring stale completed-file verification operation for {id}");
-            return;
-        }
-        self.handle_completed_file_verified_event(id, bytes);
+    #[cfg(test)]
+    pub(crate) fn handle_completed_file_verified_event(&mut self, id: FileId, bytes: u64) {
+        self.handle_completed_file_verified_event_with_operation(id, None, bytes);
     }
 
     pub(crate) fn handle_verification_skipped_event(&mut self, id: FileId, completed: bool) {

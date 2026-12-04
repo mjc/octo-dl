@@ -476,13 +476,11 @@ impl DownloadProgress for FileProgress {
     }
 
     fn on_resume_validation_chunk(&self, _name: &str, bytes_delta: u64) {
-        let _ = self
-            .tx
-            .send(DownloadEvent::VerificationProgressForOperation {
-                id: self.id.clone(),
-                operation_id: VerificationOperationId::new(self.attempt_id.raw()),
-                bytes_delta,
-            });
+        let _ = self.tx.send(DownloadEvent::VerificationProgress {
+            id: self.id.clone(),
+            operation_id: Some(VerificationOperationId::new(self.attempt_id.raw())),
+            bytes_delta,
+        });
     }
 
     fn on_progress(&self, _name: &str, delta: ProgressDelta) {
@@ -556,17 +554,11 @@ impl VerificationProgress {
         if bytes_delta == 0 {
             return;
         }
-        let event = self.operation_id.map_or_else(
-            || DownloadEvent::VerificationProgress {
-                id: self.id.clone(),
-                bytes_delta,
-            },
-            |operation_id| DownloadEvent::VerificationProgressForOperation {
-                id: self.id.clone(),
-                operation_id,
-                bytes_delta,
-            },
-        );
+        let event = DownloadEvent::VerificationProgress {
+            id: self.id.clone(),
+            operation_id: self.operation_id,
+            bytes_delta,
+        };
         let _ = self.tx.send(event);
     }
 }
@@ -1145,18 +1137,11 @@ async fn verify_completed_files(
             {
                 Ok(result) => {
                     progress.flush_pending();
-                    if let Some(operation_id) = operation_id {
-                        let _ = tx.send(DownloadEvent::CompletedFileVerifiedForOperation {
-                            id,
-                            operation_id,
-                            bytes: result.bytes,
-                        });
-                    } else {
-                        let _ = tx.send(DownloadEvent::CompletedFileVerified {
-                            id,
-                            bytes: result.bytes,
-                        });
-                    }
+                    let _ = tx.send(DownloadEvent::CompletedFileVerified {
+                        id,
+                        operation_id,
+                        bytes: result.bytes,
+                    });
                     let mut message = String::with_capacity(item.path.len().saturating_add(40));
                     let _ = write!(message, "Verified {}: ", item.path);
                     crate::format::push_formatted_bytes(&mut message, result.bytes);
@@ -1280,20 +1265,12 @@ async fn reverify_resume_files(
             {
                 Ok(result) if result.sidecar_loaded => {
                     progress.flush_pending();
-                    if let Some(operation_id) = operation_id {
-                        let _ = tx.send(DownloadEvent::ResumeReverifiedForOperation {
-                            id: id.clone(),
-                            operation_id,
-                            chunks: result.chunks,
-                            bytes: result.bytes,
-                        });
-                    } else {
-                        let _ = tx.send(DownloadEvent::ResumeReverified {
-                            id: id.clone(),
-                            chunks: result.chunks,
-                            bytes: result.bytes,
-                        });
-                    }
+                    let _ = tx.send(DownloadEvent::ResumeReverified {
+                        id: id.clone(),
+                        operation_id,
+                        chunks: result.chunks,
+                        bytes: result.bytes,
+                    });
                     reverified.lock().await.insert(id, result);
                     let _ = tx.send(DownloadEvent::StatusMessage(format!(
                         "Reverified {}: {} chunk(s), {} reusable",
@@ -1304,20 +1281,12 @@ async fn reverify_resume_files(
                 }
                 Ok(result) => {
                     progress.flush_pending();
-                    if let Some(operation_id) = operation_id {
-                        let _ = tx.send(DownloadEvent::ResumeReverifiedForOperation {
-                            id: id.clone(),
-                            operation_id,
-                            chunks: 0,
-                            bytes: 0,
-                        });
-                    } else {
-                        let _ = tx.send(DownloadEvent::ResumeReverified {
-                            id: id.clone(),
-                            chunks: 0,
-                            bytes: 0,
-                        });
-                    }
+                    let _ = tx.send(DownloadEvent::ResumeReverified {
+                        id: id.clone(),
+                        operation_id,
+                        chunks: 0,
+                        bytes: 0,
+                    });
                     reverified.lock().await.insert(id, result);
                     let _ = tx.send(DownloadEvent::StatusMessage(format!(
                         "Reverified {}: no resume sidecar",

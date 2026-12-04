@@ -496,12 +496,9 @@ const fn download_event_name(event: &DownloadEvent) -> &'static str {
         DownloadEvent::ResumeValidationStarted { .. } => "resume validation start",
         DownloadEvent::Progress { .. } => "progress",
         DownloadEvent::VerificationProgress { .. } => "verification progress",
-        DownloadEvent::VerificationProgressForOperation { .. } => "verification progress",
         DownloadEvent::ResumeReused { .. } => "resume reuse",
         DownloadEvent::ResumeReverified { .. } => "resume reverify",
-        DownloadEvent::ResumeReverifiedForOperation { .. } => "resume reverify",
         DownloadEvent::CompletedFileVerified { .. } => "completed-file verification",
-        DownloadEvent::CompletedFileVerifiedForOperation { .. } => "completed-file verification",
         DownloadEvent::VerificationSkipped { .. } => "verification skip",
         DownloadEvent::VerificationFailed { .. } => "verification failure",
         DownloadEvent::FileComplete { .. } => "file complete",
@@ -593,11 +590,7 @@ pub enum DownloadEvent {
     },
     VerificationProgress {
         id: FileId,
-        bytes_delta: u64,
-    },
-    VerificationProgressForOperation {
-        id: FileId,
-        operation_id: VerificationOperationId,
+        operation_id: Option<VerificationOperationId>,
         bytes_delta: u64,
     },
     ResumeReused {
@@ -608,22 +601,13 @@ pub enum DownloadEvent {
     },
     ResumeReverified {
         id: FileId,
-        chunks: usize,
-        bytes: u64,
-    },
-    ResumeReverifiedForOperation {
-        id: FileId,
-        operation_id: VerificationOperationId,
+        operation_id: Option<VerificationOperationId>,
         chunks: usize,
         bytes: u64,
     },
     CompletedFileVerified {
         id: FileId,
-        bytes: u64,
-    },
-    CompletedFileVerifiedForOperation {
-        id: FileId,
-        operation_id: VerificationOperationId,
+        operation_id: Option<VerificationOperationId>,
         bytes: u64,
     },
     VerificationSkipped {
@@ -780,13 +764,11 @@ impl DownloadProgress for TuiProgress {
     fn on_resume_validation_chunk(&self, name: &str, bytes_delta: u64) {
         let id = self.intern_id(name);
         let attempt_id = self.attempt_id(&id);
-        let _ = self
-            .tx
-            .send(DownloadEvent::VerificationProgressForOperation {
-                id,
-                operation_id: VerificationOperationId::new(attempt_id.raw()),
-                bytes_delta,
-            });
+        let _ = self.tx.send(DownloadEvent::VerificationProgress {
+            id,
+            operation_id: Some(VerificationOperationId::new(attempt_id.raw())),
+            bytes_delta,
+        });
     }
 
     fn on_progress(&self, name: &str, delta: ProgressDelta) {
@@ -1231,12 +1213,12 @@ mod tests {
         progress.on_resume_validation_chunk(file_id.as_str(), 32);
         assert!(matches!(
             rx.blocking_recv().expect("validation progress should be emitted"),
-            DownloadEvent::VerificationProgressForOperation {
+            DownloadEvent::VerificationProgress {
                 id,
                 operation_id,
                 bytes_delta,
             } if id == file_id
-                && operation_id == VerificationOperationId::new(4)
+                && operation_id == Some(VerificationOperationId::new(4))
                 && bytes_delta == 32
         ));
 

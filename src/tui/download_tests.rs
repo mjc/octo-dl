@@ -1152,7 +1152,7 @@ mod property_tests {
             let mut actual_total = 0u64;
             let mut events = 0usize;
             while let Ok(event) = rx.try_recv() {
-                let DownloadEvent::VerificationProgress { id, bytes_delta } = event else {
+                let DownloadEvent::VerificationProgress { id, bytes_delta, .. } = event else {
                     prop_assert!(false, "unexpected event emitted");
                     continue;
                 };

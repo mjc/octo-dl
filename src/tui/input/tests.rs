@@ -1203,12 +1203,14 @@ fn handle_main_input_alt_r_pauses_active_file_for_reverify_without_retrying() {
 
     app.handle_download_event(crate::tui::event::DownloadEvent::VerificationProgress {
         id: "active.bin".to_string().into(),
+        operation_id: None,
         bytes_delta: 40,
     });
     assert_verification_state(&app, "active.bin", 40, true);
 
     app.handle_download_event(crate::tui::event::DownloadEvent::ResumeReverified {
         id: "active.bin".to_string().into(),
+        operation_id: None,
         chunks: 1,
         bytes: 70,
     });
@@ -1270,6 +1272,7 @@ fn handle_main_input_alt_r_verifies_completed_file_instead_of_resume_sidecar() {
 
     app.handle_download_event(crate::tui::event::DownloadEvent::VerificationProgress {
         id: "complete.bin".to_string().into(),
+        operation_id: None,
         bytes_delta: 55,
     });
     assert_eq!(
@@ -1279,6 +1282,7 @@ fn handle_main_input_alt_r_verifies_completed_file_instead_of_resume_sidecar() {
 
     app.handle_download_event(crate::tui::event::DownloadEvent::CompletedFileVerified {
         id: "complete.bin".to_string().into(),
+        operation_id: None,
         bytes: 100,
     });
     assert!(!app.is_verifying("complete.bin"));

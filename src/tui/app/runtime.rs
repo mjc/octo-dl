@@ -517,15 +517,16 @@ impl App {
             } => {
                 self.handle_file_progress_event(id, delta, attempt_id);
             }
-            DownloadEvent::VerificationProgress { id, bytes_delta } => {
-                self.handle_verification_progress_event(id, bytes_delta);
-            }
-            DownloadEvent::VerificationProgressForOperation {
+            DownloadEvent::VerificationProgress {
                 id,
                 operation_id,
                 bytes_delta,
             } => {
-                self.handle_verification_progress_for_operation(id, operation_id, bytes_delta);
+                self.handle_verification_progress_event_with_operation(
+                    id,
+                    operation_id,
+                    bytes_delta,
+                );
             }
             DownloadEvent::ResumeReused {
                 id,
@@ -535,26 +536,20 @@ impl App {
             } => {
                 self.handle_resume_reused_event(id, chunks, bytes, attempt_id);
             }
-            DownloadEvent::ResumeReverified { id, chunks, bytes } => {
-                self.handle_resume_reverified_event(id, chunks, bytes);
-            }
-            DownloadEvent::ResumeReverifiedForOperation {
+            DownloadEvent::ResumeReverified {
                 id,
                 operation_id,
                 chunks,
                 bytes,
             } => {
-                self.handle_resume_reverified_for_operation(id, operation_id, chunks, bytes);
+                self.handle_resume_reverified_event_with_operation(id, operation_id, chunks, bytes);
             }
-            DownloadEvent::CompletedFileVerified { id, bytes } => {
-                self.handle_completed_file_verified_event(id, bytes);
-            }
-            DownloadEvent::CompletedFileVerifiedForOperation {
+            DownloadEvent::CompletedFileVerified {
                 id,
                 operation_id,
                 bytes,
             } => {
-                self.handle_completed_file_verified_for_operation(id, operation_id, bytes);
+                self.handle_completed_file_verified_event_with_operation(id, operation_id, bytes);
             }
             DownloadEvent::VerificationSkipped { id, completed } => {
                 self.handle_verification_skipped_event(id, completed);
@@ -1985,6 +1980,7 @@ mod tests {
         download_tx
             .try_send(DownloadEvent::VerificationProgress {
                 id: "file.bin".into(),
+                operation_id: None,
                 bytes_delta: 25,
             })
             .expect("verification progress event should send");

@@ -1628,6 +1628,7 @@ fn stale_old_attempt_cancel_is_ignored_after_alt_r_resume() {
     app.perform_reverify_file_action(&file_id);
     app.handle_download_event(crate::tui::event::DownloadEvent::ResumeReverified {
         id: file_id.clone(),
+        operation_id: None,
         chunks: 1,
         bytes: 47,
     });
@@ -3076,9 +3077,9 @@ fn stale_resume_validation_progress_operation_is_ignored_after_new_attempt() {
     );
     mark_verification_inflight(&mut app, "file.bin");
 
-    app.handle_download_event(DownloadEvent::VerificationProgressForOperation {
+    app.handle_download_event(DownloadEvent::VerificationProgress {
         id: file_id.clone(),
-        operation_id: crate::tui::event::VerificationOperationId::new(0),
+        operation_id: Some(crate::tui::event::VerificationOperationId::new(0)),
         bytes_delta: 40,
     });
     assert_eq!(
@@ -3088,9 +3089,9 @@ fn stale_resume_validation_progress_operation_is_ignored_after_new_attempt() {
         0
     );
 
-    app.handle_download_event(DownloadEvent::VerificationProgressForOperation {
+    app.handle_download_event(DownloadEvent::VerificationProgress {
         id: file_id.clone(),
-        operation_id: crate::tui::event::VerificationOperationId::new(1),
+        operation_id: Some(crate::tui::event::VerificationOperationId::new(1)),
         bytes_delta: 40,
     });
     assert_eq!(
@@ -3115,9 +3116,9 @@ fn collection_resume_validation_progress_uses_current_attempt_and_rejects_stale_
         id: file_id.clone(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     });
-    app.handle_download_event(DownloadEvent::VerificationProgressForOperation {
+    app.handle_download_event(DownloadEvent::VerificationProgress {
         id: file_id.clone(),
-        operation_id: crate::tui::event::VerificationOperationId::new(0),
+        operation_id: Some(crate::tui::event::VerificationOperationId::new(0)),
         bytes_delta: 25,
     });
     assert_eq!(
@@ -3135,9 +3136,9 @@ fn collection_resume_validation_progress_uses_current_attempt_and_rejects_stale_
         id: file_id.clone(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(1),
     });
-    app.handle_download_event(DownloadEvent::VerificationProgressForOperation {
+    app.handle_download_event(DownloadEvent::VerificationProgress {
         id: file_id.clone(),
-        operation_id: crate::tui::event::VerificationOperationId::new(0),
+        operation_id: Some(crate::tui::event::VerificationOperationId::new(0)),
         bytes_delta: 10,
     });
     assert_eq!(
@@ -3148,9 +3149,9 @@ fn collection_resume_validation_progress_uses_current_attempt_and_rejects_stale_
         "progress from the previous collection attempt must be ignored"
     );
 
-    app.handle_download_event(DownloadEvent::VerificationProgressForOperation {
+    app.handle_download_event(DownloadEvent::VerificationProgress {
         id: file_id.clone(),
-        operation_id: crate::tui::event::VerificationOperationId::new(1),
+        operation_id: Some(crate::tui::event::VerificationOperationId::new(1)),
         bytes_delta: 10,
     });
     assert_eq!(
@@ -3178,6 +3179,7 @@ fn stale_completed_verification_after_reset_cannot_complete_new_attempt() {
     app.perform_reset_file_action(&file_id);
     app.handle_download_event(DownloadEvent::CompletedFileVerified {
         id: file_id.clone(),
+        operation_id: None,
         bytes: 128,
     });
 
@@ -3208,9 +3210,9 @@ fn typed_stale_verification_operation_is_rejected_after_reset() {
             .raw(),
     );
     app.perform_reset_file_action(&file_id);
-    app.handle_download_event(DownloadEvent::CompletedFileVerifiedForOperation {
+    app.handle_download_event(DownloadEvent::CompletedFileVerified {
         id: file_id.clone(),
-        operation_id: old_operation,
+        operation_id: Some(old_operation),
         bytes: 128,
     });
 
@@ -3889,6 +3891,7 @@ fn resume_validation_progress_transitions_to_download_progress_on_network_bytes(
     });
     app.handle_download_event(crate::tui::event::DownloadEvent::VerificationProgress {
         id: file_id.clone(),
+        operation_id: None,
         bytes_delta: 40,
     });
 
