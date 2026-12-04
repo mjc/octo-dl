@@ -594,7 +594,7 @@ fn register_cli_package_in_session(
         }
     }
     session.prune_empty_packages();
-    crate::core::validate_snapshot(session)
+    crate::core::validate_snapshot(session).map_err(|error| error.to_string())
 }
 
 fn resumable_urls<I>(session: &SessionSnapshot, selected_urls: I) -> Vec<(usize, String)>
@@ -1045,7 +1045,7 @@ async fn resume_session(
     let mut resume_config = effective_resume_config(&session.config, config);
     prepare_cli_download_root(&mut resume_config)?;
     session.config.clone_from(&resume_config);
-    let restart = build_restart_snapshot(&session).map_err(crate::Error::Download)?;
+    let restart = build_restart_snapshot(&session)?;
     // Decrypt credentials
     let (email, password, saved_mfa) = session
         .credentials

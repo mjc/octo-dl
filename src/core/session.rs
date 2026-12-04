@@ -189,7 +189,7 @@ struct UnvalidatedSessionSnapshot {
 }
 
 impl TryFrom<UnvalidatedSessionSnapshot> for SessionSnapshot {
-    type Error = String;
+    type Error = SnapshotValidationError;
 
     fn try_from(snapshot: UnvalidatedSessionSnapshot) -> Result<Self, Self::Error> {
         let snapshot = Self {
@@ -519,52 +519,90 @@ const fn session_resume_priority(snapshot: &SessionSnapshot) -> u8 {
 ///
 /// Returns an error when the snapshot version, URL set, package set, or file
 /// relationships are invalid.
-pub fn validate_snapshot(snapshot: &SessionSnapshot) -> Result<(), String> {
+#[derive(Debug, thiserror::Error)]
+pub enum SnapshotValidationError {
+    #[error("unsupported session version {0}")]
+    UnsupportedVersion(u32),
+    #[error("empty sessions cannot be persisted")]
+    Empty,
+    #[error("duplicate tracked url {0}")]
+    DuplicateUrl(String),
+    #[error("duplicate package id {0}")]
+    DuplicatePackageId(crate::core::PackageId),
+    #[error("duplicate package key {0}")]
+    DuplicatePackageKey(crate::core::PackageKey),
+    #[error("empty package {0} is unsupported")]
+    EmptyPackage(crate::core::PackageId),
+    #[error("duplicate file id {0}")]
+    DuplicateFileId(crate::core::FileId),
+    #[error("file {file_id} package_id {actual} does not match package {expected}")]
+    PackageMismatch {
+        file_id: crate::core::FileId,
+        actual: crate::core::PackageId,
+        expected: crate::core::PackageId,
+    },
+    #[error("file {file_id} references untracked source_url {source_url}")]
+    UntrackedSourceUrl {
+        file_id: crate::core::FileId,
+        source_url: String,
+    },
+}
+
+/// Checks that a persisted session snapshot satisfies its invariants.
+///
+/// # Errors
+/// Returns the first invariant violation found in the snapshot.
+pub fn validate_snapshot(snapshot: &SessionSnapshot) -> Result<(), SnapshotValidationError> {
     if snapshot.version != SESSION_VERSION {
-        return Err(format!("unsupported session version {}", snapshot.version));
+        return Err(SnapshotValidationError::UnsupportedVersion(
+            snapshot.version,
+        ));
     }
     if snapshot.urls.is_empty() && snapshot.packages.is_empty() {
-        return Err("empty sessions cannot be persisted".to_string());
+        return Err(SnapshotValidationError::Empty);
     }
 
     let mut packages_by_id = std::collections::HashSet::new();
     let mut tracked_urls = std::collections::HashSet::new();
     for url in &snapshot.urls {
         if !tracked_urls.insert(url.url.clone()) {
-            return Err(format!("duplicate tracked url {}", url.url));
+            return Err(SnapshotValidationError::DuplicateUrl(url.url.clone()));
         }
     }
 
     let mut package_keys = std::collections::HashSet::new();
     for package in &snapshot.packages {
         if !packages_by_id.insert(package.id) {
-            return Err(format!("duplicate package id {}", package.id));
+            return Err(SnapshotValidationError::DuplicatePackageId(package.id));
         }
         if !package_keys.insert(package.key.clone()) {
-            return Err(format!("duplicate package key {}", package.key));
+            return Err(SnapshotValidationError::DuplicatePackageKey(
+                package.key.clone(),
+            ));
         }
     }
 
     let mut file_ids = std::collections::HashSet::new();
     for package in &snapshot.packages {
         if package.files.is_empty() {
-            return Err(format!("empty package {} is unsupported", package.id));
+            return Err(SnapshotValidationError::EmptyPackage(package.id));
         }
         for file in &package.files {
             if !file_ids.insert(file.id.clone()) {
-                return Err(format!("duplicate file id {}", file.id));
+                return Err(SnapshotValidationError::DuplicateFileId(file.id.clone()));
             }
             if file.package_id != package.id {
-                return Err(format!(
-                    "file {} package_id {} does not match package {}",
-                    file.id, file.package_id, package.id
-                ));
+                return Err(SnapshotValidationError::PackageMismatch {
+                    file_id: file.id.clone(),
+                    actual: file.package_id,
+                    expected: package.id,
+                });
             }
             if !tracked_urls.contains(&file.source_url) {
-                return Err(format!(
-                    "file {} references untracked source_url {}",
-                    file.id, file.source_url
-                ));
+                return Err(SnapshotValidationError::UntrackedSourceUrl {
+                    file_id: file.id.clone(),
+                    source_url: file.source_url.clone(),
+                });
             }
         }
     }

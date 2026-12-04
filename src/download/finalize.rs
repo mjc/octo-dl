@@ -35,6 +35,7 @@ const fn is_condensed_mac_mismatch(error: &Error) -> bool {
         | Error::FileExists { .. }
         | Error::Download(_)
         | Error::InvalidDownloadConfig(_)
+        | Error::InvalidSessionSnapshot(_)
         | Error::Http(_)
         | Error::Cancelled => false,
     }

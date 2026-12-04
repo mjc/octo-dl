@@ -130,7 +130,9 @@ where
 ///
 /// # Errors
 /// Returns the validation error when the session snapshot is inconsistent.
-pub fn build_restart_snapshot(session: &SessionSnapshot) -> Result<RestartSnapshot, String> {
+pub fn build_restart_snapshot(
+    session: &SessionSnapshot,
+) -> Result<RestartSnapshot, crate::core::SnapshotValidationError> {
     crate::core::validate_snapshot(session)?;
     let download_root = session.config.path.as_deref().map(Path::new);
     Ok(reconcile_restart(

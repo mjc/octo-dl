@@ -87,6 +87,10 @@ pub enum Error {
     #[error("Invalid download configuration: {0}")]
     InvalidDownloadConfig(#[from] crate::config::DownloadConfigError),
 
+    /// A persisted session snapshot violates its invariants.
+    #[error("Invalid session snapshot: {0}")]
+    InvalidSessionSnapshot(#[from] crate::core::SnapshotValidationError),
+
     /// HTTP request error.
     #[error("HTTP error: {0}")]
     Http(#[from] reqwest::Error),
@@ -107,6 +111,7 @@ impl Error {
             | Self::FileExists { .. }
             | Self::Download(_)
             | Self::InvalidDownloadConfig(_)
+            | Self::InvalidSessionSnapshot(_)
             | Self::Http(_) => false,
         }
     }

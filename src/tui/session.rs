@@ -322,7 +322,7 @@ fn rebuild_packages(session: &mut SessionSnapshot) -> Result<(), String> {
     if session.urls.is_empty() && session.packages.is_empty() {
         return Ok(());
     }
-    validate_snapshot(session)
+    validate_snapshot(session).map_err(|error| error.to_string())
 }
 
 fn remove_orphaned_urls(
