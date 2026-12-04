@@ -1,18 +1,13 @@
 use indexmap::IndexMap;
 use ratatui::widgets::ListState;
 
-use crate::core::{DownloadState, FileId, PackageId};
+use crate::core::{DownloadState, FileId};
 
 use super::TuiRow;
 use super::rows::{build_file_sort_key, cached_file_sort_key_matches, visible_rows_for};
 use crate::tui::app::{FileUiMap, PackageExpansionOverrides, SortState, TransientRow};
 
-fn apply_file_ui_sync(
-    state: &mut crate::tui::app::FileUiState,
-    name: &str,
-    package_id: Option<PackageId>,
-    is_downloading: bool,
-) {
+fn apply_file_ui_sync(state: &mut crate::tui::app::FileUiState, name: &str, is_downloading: bool) {
     if !state
         .sort_key
         .as_ref()
@@ -20,29 +15,17 @@ fn apply_file_ui_sync(
     {
         state.sort_key = Some(build_file_sort_key(name));
     }
-    state.package_id = package_id;
     if !is_downloading {
         state.speed = 0;
     }
 }
 
-fn sync_file_ui_entry(
-    file_ui: &mut FileUiMap,
-    id: &FileId,
-    name: &str,
-    package_id: Option<PackageId>,
-    is_downloading: bool,
-) {
+fn sync_file_ui_entry(file_ui: &mut FileUiMap, id: &FileId, name: &str, is_downloading: bool) {
     if let Some(state) = file_ui.get_mut(id) {
-        apply_file_ui_sync(state, name, package_id, is_downloading);
+        apply_file_ui_sync(state, name, is_downloading);
         return;
     }
-    apply_file_ui_sync(
-        file_ui.entry(id.clone()).or_default(),
-        name,
-        package_id,
-        is_downloading,
-    );
+    apply_file_ui_sync(file_ui.entry(id.clone()).or_default(), name, is_downloading);
 }
 
 pub(in crate::tui) fn sync_visible_files(
@@ -60,7 +43,6 @@ pub(in crate::tui) fn sync_visible_files(
             file_ui,
             &file.id,
             &file.path,
-            Some(file.package_id),
             file.lifecycle.is_downloading(),
         );
     }
@@ -68,7 +50,7 @@ pub(in crate::tui) fn sync_visible_files(
     overlay_files.retain(|id, _| !core_state.files().contains_key(id));
     for (id, entry) in overlay_files.iter() {
         let file = entry.file();
-        sync_file_ui_entry(file_ui, id, &file.name, None, file.status.is_downloading());
+        sync_file_ui_entry(file_ui, id, &file.name, file.status.is_downloading());
     }
 
     file_ui.retain(|file_id, _| {

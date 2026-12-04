@@ -76,7 +76,7 @@ impl<'a> PackageDisplayStats<'a> {
             self.source_url = &file.source_url;
         }
         self.downloading |= file.lifecycle.is_downloading();
-        self.verifying |= app.is_verification_active(&file.id);
+        self.verifying |= app.verification_is_inflight(&file.id);
 
         if let Some(folder) = file.path.split('/').next().filter(|part| !part.is_empty()) {
             self.common_folder = match self.common_folder {

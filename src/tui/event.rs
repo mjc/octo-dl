@@ -193,10 +193,7 @@ impl DownloadEventSender {
         {
             return self.send_progress(id, delta, attempt_id);
         }
-        // URL submissions are API commands, not worker lifecycle state. They
-        // must preserve the caller's immediate backpressure result instead of
-        // being accepted into the durable worker-event backlog.
-        if let DownloadEvent::StatusMessage(_) | DownloadEvent::UrlsReceived { .. } = &event {
+        if let DownloadEvent::StatusMessage(_) = &event {
             return self.tx.try_send(event);
         }
 
@@ -475,7 +472,6 @@ const fn download_event_name(event: &DownloadEvent) -> &'static str {
         DownloadEvent::ResumeReused { .. } => "resume reuse",
         DownloadEvent::ResumeReverified { .. } => "resume reverify",
         DownloadEvent::CompletedFileVerified { .. } => "completed-file verification",
-        DownloadEvent::VerificationSkipped { .. } => "verification skip",
         DownloadEvent::VerificationFailed { .. } => "verification failure",
         DownloadEvent::FileComplete { .. } => "file complete",
         DownloadEvent::FileCancelled { .. } => "file cancellation",
@@ -487,7 +483,6 @@ const fn download_event_name(event: &DownloadEvent) -> &'static str {
         DownloadEvent::FileQueued(_) => "file queued",
         DownloadEvent::UrlResolved { .. } => "URL resolved",
         DownloadEvent::StatusMessage(_) => "status message",
-        DownloadEvent::UrlsReceived { .. } => "URLs received",
         DownloadEvent::ProgressWakeup => "progress wakeup",
     }
 }
@@ -538,7 +533,7 @@ pub enum VerificationTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyFileRequest {
     pub file: FileId,
-    pub operation: Option<VerificationOperationId>,
+    pub operation: VerificationOperationId,
     pub resume_attempt: Option<DownloadAttemptId>,
 }
 
@@ -569,7 +564,6 @@ pub enum ErrorScope {
     Setup,
     DownloadTask,
     SourceUrl(String),
-    File(FileId),
 }
 
 impl std::fmt::Display for ErrorScope {
@@ -578,7 +572,6 @@ impl std::fmt::Display for ErrorScope {
             Self::Setup => formatter.write_str("setup"),
             Self::DownloadTask => formatter.write_str("download task"),
             Self::SourceUrl(url) => formatter.write_str(url),
-            Self::File(file_id) => write!(formatter, "{file_id}"),
         }
     }
 }
@@ -606,7 +599,7 @@ pub enum DownloadEvent {
     },
     VerificationProgress {
         id: FileId,
-        operation_id: Option<VerificationOperationId>,
+        operation_id: VerificationOperationId,
         bytes_delta: u64,
     },
     ResumeReused {
@@ -617,18 +610,14 @@ pub enum DownloadEvent {
     },
     ResumeReverified {
         id: FileId,
-        operation_id: Option<VerificationOperationId>,
+        operation_id: VerificationOperationId,
         chunks: usize,
         bytes: u64,
     },
     CompletedFileVerified {
         id: FileId,
-        operation_id: Option<VerificationOperationId>,
+        operation_id: VerificationOperationId,
         bytes: u64,
-    },
-    VerificationSkipped {
-        id: FileId,
-        completed: bool,
     },
     VerificationFailed {
         id: FileId,
@@ -667,9 +656,6 @@ pub enum DownloadEvent {
         url: String,
     },
     StatusMessage(String),
-    UrlsReceived {
-        urls: Vec<String>,
-    },
     ProgressWakeup,
 }
 

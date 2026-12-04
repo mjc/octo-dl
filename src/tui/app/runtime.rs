@@ -383,9 +383,8 @@ impl App {
             }
         };
         if self.has_active_session() {
-            let _ = self.mutate_session_and_save(|session| {
-                session.credentials = credentials;
-            });
+            self.core_state.session_meta.credentials = credentials;
+            self.persist_core_state_session();
             return;
         }
         if self.core_state.urls().is_empty()
@@ -450,7 +449,6 @@ impl App {
             );
         }
         self.sync_visible_files();
-        self.recompute_totals();
     }
 
     #[expect(
@@ -509,11 +507,7 @@ impl App {
                 operation_id,
                 bytes_delta,
             } => {
-                self.handle_verification_progress_event_with_operation(
-                    id,
-                    operation_id,
-                    bytes_delta,
-                );
+                self.handle_verification_progress_event(id, operation_id, bytes_delta);
             }
             DownloadEvent::ResumeReused {
                 id,
@@ -529,17 +523,14 @@ impl App {
                 chunks,
                 bytes,
             } => {
-                self.handle_resume_reverified_event_with_operation(id, operation_id, chunks, bytes);
+                self.handle_resume_reverified_event(id, operation_id, chunks, bytes);
             }
             DownloadEvent::CompletedFileVerified {
                 id,
                 operation_id,
                 bytes,
             } => {
-                self.handle_completed_file_verified_event_with_operation(id, operation_id, bytes);
-            }
-            DownloadEvent::VerificationSkipped { id, completed } => {
-                self.handle_verification_skipped_event(id, completed);
+                self.handle_completed_file_verified_event(id, operation_id, bytes);
             }
             DownloadEvent::VerificationFailed {
                 id,
@@ -583,9 +574,6 @@ impl App {
             DownloadEvent::StatusMessage(message) => {
                 log::info!("Status: {}", crate::url::redact_mega_url_keys(&message));
                 self.set_status(message);
-            }
-            DownloadEvent::UrlsReceived { urls } => {
-                self.handle_ui_action(UiAction::AddUrls(urls));
             }
             DownloadEvent::ProgressWakeup => {
                 // The wakeup shares the channel with lifecycle events. Drain
@@ -690,20 +678,23 @@ impl App {
     }
 
     pub(crate) fn log_progress_summary(&self) {
+        let files_total = self.files_total();
+        let total_downloaded = self.total_downloaded();
+        let total_size = self.total_size();
         let Some(pct) = progress_summary_pct(
-            self.files_total,
-            self.total_downloaded,
-            self.total_size,
-            self.total_network_downloaded,
+            files_total,
+            total_downloaded,
+            total_size,
+            self.total_network_downloaded(),
         ) else {
             return;
         };
         log::info!(
             "[progress] {}/{} files, {} / {} ({}%), {}/s",
-            self.files_completed,
-            self.files_total,
-            format_bytes(self.total_downloaded),
-            format_bytes(self.total_size),
+            self.files_completed(),
+            files_total,
+            format_bytes(total_downloaded),
+            format_bytes(total_size),
             pct,
             format_bytes(self.current_speed),
         );

@@ -3,7 +3,6 @@ use super::super::dashboard::{
     DashboardFileRow, DashboardFileStatus, DashboardPackageRow, DashboardUiMode,
     DownloadDashboardState, SharedDashboardSnapshot, TargetIndex, TargetMatch,
 };
-use super::super::event::{DownloadEvent, DownloadEventSender};
 use super::helpers::{self, infer_host, require_api_key};
 use super::selection;
 use super::*;
@@ -46,19 +45,15 @@ struct TestSnapshotState {
     packages: Vec<TestSnapshotPackage>,
 }
 
-fn state_without_shared() -> (ApiState, mpsc::Receiver<DownloadEvent>) {
-    let (tx, rx) = DownloadEventSender::channel();
+fn default_shared_state() -> (SharedAppState, mpsc::Receiver<UiAction>) {
+    let (action_tx, action_rx) = mpsc::channel(64);
+    let (_state_tx, state_rx) = watch::channel(SharedDashboardSnapshot::default());
     (
-        ApiState {
-            tx,
-            host: "127.0.0.1".to_string(),
-            shared: None,
-            remote_tui_stream: false,
-            bookmarklet_host: None,
-            api_key: None,
-            shutdown: CancellationToken::new(),
+        SharedAppState {
+            action_tx,
+            state_rx,
         },
-        rx,
+        action_rx,
     )
 }
 
@@ -73,17 +68,15 @@ fn state_with_snapshot_and_sender(
     mpsc::Receiver<UiAction>,
     watch::Sender<SharedDashboardSnapshot>,
 ) {
-    let (event_tx, _event_rx) = DownloadEventSender::channel();
     let (action_tx, action_rx) = mpsc::channel(64);
     let (state_tx, state_rx) = watch::channel(shared_snapshot_from_json(snapshot));
     (
         ApiState {
-            tx: event_tx,
             host: "127.0.0.1".to_string(),
-            shared: Some(SharedAppState {
+            shared: SharedAppState {
                 action_tx,
                 state_rx,
-            }),
+            },
             remote_tui_stream: false,
             bookmarklet_host: None,
             api_key: None,
@@ -100,7 +93,6 @@ fn state_with_dashboard(
     bookmarklet_host: Option<String>,
     api_key: Option<ApiKey>,
 ) -> (ApiState, mpsc::Receiver<UiAction>) {
-    let (event_tx, _event_rx) = DownloadEventSender::channel();
     let (action_tx, action_rx) = mpsc::channel(64);
     let mut state = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", Some(9723));
     state.files = files;
@@ -115,12 +107,11 @@ fn state_with_dashboard(
     let (_state_tx, state_rx) = watch::channel(snapshot);
     (
         ApiState {
-            tx: event_tx,
             host: "127.0.0.1".to_string(),
-            shared: Some(SharedAppState {
+            shared: SharedAppState {
                 action_tx,
                 state_rx,
-            }),
+            },
             remote_tui_stream: false,
             bookmarklet_host,
             api_key,
@@ -184,17 +175,15 @@ fn state_with_snapshot_options(
     bookmarklet_host: Option<String>,
     api_key: Option<ApiKey>,
 ) -> (ApiState, mpsc::Receiver<UiAction>) {
-    let (event_tx, _event_rx) = DownloadEventSender::channel();
     let (action_tx, action_rx) = mpsc::channel(64);
     let (_state_tx, state_rx) = watch::channel(shared_snapshot_from_json(snapshot));
     (
         ApiState {
-            tx: event_tx,
             host: "127.0.0.1".to_string(),
-            shared: Some(SharedAppState {
+            shared: SharedAppState {
                 action_tx,
                 state_rx,
-            }),
+            },
             remote_tui_stream: false,
             bookmarklet_host,
             api_key,
@@ -380,66 +369,6 @@ mod property_tests {
             prop_assert_eq!(duplicate.status(), StatusCode::CONFLICT);
         }
     }
-}
-
-#[test]
-fn dispatch_urls_without_shared_state_sends_download_event() {
-    let (state, mut rx) = state_without_shared();
-    let urls = vec!["https://mega.nz/file/abc#key".to_string()];
-
-    helpers::dispatch_urls(&state, urls.clone());
-
-    match rx.try_recv().expect("download event should be sent") {
-        DownloadEvent::UrlsReceived { urls: received } => assert_eq!(received, urls),
-        other => panic!("unexpected event: {other:?}"),
-    }
-}
-
-#[test]
-fn dispatch_urls_without_shared_state_reports_a_full_event_queue() {
-    let (tx, mut rx) = DownloadEventSender::channel_with_capacity(1);
-    let state = ApiState {
-        tx,
-        host: "127.0.0.1".to_string(),
-        shared: None,
-        remote_tui_stream: false,
-        bookmarklet_host: None,
-        api_key: None,
-        shutdown: CancellationToken::new(),
-    };
-    state
-        .tx
-        .send(DownloadEvent::StatusMessage("occupy queue".to_string()))
-        .expect("test event should occupy the queue");
-
-    assert_eq!(
-        helpers::dispatch_urls(&state, vec!["https://mega.nz/file/full#key".to_string()]),
-        helpers::DispatchOutcome::Unavailable
-    );
-    assert!(matches!(
-        rx.try_recv().expect("occupying event should remain queued"),
-        DownloadEvent::StatusMessage(message) if message == "occupy queue"
-    ));
-}
-
-#[test]
-fn dispatch_urls_without_shared_state_reports_a_closed_event_queue() {
-    let (tx, rx) = DownloadEventSender::channel_with_capacity(1);
-    drop(rx);
-    let state = ApiState {
-        tx,
-        host: "127.0.0.1".to_string(),
-        shared: None,
-        remote_tui_stream: false,
-        bookmarklet_host: None,
-        api_key: None,
-        shutdown: CancellationToken::new(),
-    };
-
-    assert_eq!(
-        helpers::dispatch_urls(&state, vec!["https://mega.nz/file/closed#key".to_string()]),
-        helpers::DispatchOutcome::Unavailable
-    );
 }
 
 #[test]
@@ -771,16 +700,16 @@ async fn mutation_routes_require_the_configured_api_key() {
         .local_addr()
         .expect("test listener should have an address")
         .port();
-    let server = tokio::spawn(run_api_server(
-        state.tx.clone(),
+    let server = start_api_server(
         "127.0.0.1",
         port,
         Some("127.0.0.1"),
         state.shared.clone(),
         false,
         state.api_key.clone(),
-    ));
-    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    )
+    .await
+    .expect("API server should start");
 
     let response = mega::http_client_builder()
         .unwrap()
@@ -793,7 +722,7 @@ async fn mutation_routes_require_the_configured_api_key() {
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert!(action_rx.try_recv().is_err());
-    server.abort();
+    server.shutdown().await.expect("API server should stop");
 }
 
 #[test]
@@ -814,16 +743,16 @@ async fn dashboard_websocket_answers_ping_without_waiting_for_state_change() {
         .local_addr()
         .expect("test listener should have an address")
         .port();
-    let server = tokio::spawn(run_api_server(
-        state.tx.clone(),
+    let server = start_api_server(
         "127.0.0.1",
         port,
         Some("127.0.0.1"),
         state.shared.clone(),
         true,
         state.api_key.clone(),
-    ));
-    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    )
+    .await
+    .expect("API server should start");
 
     let (mut socket, _) =
         tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/api/dashboard"))
@@ -856,23 +785,22 @@ async fn dashboard_websocket_answers_ping_without_waiting_for_state_change() {
     .expect("server should answer ping while state is unchanged");
 
     assert_eq!(pong.as_ref(), &[1, 2, 3]);
-    server.abort();
+    server.shutdown().await.expect("API server should stop");
 }
 
 #[tokio::test]
 async fn api_startup_returns_bind_error_before_main_loop() {
     let occupied = TcpListener::bind("127.0.0.1:0").expect("test listener should bind");
-    let (event_tx, _event_rx) = DownloadEventSender::channel();
+    let (shared, _action_rx) = default_shared_state();
 
     let result = start_api_server(
-        event_tx,
         "127.0.0.1",
         occupied
             .local_addr()
             .expect("listener should have an address")
             .port(),
         None,
-        None,
+        shared,
         false,
         None,
     )
@@ -890,18 +818,10 @@ async fn api_shutdown_releases_port_before_owner_returns() {
         .expect("test listener should bind")
         .local_addr()
         .expect("listener should have an address");
-    let (event_tx, _event_rx) = DownloadEventSender::channel();
-    let server = start_api_server(
-        event_tx,
-        "127.0.0.1",
-        address.port(),
-        None,
-        None,
-        false,
-        None,
-    )
-    .await
-    .expect("API server should start");
+    let (shared, _action_rx) = default_shared_state();
+    let server = start_api_server("127.0.0.1", address.port(), None, shared, false, None)
+        .await
+        .expect("API server should start");
 
     server
         .shutdown()
@@ -1228,16 +1148,7 @@ async fn parse_api_extracts_code_url_with_numeric_html_entities() {
 }
 
 #[test]
-fn resolve_action_target_requires_valid_shared_state() {
-    let (state, _rx) = state_without_shared();
-    let unavailable =
-        selection::resolve_action_target(&state, None, Some("file.mkv")).expect_err("no dashboard");
-    assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
-}
-
-#[test]
 fn resolve_action_target_uses_target_index_without_decoding_postcard() {
-    let (event_tx, _event_rx) = DownloadEventSender::channel();
     let (action_tx, _action_rx) = mpsc::channel(64);
     let mut dashboard = DownloadDashboardState::empty(DashboardUiMode::Tui, false, "", Some(9723));
     dashboard.files.push(DashboardFileRow {
@@ -1255,12 +1166,11 @@ fn resolve_action_target_uses_target_index_without_decoding_postcard() {
         targets: Arc::new(TargetIndex::from_dashboard(&dashboard)),
     });
     let state = ApiState {
-        tx: event_tx,
         host: "127.0.0.1".to_string(),
-        shared: Some(SharedAppState {
+        shared: SharedAppState {
             action_tx,
             state_rx,
-        }),
+        },
         remote_tui_stream: false,
         bookmarklet_host: None,
         api_key: None,
@@ -1276,7 +1186,7 @@ fn resolve_action_target_uses_target_index_without_decoding_postcard() {
 
 #[test]
 fn require_api_key_accepts_header_and_bearer_token() {
-    let (mut state, _rx) = state_without_shared();
+    let (mut state, _rx) = state_with_snapshot(r#"{"files":[]}"#);
     state.api_key = Some(api_key("secret"));
 
     let mut headers = HeaderMap::new();
@@ -1302,7 +1212,7 @@ fn require_api_key_accepts_header_and_bearer_token() {
 
 #[test]
 fn require_api_key_rejects_missing_or_wrong_key() {
-    let (mut state, _rx) = state_without_shared();
+    let (mut state, _rx) = state_with_snapshot(r#"{"files":[]}"#);
     state.api_key = Some(api_key("secret"));
 
     let headers = HeaderMap::new();
@@ -1437,7 +1347,7 @@ async fn bookmarklet_uses_the_origin_visible_to_the_browser() {
 
 #[test]
 fn forwarded_header_drives_public_host() {
-    let (state, _rx) = state_without_shared();
+    let (state, _rx) = state_with_snapshot(r#"{"files":[]}"#);
     let mut headers = HeaderMap::new();
     headers.insert(
         "forwarded",
@@ -1449,7 +1359,7 @@ fn forwarded_header_drives_public_host() {
 
 #[test]
 fn forwarded_host_precedence_matches_proxy_conventions() {
-    let (state, _rx) = state_without_shared();
+    let (state, _rx) = state_with_snapshot(r#"{"files":[]}"#);
     let mut headers = HeaderMap::new();
     headers.insert(
         "x-forwarded-host",
@@ -1472,7 +1382,6 @@ async fn api_shutdown_closes_active_dashboard_websocket_promptly() {
         .expect("test listener should have an address")
         .port();
     let handle = start_api_server(
-        state.tx.clone(),
         "127.0.0.1",
         port,
         Some("127.0.0.1"),
@@ -1519,7 +1428,6 @@ async fn api_shutdown_closes_active_dashboard_websocket_promptly() {
         .expect("test listener should have an address")
         .port();
     let handle = start_api_server(
-        state.tx.clone(),
         "127.0.0.1",
         port,
         Some("127.0.0.1"),

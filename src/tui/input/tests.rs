@@ -723,7 +723,6 @@ fn handle_main_input_delete_removes_session_entry_and_keeps_selection() {
         "https://mega.nz/folder/root",
     ));
     app.sync_visible_files();
-    app.recompute_totals();
     app.file_list_state.select(Some(1));
 
     app.flush_session_persistence();
@@ -744,7 +743,7 @@ fn handle_main_input_delete_removes_session_entry_and_keeps_selection() {
     assert_eq!(app.visible_file_count(), 1);
     assert!(app.visible_file_ref(&"second.bin".into()).is_some());
     assert_eq!(app.file_list_state.selected(), Some(0));
-    assert_eq!(app.total_size, 20);
+    assert_eq!(app.total_size(), 20);
     assert!(session_path.exists());
 
     let session = app.session_snapshot().expect("session should remain");
@@ -782,7 +781,6 @@ fn handle_main_input_delete_transient_row_forgets_it_without_session_state() {
     ] {
         app.upsert_overlay_file(file, Some("https://mega.nz/folder/root".to_string()));
     }
-    app.recompute_totals();
     app.file_list_state.select(Some(0));
 
     handle_input(&mut app, key(KeyCode::Delete));
@@ -795,7 +793,7 @@ fn handle_main_input_delete_transient_row_forgets_it_without_session_state() {
     assert_eq!(app.visible_file_count(), 1);
     assert!(app.visible_file_ref(&"second.bin".into()).is_some());
     assert_eq!(app.file_list_state.selected(), Some(0));
-    assert_eq!(app.total_size, 0);
+    assert_eq!(app.total_size(), 0);
     assert!(!app.has_active_session());
 }
 
@@ -1216,16 +1214,17 @@ fn handle_main_input_alt_r_pauses_active_file_for_reverify_without_retrying() {
     ));
     assert!(url_rx.try_recv().is_err());
 
+    let op_id = crate::tui::event::VerificationOperationId::new(1);
     app.handle_download_event(crate::tui::event::DownloadEvent::VerificationProgress {
         id: "active.bin".to_string().into(),
-        operation_id: None,
+        operation_id: op_id,
         bytes_delta: 40,
     });
     assert_verification_state(&app, "active.bin", 40, true);
 
     app.handle_download_event(crate::tui::event::DownloadEvent::ResumeReverified {
         id: "active.bin".to_string().into(),
-        operation_id: None,
+        operation_id: op_id,
         chunks: 1,
         bytes: 70,
     });
@@ -1289,9 +1288,10 @@ fn handle_main_input_alt_r_verifies_completed_file_instead_of_resume_sidecar() {
             && files[0].file == "complete.bin"
     ));
 
+    let op_id = crate::tui::event::VerificationOperationId::new(1);
     app.handle_download_event(crate::tui::event::DownloadEvent::VerificationProgress {
         id: "complete.bin".to_string().into(),
-        operation_id: None,
+        operation_id: op_id,
         bytes_delta: 55,
     });
     assert_eq!(
@@ -1301,7 +1301,7 @@ fn handle_main_input_alt_r_verifies_completed_file_instead_of_resume_sidecar() {
 
     app.handle_download_event(crate::tui::event::DownloadEvent::CompletedFileVerified {
         id: "complete.bin".to_string().into(),
-        operation_id: None,
+        operation_id: op_id,
         bytes: 100,
     });
     assert!(!app.is_verifying("complete.bin"));
@@ -1588,19 +1588,18 @@ fn retry_recomputes_totals_for_errored_file() {
         },
         Some("https://mega.nz/file/error".to_string()),
     );
-    app.recompute_totals();
     app.file_list_state.select(Some(0));
 
-    assert_eq!(app.files_total, 0);
-    assert_eq!(app.total_downloaded, 0);
+    assert_eq!(app.files_total(), 0);
+    assert_eq!(app.total_downloaded(), 0);
 
     handle_input(&mut app, key(KeyCode::Char('r')));
 
     let retried = app.visible_file(&"error.bin".into()).unwrap();
     assert_eq!(retried.status, FileStatus::Queued);
     assert_eq!(retried.downloaded, 0);
-    assert_eq!(app.files_total, 0);
-    assert_eq!(app.total_downloaded, 0);
+    assert_eq!(app.files_total(), 0);
+    assert_eq!(app.total_downloaded(), 0);
     assert_eq!(
         url_rx.try_recv().unwrap(),
         DownloadRequest::SubmitUrl {

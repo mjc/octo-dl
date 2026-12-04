@@ -5,7 +5,6 @@ use indexmap::IndexSet;
 use crate::extract_urls;
 
 use super::super::app::UiAction;
-use super::super::event::DownloadEvent;
 use super::ApiState;
 
 pub(super) fn json_error(
@@ -34,17 +33,13 @@ impl DispatchOutcome {
     }
 }
 
-/// Sends a `UiAction` to the event loop, returning 503 if shared state is absent.
+/// Sends a `UiAction` to the event loop, returning 503 if the runtime channel is closed/full.
 pub(super) fn send_ui_action(state: &ApiState, action: UiAction) -> axum::response::Response {
     let outcome = state
         .shared
-        .as_ref()
-        .map_or(DispatchOutcome::Unavailable, |shared| {
-            shared
-                .action_tx
-                .try_send(action)
-                .map_or(DispatchOutcome::Unavailable, |()| DispatchOutcome::Accepted)
-        });
+        .action_tx
+        .try_send(action)
+        .map_or(DispatchOutcome::Unavailable, |()| DispatchOutcome::Accepted);
 
     outcome.error_response().unwrap_or_else(|| {
         let status = match outcome {
@@ -56,23 +51,16 @@ pub(super) fn send_ui_action(state: &ApiState, action: UiAction) -> axum::respon
     })
 }
 
-/// Dispatches extracted URLs — via `UiAction` if shared state is available,
-/// otherwise directly as a `DownloadEvent`.
+/// Dispatches extracted URLs to the interactive runtime.
 pub(super) fn dispatch_urls(state: &ApiState, urls: Vec<String>) -> DispatchOutcome {
     if urls.is_empty() {
         return DispatchOutcome::Noop;
     }
-    if let Some(ref shared) = state.shared {
-        shared
-            .action_tx
-            .try_send(UiAction::AddUrls(urls))
-            .map_or(DispatchOutcome::Unavailable, |()| DispatchOutcome::Accepted)
-    } else {
-        state
-            .tx
-            .send(DownloadEvent::UrlsReceived { urls })
-            .map_or(DispatchOutcome::Unavailable, |()| DispatchOutcome::Accepted)
-    }
+    state
+        .shared
+        .action_tx
+        .try_send(UiAction::AddUrls(urls))
+        .map_or(DispatchOutcome::Unavailable, |()| DispatchOutcome::Accepted)
 }
 
 pub(super) fn extract_urls_from_parse_payload(page: &str, fallback: &str) -> Vec<String> {

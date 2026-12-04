@@ -580,23 +580,15 @@ impl DownloadProgress for FileProgress {
 struct VerificationProgress {
     tx: DownloadEventSender,
     id: FileId,
-    operation_id: Option<VerificationOperationId>,
+    operation_id: VerificationOperationId,
     pending_bytes: AtomicU64,
 }
 
 impl VerificationProgress {
-    #[cfg(test)]
-    fn new<E>(tx: E, id: FileId) -> Self
-    where
-        E: Into<DownloadEventSender>,
-    {
-        Self::with_operation(tx.into(), id, None)
-    }
-
-    const fn with_operation(
+    const fn new(
         tx: DownloadEventSender,
         id: FileId,
-        operation_id: Option<VerificationOperationId>,
+        operation_id: VerificationOperationId,
     ) -> Self {
         Self {
             tx,
@@ -942,11 +934,9 @@ fn split_verify_requests(
     files: Vec<VerifyFileRequest>,
 ) -> (Vec<FileId>, HashMap<FileId, VerificationOperationId>) {
     let mut file_ids = Vec::with_capacity(files.len());
-    let mut operation_ids = HashMap::new();
+    let mut operation_ids = HashMap::with_capacity(files.len());
     for entry in files {
-        if let Some(operation_id) = entry.operation {
-            operation_ids.insert(entry.file.clone(), operation_id);
-        }
+        operation_ids.insert(entry.file.clone(), entry.operation);
         file_ids.push(entry.file);
     }
     (file_ids, operation_ids)
@@ -1307,7 +1297,7 @@ where
             Arc<crate::Downloader>,
             FileId,
             crate::OwnedDownloadItem,
-            Option<VerificationOperationId>,
+            VerificationOperationId,
             DownloadEventSender,
             Arc<VerificationProgress>,
         ) -> Fut
@@ -1339,8 +1329,8 @@ where
                 if item_cancellation.is_cancelled() {
                     return None;
                 }
-                let operation_id = operation_ids.get(&id).copied();
-                let progress = Arc::new(VerificationProgress::with_operation(
+                let operation_id = operation_ids.get(&id).copied()?;
+                let progress = Arc::new(VerificationProgress::new(
                     tx.clone(),
                     id.clone(),
                     operation_id,
@@ -1363,19 +1353,11 @@ where
                 match outcome {
                     Ok(value) => value,
                     Err((error_prefix, error)) => {
-                        let message = format!("{error_prefix}: {error}");
-                        if let Some(operation_id) = operation_id {
-                            let _ = tx.send(DownloadEvent::VerificationFailed {
-                                id,
-                                operation_id,
-                                error: message,
-                            });
-                        } else {
-                            let _ = tx.send(DownloadEvent::ScopeError {
-                                scope: super::event::ErrorScope::File(id),
-                                error: message,
-                            });
-                        }
+                        let _ = tx.send(DownloadEvent::VerificationFailed {
+                            id,
+                            operation_id,
+                            error: format!("{error_prefix}: {error}"),
+                        });
                         None
                     }
                 }
@@ -1383,16 +1365,14 @@ where
         }) => results,
     };
 
-    let (empty_prefix, missing_error, completed_flag) = match target {
+    let (empty_prefix, missing_error) = match target {
         VerificationTarget::Completed => (
             "No completed file(s) found to verify for",
             "Completed file was not found during verification",
-            true,
         ),
         VerificationTarget::Resume => (
             "No matching file(s) found to reverify for",
             "File was not found during reverify",
-            false,
         ),
     };
     if matched == 0 {
@@ -1406,11 +1386,6 @@ where
                 id,
                 operation_id,
                 error: missing_error.to_string(),
-            });
-        } else {
-            let _ = tx.send(DownloadEvent::VerificationSkipped {
-                id,
-                completed: completed_flag,
             });
         }
     }

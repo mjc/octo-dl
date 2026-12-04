@@ -159,10 +159,10 @@ impl DashboardView for App {
 
     fn totals(&self) -> DashboardTotalsView {
         DashboardTotalsView {
-            total_downloaded: self.total_downloaded,
-            total_size: self.total_size,
-            files_completed: self.files_completed,
-            files_total: self.files_total,
+            total_downloaded: self.total_downloaded(),
+            total_size: self.total_size(),
+            files_completed: self.files_completed(),
+            files_total: self.files_total(),
             current_speed: self.current_speed,
         }
     }
@@ -174,7 +174,7 @@ impl DashboardView for App {
     fn activity_counts(&self) -> DashboardActivityCounts {
         let mut counts = DashboardActivityCounts::default();
         for file in self.iter_visible_files() {
-            let kind = if self.is_verification_active(file.id()) {
+            let kind = if self.verification_is_inflight(file.id()) {
                 DashboardActivityKind::Verifying
             } else if file.is_error() {
                 DashboardActivityKind::Error
@@ -464,7 +464,7 @@ impl DashboardView for DownloadDashboardState {
 
 impl<'a> DashboardFileStatusView<'a> {
     pub(super) fn for_app_file(app: &App, file: crate::tui::app::VisibleFileRef<'a>) -> Self {
-        if app.is_verification_active(file.id()) {
+        if app.verification_is_inflight(file.id()) {
             return Self::Verifying;
         }
         match file.status_ref() {

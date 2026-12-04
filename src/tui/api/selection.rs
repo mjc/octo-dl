@@ -15,14 +15,7 @@ pub(super) fn resolve_action_target(
         )));
     };
 
-    let Some(shared) = state.shared.as_ref() else {
-        return Err(Box::new(json_error(
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "interactive state not enabled",
-        )));
-    };
-
-    let resolution = shared.state_rx.borrow().targets.resolve(id, name);
+    let resolution = state.shared.state_rx.borrow().targets.resolve(id, name);
     match resolution {
         TargetLookupResult::Found(target) => Ok(target),
         TargetLookupResult::NotFound => Err(Box::new(json_error(

@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use crate::core::{FileAccounting, PackageId, RateEstimator};
+use crate::core::RateEstimator;
 
 use super::App;
 
@@ -17,7 +17,6 @@ pub struct FileUiState {
     pub speed: u64,
     pub rate: RateEstimator,
     pub sort_key: Option<crate::tui::visible::CachedFileSortKey>,
-    pub package_id: Option<PackageId>,
 }
 
 impl Default for FileUiState {
@@ -26,46 +25,33 @@ impl Default for FileUiState {
             speed: 0,
             rate: transfer_rate_estimator(),
             sort_key: None,
-            package_id: None,
         }
     }
 }
 
 impl App {
-    pub(crate) fn core_file_network_downloaded(file: &crate::core::FileState) -> u64 {
-        file.progress.downloaded_network_bytes.min(file.size)
+    pub(crate) const fn total_downloaded(&self) -> u64 {
+        self.core_state.totals().completed_bytes()
     }
 
-    pub(crate) fn apply_cached_totals(&mut self) {
-        let mut preexisting_complete_bytes = 0_u64;
-        let mut preexisting_complete_files = 0_usize;
-        for file in self.core_state.files().values() {
-            if file.accounting == FileAccounting::Preexisting && file.lifecycle.is_complete() {
-                preexisting_complete_bytes = preexisting_complete_bytes.saturating_add(file.size);
-                preexisting_complete_files = preexisting_complete_files.saturating_add(1);
-            }
-        }
-        self.total_size = self
-            .core_state
-            .totals()
-            .run_total_bytes
-            .saturating_add(preexisting_complete_bytes);
-        self.total_downloaded = self
-            .core_state
-            .totals()
-            .run_completed_bytes
-            .saturating_add(preexisting_complete_bytes);
-        self.files_completed = self
-            .core_state
-            .totals()
-            .run_file_completed
-            .saturating_add(preexisting_complete_files);
-        self.files_total = self
-            .core_state
-            .totals()
-            .run_file_total
-            .saturating_add(preexisting_complete_files);
-        self.total_network_downloaded = self.core_state.totals().displayed_network_bytes;
+    pub(crate) const fn total_size(&self) -> u64 {
+        self.core_state.totals().total_bytes()
+    }
+
+    pub(crate) const fn files_completed(&self) -> usize {
+        self.core_state.totals().completed_files()
+    }
+
+    pub(crate) const fn files_total(&self) -> usize {
+        self.core_state.totals().total_files()
+    }
+
+    pub(crate) const fn total_network_downloaded(&self) -> u64 {
+        self.core_state.totals().displayed_network_bytes
+    }
+
+    pub(crate) fn core_file_network_downloaded(file: &crate::core::FileState) -> u64 {
+        file.progress.downloaded_network_bytes.min(file.size)
     }
 
     pub(crate) fn file_speed(&self, file_id: &crate::core::FileId) -> u64 {
@@ -132,7 +118,7 @@ impl App {
 
         self.current_speed = if self.core_state.totals().run_file_downloading > 0 {
             self.aggregate_rate
-                .record(self.total_network_downloaded, now);
+                .record(self.total_network_downloaded(), now);
             self.aggregate_rate.bytes_per_sec(now)
         } else {
             0
@@ -143,13 +129,9 @@ impl App {
         self.update_speeds_at(Instant::now());
     }
 
-    pub fn recompute_totals(&mut self) {
-        self.apply_cached_totals();
-    }
-
     pub(crate) fn reset_aggregate_rate(&mut self) {
         self.current_speed = 0;
         self.aggregate_rate
-            .reset(self.total_network_downloaded, Instant::now());
+            .reset(self.total_network_downloaded(), Instant::now());
     }
 }

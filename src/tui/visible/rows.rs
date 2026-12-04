@@ -392,10 +392,6 @@ pub(in crate::tui) fn sorted_file_indices(
                     speed: 0,
                     rate: crate::core::RateEstimator::default(),
                     sort_key: Some(build_file_sort_key(&file.name)),
-                    package_id: core_state
-                        .files()
-                        .get(&file.id)
-                        .map(|core_file| core_file.package_id),
                 },
             )
         })
@@ -628,7 +624,6 @@ mod tests {
                         speed: 0,
                         rate: crate::core::RateEstimator::default(),
                         sort_key: Some(build_file_sort_key(&file.name)),
-                        package_id: None,
                     },
                 )
             })
@@ -757,15 +752,7 @@ mod tests {
         let file_ui = core
             .files()
             .keys()
-            .map(|id| {
-                (
-                    id.clone(),
-                    crate::tui::app::FileUiState {
-                        package_id: Some(package_id),
-                        ..Default::default()
-                    },
-                )
-            })
+            .map(|id| (id.clone(), crate::tui::app::FileUiState::default()))
             .collect();
         let mut expanded = PackageExpansionOverrides::default();
         expanded.insert(package_id, ExpansionOverride::Expanded);
@@ -809,7 +796,6 @@ mod tests {
                 (
                     entry.id.clone(),
                     crate::tui::app::FileUiState {
-                        package_id: Some(package_id),
                         sort_key: Some(build_file_sort_key(&entry.path)),
                         ..Default::default()
                     },

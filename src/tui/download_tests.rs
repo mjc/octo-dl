@@ -96,7 +96,7 @@ fn drain_ready_requests_collects_follow_up_verification_requests_in_order() {
         target: VerificationTarget::Resume,
         files: vec![VerifyFileRequest {
             file: "resume-a.bin".into(),
-            operation: None,
+            operation: VerificationOperationId::new(1),
             resume_attempt: None,
         }],
     };
@@ -105,7 +105,7 @@ fn drain_ready_requests_collects_follow_up_verification_requests_in_order() {
         target: VerificationTarget::Completed,
         files: vec![VerifyFileRequest {
             file: "complete-a.bin".into(),
-            operation: None,
+            operation: VerificationOperationId::new(2),
             resume_attempt: None,
         }],
     };
@@ -114,7 +114,7 @@ fn drain_ready_requests_collects_follow_up_verification_requests_in_order() {
         target: VerificationTarget::Resume,
         files: vec![VerifyFileRequest {
             file: "resume-b.bin".into(),
-            operation: None,
+            operation: VerificationOperationId::new(3),
             resume_attempt: None,
         }],
     };
@@ -266,7 +266,7 @@ async fn resubmitted_deleted_download_uses_current_file_attempt_through_request_
         assert!(!app.core_state.files().contains_key(&id));
         previous_item = Some(item);
     }
-    app.flush_session_persistence();
+    app.flush_session_persistence_async().await;
     server.shutdown().await.unwrap();
 }
 
@@ -759,8 +759,13 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
             .local_addr()
             .expect("API probe listener should have an address")
             .port();
+        let shared_state = app
+            .shared_state_channels(true, crate::tui::DashboardUiMode::Tui)
+            .expect("shared state should initialize")
+            .shared_state
+            .expect("shared state should be enabled");
         match app
-            .start_api_server("127.0.0.1", port, Some("127.0.0.1"), None, false)
+            .start_api_server("127.0.0.1", port, Some("127.0.0.1"), shared_state, false)
             .await
         {
             Ok(server) => {
@@ -1235,7 +1240,11 @@ mod property_tests {
             deltas in proptest::collection::vec(0u64..(VERIFICATION_PROGRESS_EVENT_BYTES * 2), 0..20),
         ) {
             let (tx, mut rx) = DownloadEventSender::channel();
-            let progress = VerificationProgress::new(tx, "file.bin".into());
+            let progress = VerificationProgress::new(
+                tx,
+                "file.bin".into(),
+                VerificationOperationId::new(1),
+            );
             let expected_total = deltas.iter().copied().sum::<u64>();
 
             for total_bytes_delta in &deltas {
@@ -1297,7 +1306,7 @@ mod property_tests {
             let file = app.visible_file(&"test.bin".into()).unwrap();
             prop_assert_eq!(file.downloaded, expected_downloaded);
             prop_assert!(file.downloaded <= file.size);
-            prop_assert_eq!(app.total_downloaded, expected_downloaded);
+            prop_assert_eq!(app.total_downloaded(), expected_downloaded);
         }
     }
 }
@@ -1628,7 +1637,6 @@ fn completed_file_cannot_be_duplicated_by_startup_queue_events() {
         },
         Some("https://mega.nz/file/root".to_string()),
     );
-    app.recompute_totals();
 
     app.handle_download_event(DownloadEvent::FileQueued(QueuedFile {
         id: "episode.mkv".to_string().into(),
@@ -1652,10 +1660,10 @@ fn completed_file_cannot_be_duplicated_by_startup_queue_events() {
     let file = app.visible_file(&"episode.mkv".into()).unwrap();
     assert_eq!(file.status, FileStatus::Complete);
     assert_eq!(file.downloaded, 128);
-    assert_eq!(app.files_completed, 1);
-    assert_eq!(app.files_total, 1);
-    assert_eq!(app.total_downloaded, 128);
-    assert_eq!(app.total_size, 128);
+    assert_eq!(app.files_completed(), 1);
+    assert_eq!(app.files_total(), 1);
+    assert_eq!(app.total_downloaded(), 128);
+    assert_eq!(app.total_size(), 128);
 }
 
 #[test]
@@ -1769,7 +1777,7 @@ fn cumulative_values_as_deltas_are_capped_at_file_size() {
 
     let file = app.visible_file(&"test.bin".into()).unwrap();
     assert_eq!(file.downloaded, file_size);
-    assert_eq!(app.total_downloaded, file_size);
+    assert_eq!(app.total_downloaded(), file_size);
 }
 
 #[tokio::test]

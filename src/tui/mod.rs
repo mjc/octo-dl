@@ -11,7 +11,6 @@ mod input;
 mod package_name;
 mod package_stats;
 mod remote;
-mod session;
 mod terminal;
 mod terminal_support;
 mod visible;
@@ -114,6 +113,9 @@ async fn start_configured_api_server(
         app.set_active_api_port((startup.configured_port != 0).then_some(startup.configured_port));
         (host, startup.configured_port, false)
     };
+    let Some(shared_state) = startup.shared_state else {
+        return Ok(None);
+    };
 
     if startup.log_startup {
         if remote_tui_stream {
@@ -126,7 +128,7 @@ async fn start_configured_api_server(
         &host,
         port,
         Some(host.as_str()),
-        startup.shared_state,
+        shared_state,
         remote_tui_stream,
     )
     .await

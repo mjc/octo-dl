@@ -348,10 +348,8 @@ mod tests {
 
         app.should_quit = true;
         let mut shutting_down = false;
-        assert!(finish_interactive_shutdown_if_ready(
-            &mut app,
-            &mut shutting_down
-        ));
+        assert!(begin_interactive_shutdown(&mut app, &mut shutting_down));
+        app.sync_session_for_shutdown_async().await;
 
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -551,7 +549,11 @@ mod tests {
             file_id.clone(),
             crate::tui::event::DownloadAttemptId::new(0),
         );
-        app.handle_verification_progress_event(file_id.clone(), 64);
+        app.handle_resume_validation_chunk_event(
+            file_id.clone(),
+            crate::tui::event::DownloadAttemptId::new(0),
+            64,
+        );
         app.flush_session_persistence();
 
         let latest_before_quit =
@@ -668,7 +670,11 @@ mod tests {
         app.apply_core_event(CoreEvent::FileVerificationStarted {
             file_id: file_id.clone(),
         });
-        app.handle_verification_progress_event(file_id.clone(), 64);
+        app.handle_verification_progress_event(
+            file_id.clone(),
+            crate::tui::event::VerificationOperationId::new(1),
+            64,
+        );
         app.flush_session_persistence();
 
         app.should_quit = true;
@@ -718,7 +724,11 @@ mod tests {
             file_id.clone(),
             crate::tui::event::DownloadAttemptId::new(0),
         );
-        app.handle_verification_progress_event(file_id.clone(), 64);
+        app.handle_resume_validation_chunk_event(
+            file_id.clone(),
+            crate::tui::event::DownloadAttemptId::new(0),
+            64,
+        );
         app.flush_session_persistence();
 
         app.should_quit = true;

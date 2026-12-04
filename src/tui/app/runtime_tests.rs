@@ -837,7 +837,9 @@ fn drain_download_events_preserves_all_lifecycle_events() {
         .expect("second lifecycle event should enter the backlog");
     event_tx
         .send(DownloadEvent::ScopeError {
-            scope: super::super::super::event::ErrorScope::File(FileId::from("verify")),
+            scope: super::super::super::event::ErrorScope::SourceUrl(
+                "https://mega.nz/file/verify".to_string(),
+            ),
             error: "three".to_string(),
         })
         .expect("third lifecycle event should enter the durable backlog");
@@ -977,7 +979,7 @@ fn drain_download_events_applies_verification_progress_without_attempt_id() {
     download_tx
         .try_send(DownloadEvent::VerificationProgress {
             id: "file.bin".into(),
-            operation_id: None,
+            operation_id: crate::tui::event::VerificationOperationId::new(1),
             bytes_delta: 25,
         })
         .expect("verification progress event should send");
@@ -1068,11 +1070,12 @@ fn drain_download_events_applies_verification_skip() {
     });
 
     download_tx
-        .try_send(DownloadEvent::VerificationSkipped {
+        .try_send(DownloadEvent::VerificationFailed {
             id: "file.bin".into(),
-            completed: false,
+            operation_id: crate::tui::event::VerificationOperationId::new(1),
+            error: "missing".to_string(),
         })
-        .expect("verification skip should send");
+        .expect("verification failure should send");
 
     assert!(app.drain_download_events(&mut download_rx));
     assert!(!app.is_verifying("file.bin"));

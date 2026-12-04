@@ -448,7 +448,6 @@ fn dashboard_snapshot_serializes_error_file_status() {
         downloaded: 0,
         status: FileStatus::Error("network failed".to_string()),
     });
-    app.recompute_totals();
 
     let state = app.dashboard_state(DashboardUiMode::Tui, false);
     let json = serde_json::to_string(&state).expect("error snapshots should serialize");

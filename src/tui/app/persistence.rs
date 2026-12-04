@@ -35,31 +35,13 @@ type SaveEventTx = ();
 
 struct SaveWorkerContext<'a> {
     request_rx: &'a mpsc::Receiver<SessionPersistenceRequest>,
-    error_tx: &'a mpsc::Sender<SessionPersistenceError>,
+    error_tx: &'a tokio::sync::mpsc::UnboundedSender<SessionPersistenceError>,
     save_call_count: &'a SaveCallCount,
     save_event_tx: &'a SaveEventTx,
     last_save_result: &'a mut Option<Result<DurableSaveAck, SessionFlushError>>,
 }
 
-enum FlushReply {
-    #[cfg(test)]
-    Sync(mpsc::Sender<Result<Option<DurableSaveAck>, SessionFlushError>>),
-    Async(tokio::sync::oneshot::Sender<Result<Option<DurableSaveAck>, SessionFlushError>>),
-}
-
-impl FlushReply {
-    fn send(self, result: Result<Option<DurableSaveAck>, SessionFlushError>) {
-        match self {
-            #[cfg(test)]
-            Self::Sync(tx) => {
-                let _ = tx.send(result);
-            }
-            Self::Async(tx) => {
-                let _ = tx.send(result);
-            }
-        }
-    }
-}
+type FlushReply = tokio::sync::oneshot::Sender<Result<Option<DurableSaveAck>, SessionFlushError>>;
 
 enum SessionPersistenceRequest {
     Save {
@@ -121,9 +103,9 @@ pub enum SessionPersistenceError {
 }
 
 pub struct SessionPersistence {
-    request_tx: std::sync::Mutex<Option<mpsc::Sender<SessionPersistenceRequest>>>,
-    worker: std::sync::Mutex<Option<thread::JoinHandle<()>>>,
-    error_rx: std::sync::Mutex<mpsc::Receiver<SessionPersistenceError>>,
+    request_tx: Option<mpsc::Sender<SessionPersistenceRequest>>,
+    worker: Option<thread::JoinHandle<()>>,
+    error_rx: tokio::sync::mpsc::UnboundedReceiver<SessionPersistenceError>,
     #[cfg(test)]
     save_call_count: SaveCallCount,
     #[cfg(test)]
@@ -133,7 +115,7 @@ pub struct SessionPersistence {
 impl SessionPersistence {
     pub(crate) fn new() -> Self {
         let (request_tx, request_rx) = mpsc::channel();
-        let (error_tx, error_rx) = mpsc::channel();
+        let (error_tx, error_rx) = tokio::sync::mpsc::unbounded_channel();
         #[cfg(test)]
         let save_call_count = Arc::new(AtomicUsize::new(0));
         #[cfg(test)]
@@ -168,9 +150,9 @@ impl SessionPersistence {
         };
 
         Self {
-            request_tx: std::sync::Mutex::new(Some(request_tx)),
-            worker: std::sync::Mutex::new(worker),
-            error_rx: std::sync::Mutex::new(error_rx),
+            request_tx: Some(request_tx),
+            worker,
+            error_rx,
             #[cfg(test)]
             save_call_count,
             #[cfg(test)]
@@ -179,12 +161,9 @@ impl SessionPersistence {
     }
 
     fn send_request(&self, request: SessionPersistenceRequest) -> bool {
-        let tx = self
-            .request_tx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        tx.is_some_and(|tx| tx.send(request).is_ok())
+        self.request_tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(request).is_ok())
     }
 
     pub(crate) fn save(&self, session: SessionSnapshot, path: PathBuf) {
@@ -207,25 +186,32 @@ impl SessionPersistence {
         }
     }
 
-    pub(super) async fn flush_async(&self) -> Result<Option<DurableSaveAck>, SessionFlushError> {
+    pub(super) fn flush_async(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Option<DurableSaveAck>, SessionFlushError>>
+    + Send
+    + 'static {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        if !self.send_request(SessionPersistenceRequest::Flush(FlushReply::Async(tx))) {
-            return Err(Self::unavailable_flush_error(
-                "session persistence worker is unavailable",
-            ));
+        let sent = self.send_request(SessionPersistenceRequest::Flush(tx));
+        async move {
+            if !sent {
+                return Err(Self::unavailable_flush_error(
+                    "session persistence worker is unavailable",
+                ));
+            }
+            rx.await.unwrap_or_else(|_| {
+                Err(Self::unavailable_flush_error(
+                    "session persistence worker stopped before acknowledging flush",
+                ))
+            })
         }
-        rx.await.unwrap_or_else(|_| {
-            Err(Self::unavailable_flush_error(
-                "session persistence worker stopped before acknowledging flush",
-            ))
-        })
     }
 
     #[cfg(test)]
     pub(super) fn flush(&self) -> Result<Option<DurableSaveAck>, SessionFlushError> {
-        let (tx, rx) = mpsc::channel();
-        if self.send_request(SessionPersistenceRequest::Flush(FlushReply::Sync(tx))) {
-            rx.recv().unwrap_or_else(|_| {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if self.send_request(SessionPersistenceRequest::Flush(tx)) {
+            rx.blocking_recv().unwrap_or_else(|_| {
                 Err(Self::unavailable_flush_error(
                     "session persistence worker stopped before acknowledging flush",
                 ))
@@ -237,13 +223,9 @@ impl SessionPersistence {
         }
     }
 
-    pub(crate) fn drain_errors(&self) -> Vec<SessionPersistenceError> {
-        let error_rx = self
-            .error_rx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pub(crate) fn drain_errors(&mut self) -> Vec<SessionPersistenceError> {
         let mut errors = Vec::new();
-        while let Ok(error) = error_rx.try_recv() {
+        while let Ok(error) = self.error_rx.try_recv() {
             errors.push(error);
         }
         errors
@@ -267,15 +249,8 @@ impl SessionPersistence {
 
 impl Drop for SessionPersistence {
     fn drop(&mut self) {
-        self.request_tx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(worker) = self
-            .worker
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
+        self.request_tx.take();
+        if let Some(worker) = self.worker.take()
             && worker.thread().id() != thread::current().id()
             && let Err(error) = worker.join()
         {
@@ -290,7 +265,7 @@ impl Drop for SessionPersistence {
 )]
 fn session_persistence_worker(
     request_rx: mpsc::Receiver<SessionPersistenceRequest>,
-    error_tx: mpsc::Sender<SessionPersistenceError>,
+    error_tx: tokio::sync::mpsc::UnboundedSender<SessionPersistenceError>,
     save_call_count: SaveCallCount,
     save_event_tx: SaveEventTx,
 ) {
@@ -332,7 +307,7 @@ fn session_persistence_worker(
                 let result = last_save_result
                     .take()
                     .map_or(Ok(None), |result| result.map(Some));
-                done_tx.send(result);
+                let _ = done_tx.send(result);
             }
         }
     }
@@ -388,7 +363,7 @@ fn persist_latest_save_from(
                     .last_save_result
                     .take()
                     .map_or(Ok(None), |result| result.map(Some));
-                done_tx.send(result);
+                let _ = done_tx.send(result);
                 return None;
             }
             Ok(request) => {
@@ -403,7 +378,10 @@ fn persist_latest_save_from(
     }
 }
 
-fn remove_snapshot(path: &std::path::Path, error_tx: &mpsc::Sender<SessionPersistenceError>) {
+fn remove_snapshot(
+    path: &std::path::Path,
+    error_tx: &tokio::sync::mpsc::UnboundedSender<SessionPersistenceError>,
+) {
     for candidate in [
         Some(std::borrow::Cow::Borrowed(path)),
         alternate_session_path(path).map(std::borrow::Cow::Owned),
@@ -443,7 +421,7 @@ fn alternate_session_path(path: &std::path::Path) -> Option<PathBuf> {
 fn save_snapshot(
     session: &SessionSnapshot,
     path: PathBuf,
-    error_tx: &mpsc::Sender<SessionPersistenceError>,
+    error_tx: &tokio::sync::mpsc::UnboundedSender<SessionPersistenceError>,
     save_call_count: &SaveCallCount,
     save_event_tx: &SaveEventTx,
 ) -> Result<DurableSaveAck, SessionFlushError> {
@@ -499,7 +477,7 @@ mod tests {
     fn save_and_flush_persists_session_snapshot() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.postcard");
-        let persistence = SessionPersistence::new();
+        let mut persistence = SessionPersistence::new();
         persistence.reset_save_call_count();
         let mut session = session_snapshot(vec![(
             "https://mega.nz/file/root",
@@ -570,7 +548,7 @@ mod tests {
         )]);
         session.save_to_path(&path).unwrap();
         session.save_to_path(&legacy_path).unwrap();
-        let persistence = SessionPersistence::new();
+        let mut persistence = SessionPersistence::new();
 
         persistence.remove(path.clone());
         assert!(persistence.flush().unwrap().is_none());
@@ -584,7 +562,7 @@ mod tests {
     fn save_burst_persists_latest_snapshot_before_flush() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.postcard");
-        let persistence = SessionPersistence::new();
+        let mut persistence = SessionPersistence::new();
         persistence.reset_save_call_count();
         let mut first = session_snapshot(vec![(
             "https://mega.nz/file/root",
@@ -622,7 +600,7 @@ mod tests {
     fn remove_cancels_debounced_save_for_same_path() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.postcard");
-        let persistence = SessionPersistence::new();
+        let mut persistence = SessionPersistence::new();
         persistence.reset_save_call_count();
         let session = session_snapshot(vec![(
             "https://mega.nz/file/root",
@@ -664,7 +642,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.postcard");
         let other_path = dir.path().join("other-session.postcard");
-        let persistence = SessionPersistence::new();
+        let mut persistence = SessionPersistence::new();
         persistence.reset_save_call_count();
         let session = session_snapshot(vec![(
             "https://mega.nz/file/root",
@@ -712,7 +690,7 @@ mod tests {
             UrlFixtureStatus::Fetched,
         )]);
         let (request_tx, request_rx) = mpsc::channel();
-        let (error_tx, error_rx) = mpsc::channel();
+        let (error_tx, mut error_rx) = tokio::sync::mpsc::unbounded_channel();
         let save_call_count = Arc::new(AtomicUsize::new(0));
         let (save_event_tx, save_event_rx) = mpsc::channel();
         let mut last_save_result = None;

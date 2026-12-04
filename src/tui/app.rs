@@ -34,7 +34,6 @@ use tokio::sync::{mpsc, watch};
 use crate::config::ApiKey;
 use crate::core::{
     DownloadState, FileId, PackageId, ProgressDelta, RateEstimator, SavedMegaSession,
-    SessionSnapshot,
 };
 use crate::tui::dashboard::{DashboardUiMode, SharedDashboardSnapshot};
 
@@ -56,7 +55,6 @@ pub use self::types::{
 use super::event::DownloadRequest;
 pub use super::event::VerificationTarget;
 use super::event::{DownloadEvent, QueuedFile, TokenMessage};
-use super::session::SessionAdapter;
 use super::visible;
 
 pub type FileUiMap = FxHashMap<FileId, FileUiState>;
@@ -82,17 +80,13 @@ struct DashboardCacheKey {
     read_only: bool,
 }
 
-pub(super) enum PendingSessionPersistence {
-    SaveCurrent {
-        queued_at: Instant,
-        snapshot: Option<Box<SessionSnapshot>>,
-    },
-    Remove(PathBuf),
-}
-
-enum PendingVisibleSelection {
-    NotPending,
-    Pending(Option<visible::TuiRow>),
+#[derive(Default)]
+pub(super) struct BatchState {
+    pub(super) depth: usize,
+    pub(super) visible_sync_pending: bool,
+    pending_visible_selection: Option<visible::TuiRow>,
+    pub(super) session_persist_pending: bool,
+    pub(super) scheduler_pending_order_sync: bool,
 }
 
 #[expect(
@@ -129,12 +123,7 @@ pub(super) struct App {
     expansion_overrides: PackageExpansionOverrides,
     pub(super) sort: SortState,
     // Aggregate stats
-    pub(super) total_downloaded: u64,
-    pub(super) total_size: u64,
-    pub(super) files_completed: usize,
-    pub(super) files_total: usize,
     pub(super) current_speed: u64,
-    total_network_downloaded: u64,
     aggregate_rate: RateEstimator,
     // Status
     pub(super) status: StatusBanner,
@@ -168,14 +157,7 @@ pub(super) struct App {
     pub(super) memory_rss: u64,
     // Speed tracking
     pub(super) last_tick: Instant,
-    pub(super) visible_sync_defer_depth: usize,
-    pub(super) visible_sync_pending: bool,
-    pending_visible_selection: PendingVisibleSelection,
-    session_persist_defer_depth: usize,
-    scheduler_pending_sync_defer_depth: usize,
-    pending_core_state_session_persistence: bool,
-    pending_scheduler_pending_order_sync: bool,
-    pending_session_persistence: Option<PendingSessionPersistence>,
+    pub(super) batch: BatchState,
     #[cfg(test)]
     pub(super) visible_sync_count: usize,
     #[cfg(test)]
@@ -345,8 +327,8 @@ impl App {
     }
 
     pub(crate) fn sync_visible_files(&mut self) {
-        if self.visible_sync_defer_depth > 0 {
-            self.visible_sync_pending = true;
+        if self.batch.depth > 0 {
+            self.batch.visible_sync_pending = true;
             self.invalidate_visible_rows_cache();
             return;
         }
@@ -358,147 +340,59 @@ impl App {
         &mut self,
         selected_row_identity: Option<visible::TuiRow>,
     ) {
-        if self.visible_sync_defer_depth > 0 {
-            self.visible_sync_pending = true;
+        if self.batch.depth > 0 {
+            self.batch.visible_sync_pending = true;
             self.invalidate_visible_rows_cache();
             return;
         }
         self.sync_visible_files_preserving_now(selected_row_identity);
     }
 
-    fn with_deferral<R>(
-        &mut self,
-        enter: fn(&mut Self),
-        exit: fn(&mut Self, bool),
-        f: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        enter(self);
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))) {
-            Ok(result) => {
-                exit(self, false);
-                result
-            }
-            Err(payload) => {
-                exit(self, true);
-                std::panic::resume_unwind(payload);
-            }
+    fn enter_batch(&mut self) {
+        if self.batch.depth == 0 {
+            self.batch.pending_visible_selection = self.selected_row_from_last_sync();
         }
+        self.batch.depth += 1;
     }
 
-    fn enter_visible_sync_deferral(&mut self) {
-        if self.visible_sync_defer_depth == 0 {
-            self.pending_visible_selection =
-                PendingVisibleSelection::Pending(self.selected_row_from_last_sync());
-        }
-        self.visible_sync_defer_depth += 1;
-    }
-
-    fn exit_visible_sync_deferral(&mut self, panicked: bool) {
-        debug_assert!(self.visible_sync_defer_depth > 0);
-        self.visible_sync_defer_depth = self.visible_sync_defer_depth.saturating_sub(1);
-        if self.visible_sync_defer_depth != 0 {
+    fn exit_batch(&mut self, panicked: bool) {
+        debug_assert!(self.batch.depth > 0);
+        self.batch.depth = self.batch.depth.saturating_sub(1);
+        if self.batch.depth != 0 {
             return;
         }
 
-        let should_flush = self.visible_sync_pending;
-        self.visible_sync_pending = false;
-        if should_flush && !panicked {
-            let selected_row_identity = match std::mem::replace(
-                &mut self.pending_visible_selection,
-                PendingVisibleSelection::NotPending,
-            ) {
-                PendingVisibleSelection::Pending(selection) => selection,
-                PendingVisibleSelection::NotPending => None,
-            };
-            self.sync_visible_files_preserving_now(selected_row_identity);
-        } else {
-            self.pending_visible_selection = PendingVisibleSelection::NotPending;
-        }
-    }
-
-    const fn enter_session_persist_deferral(&mut self) {
-        self.session_persist_defer_depth += 1;
-    }
-
-    fn exit_session_persist_deferral(&mut self, panicked: bool) {
-        debug_assert!(self.session_persist_defer_depth > 0);
-        self.session_persist_defer_depth = self.session_persist_defer_depth.saturating_sub(1);
-        if self.session_persist_defer_depth != 0 {
-            return;
-        }
-
+        let visible_sync = std::mem::take(&mut self.batch.visible_sync_pending);
+        let selection = self.batch.pending_visible_selection.take();
+        let persist_session = std::mem::take(&mut self.batch.session_persist_pending);
+        let sync_scheduler = std::mem::take(&mut self.batch.scheduler_pending_order_sync);
         if panicked {
-            self.pending_core_state_session_persistence = false;
-            self.pending_session_persistence = None;
             return;
         }
 
-        if self.pending_core_state_session_persistence {
-            self.pending_core_state_session_persistence = false;
-            let snapshot = crate::core::snapshot_from_state(&self.core_state);
-            let _ = self.persist_session_deferred(snapshot);
+        if visible_sync {
+            self.sync_visible_files_preserving_now(selection);
         }
-
-        self.maybe_flush_pending_session_persistence(false);
-    }
-
-    const fn enter_scheduler_pending_sync_deferral(&mut self) {
-        self.scheduler_pending_sync_defer_depth += 1;
-    }
-
-    fn exit_scheduler_pending_sync_deferral(&mut self, panicked: bool) {
-        debug_assert!(self.scheduler_pending_sync_defer_depth > 0);
-        self.scheduler_pending_sync_defer_depth =
-            self.scheduler_pending_sync_defer_depth.saturating_sub(1);
-        if self.scheduler_pending_sync_defer_depth != 0 {
-            return;
-        }
-
-        if panicked {
-            self.pending_scheduler_pending_order_sync = false;
-            return;
-        }
-
-        if self.pending_scheduler_pending_order_sync {
-            self.pending_scheduler_pending_order_sync = false;
+        if sync_scheduler {
             self.flush_scheduler_pending_order();
         }
-    }
-
-    pub(crate) fn with_deferred_visible_sync<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        self.with_deferral(
-            Self::enter_visible_sync_deferral,
-            Self::exit_visible_sync_deferral,
-            f,
-        )
-    }
-
-    pub(crate) fn with_deferred_scheduler_pending_sync<R>(
-        &mut self,
-        f: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        self.with_deferral(
-            Self::enter_scheduler_pending_sync_deferral,
-            Self::exit_scheduler_pending_sync_deferral,
-            f,
-        )
-    }
-
-    pub(crate) fn with_deferred_session_persistence<R>(
-        &mut self,
-        f: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        self.with_deferral(
-            Self::enter_session_persist_deferral,
-            Self::exit_session_persist_deferral,
-            f,
-        )
+        if persist_session {
+            self.persist_core_state_session();
+        }
     }
 
     pub(crate) fn with_deferred_batch_updates<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        self.with_deferred_session_persistence(|app| {
-            app.with_deferred_scheduler_pending_sync(|app| app.with_deferred_visible_sync(f))
-        })
+        self.enter_batch();
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))) {
+            Ok(result) => {
+                self.exit_batch(false);
+                result
+            }
+            Err(payload) => {
+                self.exit_batch(true);
+                std::panic::resume_unwind(payload);
+            }
+        }
     }
 
     fn sync_visible_files_preserving_now(
@@ -567,11 +461,5 @@ impl App {
             self.dashboard_snapshot_cache_key = Some(key);
         }
         Ok(self.dashboard_snapshot_cache.clone())
-    }
-
-    pub(crate) fn is_verification_active(&self, id: &FileId) -> bool {
-        self.file_runtime
-            .get(id)
-            .is_some_and(|run| run.verification.is_inflight())
     }
 }

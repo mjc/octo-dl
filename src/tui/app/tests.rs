@@ -259,8 +259,8 @@ fn app_initial_state() {
     assert!(app.url_input.value().is_empty());
     assert!(!app.url_input_active);
     assert!(!app.has_visible_files());
-    assert_eq!(app.files_completed, 0);
-    assert_eq!(app.files_total, 0);
+    assert_eq!(app.files_completed(), 0);
+    assert_eq!(app.files_total(), 0);
 }
 
 #[test]
@@ -374,12 +374,10 @@ fn dashboard_json_contains_visible_file_state_without_internal_fields() {
             speed: 32,
             rate: RateEstimator::default(),
             sort_key: None,
-            package_id: None,
         },
     );
     app.cpu_usage = 12.5;
     app.memory_rss = 4096;
-    app.recompute_totals();
 
     let snapshot: serde_json::Value =
         serde_json::from_str(&app.dashboard_json(DashboardUiMode::Tui, false))
@@ -445,7 +443,11 @@ fn aggregate_rate_ignores_startup_stall_before_the_first_bytes() {
     app.update_speeds_at(start + Duration::from_secs(30));
     assert_eq!(app.current_speed, 0);
 
-    app.total_network_downloaded = 1_000_000;
+    app.apply_core_event(CoreEvent::FileProgress {
+        file_id: "stall.bin".into(),
+        total_bytes_delta: 1_000_000,
+        network_bytes_delta: 1_000_000,
+    });
     app.update_speeds_at(start + Duration::from_secs(31));
 
     assert!(
@@ -484,12 +486,18 @@ fn aggregate_rate_uses_progress_since_current_baseline() {
         file_id: "file.bin".into(),
         size: 2_000,
     });
-    app.total_downloaded = 1_000;
-    app.total_network_downloaded = 1_000;
+    app.apply_core_event(CoreEvent::FileProgress {
+        file_id: "file.bin".into(),
+        total_bytes_delta: 1_000,
+        network_bytes_delta: 1_000,
+    });
     app.aggregate_rate.reset(1_000, start);
 
-    app.total_downloaded = app.total_downloaded.saturating_add(100);
-    app.total_network_downloaded = app.total_network_downloaded.saturating_add(100);
+    app.apply_core_event(CoreEvent::FileProgress {
+        file_id: "file.bin".into(),
+        total_bytes_delta: 100,
+        network_bytes_delta: 100,
+    });
     app.update_speeds_at(start + Duration::from_secs(1));
 
     assert!((95..=105).contains(&app.current_speed));
@@ -508,14 +516,22 @@ fn aggregate_rate_ignores_reused_bytes() {
         file_id: "file.bin".into(),
         size: 2_000,
     });
-    app.total_downloaded = 1_000;
+    app.apply_core_event(CoreEvent::FileProgress {
+        file_id: "file.bin".into(),
+        total_bytes_delta: 1_000,
+        network_bytes_delta: 0,
+    });
     app.aggregate_rate.reset(0, start);
 
-    app.total_downloaded = app.total_downloaded.saturating_add(1_000);
+    app.apply_core_event(CoreEvent::FileProgress {
+        file_id: "file.bin".into(),
+        total_bytes_delta: 1_000,
+        network_bytes_delta: 0,
+    });
     app.update_speeds_at(start + Duration::from_secs(1));
 
     assert_eq!(app.current_speed, 0);
-    assert_eq!(app.total_downloaded, 2_000);
+    assert_eq!(app.total_downloaded(), 2_000);
 }
 
 #[test]
@@ -683,7 +699,11 @@ fn verification_progress_updates_visible_file_without_network_rate() {
     });
     app.refresh_visible_core_file(&"file.bin".to_string().into());
 
-    app.handle_verification_progress_event("file.bin".into(), 45);
+    app.handle_verification_progress_event(
+        "file.bin".into(),
+        crate::tui::event::VerificationOperationId::new(1),
+        45,
+    );
 
     let file = app
         .visible_file(&"file.bin".into())
@@ -726,7 +746,6 @@ fn completed_file_sync_clears_stale_file_speed() {
             speed: 123,
             rate: super::progress::transfer_rate_estimator(),
             sort_key: None,
-            package_id: Some(package_id("pkg", "https://mega.nz/file/root")),
         },
     );
 
@@ -775,7 +794,11 @@ fn completed_file_verified_preserves_existing_complete_lifecycle() {
         })
     );
 
-    app.handle_completed_file_verified_event(file_id.clone(), 100);
+    app.handle_completed_file_verified_event(
+        file_id.clone(),
+        crate::tui::event::VerificationOperationId::new(1),
+        100,
+    );
 
     assert!(!app.is_verifying(&file_id));
     assert!(matches!(
@@ -811,7 +834,11 @@ fn verification_progress_is_ignored_for_skipped_file() {
         file_id: file_id.clone(),
     });
 
-    app.handle_verification_progress_event(file_id.clone(), 45);
+    app.handle_verification_progress_event(
+        file_id.clone(),
+        crate::tui::event::VerificationOperationId::new(1),
+        45,
+    );
 
     assert_eq!(
         app.core_state.files()[&file_id]
@@ -915,7 +942,11 @@ fn verification_skipped_ignores_late_progress() {
     let file_id = mark_verification_inflight(&mut app, "file.bin");
 
     app.handle_verification_skipped_event(file_id.clone(), false);
-    app.handle_verification_progress_event(file_id.clone(), 90);
+    app.handle_verification_progress_event(
+        file_id.clone(),
+        crate::tui::event::VerificationOperationId::new(1),
+        90,
+    );
 
     assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
@@ -1026,7 +1057,12 @@ fn resume_reverified_without_pending_resume_finishes_verification_state() {
     resolve_package(&mut app, "https://mega.nz/file/root", &[("file.bin", 100)]);
     let file_id = mark_verification_inflight(&mut app, "file.bin");
 
-    app.handle_resume_reverified_event(file_id.clone(), 1, 64);
+    app.handle_resume_reverified_event(
+        file_id.clone(),
+        crate::tui::event::VerificationOperationId::new(1),
+        1,
+        64,
+    );
 
     assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
@@ -1218,7 +1254,11 @@ fn verification_progress_requires_explicit_target() {
         file_id: file_id.clone(),
     });
 
-    app.handle_verification_progress_event(file_id.clone(), 75);
+    app.handle_verification_progress_event(
+        file_id.clone(),
+        crate::tui::event::VerificationOperationId::new(1),
+        75,
+    );
 
     assert_eq!(
         app.core_state.files()[&file_id]
@@ -1264,7 +1304,7 @@ fn reverify_package_includes_failed_file_with_partial_progress() {
         } if request_url == source_url
             && files.len() == 1
             && files[0].file == "failed.bin"
-            && files[0].operation.is_some()
+            && files[0].operation == crate::tui::event::VerificationOperationId::new(1)
     ));
     assert!(url_rx.try_recv().is_err());
 }
@@ -1308,7 +1348,7 @@ fn reverify_active_file_bumps_attempt_generation() {
         } if source_url == "https://mega.nz/file/root"
             && files.len() == 1
             && files[0].file == file_id
-            && files[0].operation.is_some()
+            && files[0].operation == crate::tui::event::VerificationOperationId::new(1)
             && files[0].resume_attempt == Some(crate::tui::event::DownloadAttemptId::new(1))
     ));
     assert!(url_rx.try_recv().is_err());
@@ -1677,7 +1717,7 @@ fn stale_old_attempt_cancel_is_ignored_after_alt_r_resume() {
     app.perform_reverify_file_action(&file_id);
     app.handle_download_event(crate::tui::event::DownloadEvent::ResumeReverified {
         id: file_id.clone(),
-        operation_id: None,
+        operation_id: crate::tui::event::VerificationOperationId::new(1),
         chunks: 1,
         bytes: 47,
     });
@@ -1716,7 +1756,11 @@ fn verification_progress_is_ignored_after_verification_finishes() {
     });
     app.sync_visible_files();
 
-    app.handle_verification_progress_event("file.bin".into(), 45);
+    app.handle_verification_progress_event(
+        "file.bin".into(),
+        crate::tui::event::VerificationOperationId::new(1),
+        45,
+    );
 
     assert_eq!(
         app.core_state.files()["file.bin"]
@@ -1808,46 +1852,6 @@ fn visible_file_context_prefers_core_state_over_overlay_row() {
     assert_eq!(
         context.source_url.as_deref(),
         Some("https://mega.nz/file/root")
-    );
-}
-
-#[test]
-fn session_adapter_register_queued_file_preserves_explicit_package_identity() {
-    let mut session = session_snapshot(vec![(
-        "https://mega.nz/folder/root",
-        UrlFixtureStatus::Fetched,
-    )]);
-
-    let should_queue = SessionAdapter::register_queued_file(
-        &mut session,
-        "batch-folder",
-        "Batch Folder",
-        "https://mega.nz/folder/root",
-        "https://mega.nz/folder/root",
-        "episode-1.mkv",
-        128,
-    );
-
-    assert!(should_queue);
-    assert_eq!(session.packages.len(), 1);
-    assert_eq!(
-        session.packages[0].id,
-        package_id("batch-folder", "Batch Folder")
-    );
-    assert_eq!(session.packages[0].key.as_str(), "Batch Folder");
-    assert_eq!(session.packages[0].display_name, "Batch Folder");
-    assert_eq!(
-        session.packages[0]
-            .files
-            .iter()
-            .map(|file| file.id.clone())
-            .collect::<Vec<_>>(),
-        vec![crate::core::FileId::from("episode-1.mkv")]
-    );
-    assert_eq!(session.file_count(), 1);
-    assert_eq!(
-        session.find_file("episode-1.mkv").unwrap().package_id,
-        package_id("batch-folder", "Batch Folder")
     );
 }
 
@@ -1945,98 +1949,6 @@ fn file_queued_does_not_demote_completed_file() {
         app.core_state.files()["episode-1.mkv"].lifecycle,
         FileLifecycle::Complete
     );
-}
-
-#[test]
-fn session_adapter_register_queued_file_uses_resolved_source_url_for_package_identity() {
-    let mut session = session_snapshot(vec![("bundle.dlc", UrlFixtureStatus::Fetched)]);
-
-    let should_queue = SessionAdapter::register_queued_file(
-        &mut session,
-        "batch-folder",
-        "Batch Folder",
-        "bundle.dlc",
-        "https://mega.nz/folder/resolved",
-        "episode-1.mkv",
-        128,
-    );
-
-    assert!(should_queue);
-    assert_eq!(
-        session.packages.len(),
-        1,
-        "urls={:?} files={:?}",
-        session.urls,
-        session
-            .iter_files()
-            .map(|file| file.id.clone())
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(
-        session.packages[0].id,
-        package_id("batch-folder", "Batch Folder")
-    );
-    assert_eq!(session.packages[0].key.as_str(), "Batch Folder");
-    assert_eq!(
-        session
-            .urls
-            .iter()
-            .map(|entry| entry.url.as_str())
-            .collect::<Vec<_>>(),
-        vec!["https://mega.nz/folder/resolved"]
-    );
-    let file = session.find_file("episode-1.mkv").unwrap();
-    assert_eq!(file.package_id, package_id("batch-folder", "Batch Folder"));
-    assert_eq!(file.source_url, "https://mega.nz/folder/resolved");
-}
-
-#[test]
-fn session_adapter_register_queued_file_dedupes_same_source_url_across_package_ids() {
-    let mut session = session_snapshot(vec![(
-        "https://mega.nz/folder/root",
-        UrlFixtureStatus::Fetched,
-    )]);
-
-    assert!(SessionAdapter::register_queued_file(
-        &mut session,
-        "pkg-a",
-        "Package A",
-        "https://mega.nz/folder/root",
-        "https://mega.nz/folder/root",
-        "episode-1.mkv",
-        128,
-    ));
-    assert!(SessionAdapter::register_queued_file(
-        &mut session,
-        "pkg-b",
-        "Package B",
-        "https://mega.nz/folder/root",
-        "https://mega.nz/folder/root",
-        "episode-2.mkv",
-        256,
-    ));
-
-    assert_eq!(session.packages.len(), 2);
-    assert!(
-        session
-            .packages
-            .iter()
-            .any(|package| package.id == package_id("pkg-a", "Package A"))
-    );
-    assert!(
-        session
-            .packages
-            .iter()
-            .any(|package| package.id == package_id("pkg-b", "Package B"))
-    );
-    assert!(session.iter_files().any(|file| {
-        file.package_id == package_id("pkg-a", "Package A")
-            && file.source_url == "https://mega.nz/folder/root"
-    }));
-    assert!(session.iter_files().any(|file| {
-        file.package_id == package_id("pkg-b", "Package B")
-            && file.source_url == "https://mega.nz/folder/root"
-    }));
 }
 
 #[test]
@@ -2331,7 +2243,7 @@ fn add_urls_collapses_placeholder_visible_syncs() {
 }
 
 #[test]
-fn deferred_batch_persistence_waits_for_poll_before_writing_snapshot() {
+fn deferred_batch_persistence_coalesces_writes_and_flushes_to_disk() {
     let dir = tempdir().unwrap();
     let _guard = StateDirectoryGuard::set(dir.path());
     let mut app = test_app();
@@ -2350,9 +2262,10 @@ fn deferred_batch_persistence_waits_for_poll_before_writing_snapshot() {
                 }],
             },
         });
+        assert_eq!(app.session_persist_count, 0);
     });
 
-    assert!(crate::core::SessionSnapshot::latest().is_none());
+    assert_eq!(app.session_persist_count, 1);
     assert_eq!(
         app.session_snapshot()
             .as_ref()
@@ -2360,21 +2273,6 @@ fn deferred_batch_persistence_waits_for_poll_before_writing_snapshot() {
             .unwrap_or_default(),
         1
     );
-    assert_eq!(app.session_persist_count, 0);
-
-    let Some(super::PendingSessionPersistence::SaveCurrent { queued_at, .. }) =
-        app.pending_session_persistence.as_mut()
-    else {
-        panic!("session save should stay queued until poll");
-    };
-    // Simulate the debounce window expiring so poll_session_persistence flushes
-    // the queued save without waiting in real time.
-    *queued_at = std::time::Instant::now()
-        .checked_sub(super::persistence::SESSION_SAVE_DEBOUNCE)
-        .unwrap();
-    app.poll_session_persistence();
-    assert_eq!(app.session_persist_count, 1);
-    assert!(crate::core::SessionSnapshot::latest().is_none());
 
     app.flush_session_persistence();
 
@@ -2497,7 +2395,7 @@ fn shutdown_persists_latest_file_progress_after_non_persisted_progress_events() 
 }
 
 #[test]
-fn deferred_core_persistence_materializes_before_session_mutation() {
+fn deferred_core_persistence_materializes_once_for_core_and_direct_mutations() {
     let mut app = test_app();
     crate::core::reducer::reset_snapshot_from_state_call_count();
 
@@ -2515,14 +2413,11 @@ fn deferred_core_persistence_materializes_before_session_mutation() {
                 }],
             },
         });
-        let _ = app.mutate_session_and_save(|session| {
-            let tracked_url = session
-                .urls
-                .iter_mut()
-                .find(|tracked_url| tracked_url.url == "https://mega.nz/folder/root")
-                .expect("package-resolved snapshot should seed the tracked url");
-            tracked_url.error = Some("boom".to_string());
+        app.apply_core_event(CoreEvent::UrlFailed {
+            url: "https://mega.nz/folder/root".to_string(),
+            message: "boom".to_string(),
         });
+        app.persist_core_state_session();
     });
 
     app.flush_session_persistence();
@@ -2689,9 +2584,8 @@ fn sync_visible_files_reuses_core_sort_keys_for_unchanged_rows() {
     );
     crate::tui::visible::reset_build_file_sort_key_call_count();
 
-    let _ = app.mutate_session_and_save(|session| {
-        session.status = SessionRunStatus::Paused;
-    });
+    app.core_state.session_meta.status = SessionRunStatus::Paused;
+    app.persist_core_state_session();
     app.sync_visible_files();
 
     assert_eq!(crate::tui::visible::build_file_sort_key_call_count(), 0);
@@ -2728,14 +2622,15 @@ fn deferred_core_persistence_skips_snapshot_for_non_persist_events() {
 }
 
 #[test]
-fn deferred_core_persistence_materializes_once_for_multiple_session_mutations() {
+fn deferred_core_persistence_allows_package_delete_to_remove_empty_session() {
     let mut app = test_app();
     crate::core::reducer::reset_snapshot_from_state_call_count();
+    let pkg_id = package_id("pkg", "https://mega.nz/folder/root");
 
     app.with_deferred_batch_updates(|app| {
         app.apply_core_event(CoreEvent::PackageResolved {
             package: ResolvedPackage {
-                id: package_id("pkg", "https://mega.nz/folder/root"),
+                id: pkg_id,
                 source_url: "https://mega.nz/folder/root".to_string(),
                 key: crate::core::PackageKey::new("https://mega.nz/folder/root".to_string()),
                 display_name: "Root".to_string(),
@@ -2746,46 +2641,7 @@ fn deferred_core_persistence_materializes_once_for_multiple_session_mutations() 
                 }],
             },
         });
-        let _ = app.mutate_session_and_save(|session| {
-            session.urls[0].error = Some("boom".to_string());
-        });
-        let _ = app.mutate_session_and_save(|session| {
-            session.packages[0].display_name = "Renamed".to_string();
-        });
-    });
-
-    app.flush_session_persistence();
-
-    assert_eq!(app.session_persist_count, 1);
-    assert_eq!(crate::core::reducer::snapshot_from_state_call_count(), 1);
-    let session = app.session_snapshot().expect("session should exist");
-    assert_eq!(session.urls[0].error.as_deref(), Some("boom"));
-    assert_eq!(session.packages[0].display_name, "Renamed");
-}
-
-#[test]
-fn deferred_core_persistence_allows_session_remove_to_override_batch_snapshot() {
-    let mut app = test_app();
-    crate::core::reducer::reset_snapshot_from_state_call_count();
-
-    app.with_deferred_batch_updates(|app| {
-        app.apply_core_event(CoreEvent::PackageResolved {
-            package: ResolvedPackage {
-                id: package_id("pkg", "https://mega.nz/folder/root"),
-                source_url: "https://mega.nz/folder/root".to_string(),
-                key: crate::core::PackageKey::new("https://mega.nz/folder/root".to_string()),
-                display_name: "Root".to_string(),
-                files: vec![ResolvedFile {
-                    file_id: "episode-1.mkv".to_string().into(),
-                    path: "episode-1.mkv".to_string(),
-                    size: 128,
-                }],
-            },
-        });
-        let _ = app.mutate_session_and_save(|session| {
-            session.urls.clear();
-            session.packages.clear();
-        });
+        app.apply_core_event(CoreEvent::PackageDeleted { package_id: pkg_id });
     });
 
     app.flush_session_persistence();
@@ -2906,20 +2762,18 @@ fn deferred_batch_updates_restore_counters_and_drop_pending_flushes_on_panic() {
     let mut app = test_app();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         app.with_deferred_batch_updates(|app| {
-            app.visible_sync_pending = true;
-            app.pending_core_state_session_persistence = true;
-            app.pending_scheduler_pending_order_sync = true;
+            app.batch.visible_sync_pending = true;
+            app.batch.session_persist_pending = true;
+            app.batch.scheduler_pending_order_sync = true;
             panic!("boom");
         });
     }));
 
     assert!(result.is_err());
-    assert_eq!(app.visible_sync_defer_depth, 0);
-    assert_eq!(app.session_persist_defer_depth, 0);
-    assert_eq!(app.scheduler_pending_sync_defer_depth, 0);
-    assert!(!app.visible_sync_pending);
-    assert!(!app.pending_core_state_session_persistence);
-    assert!(!app.pending_scheduler_pending_order_sync);
+    assert_eq!(app.batch.depth, 0);
+    assert!(!app.batch.visible_sync_pending);
+    assert!(!app.batch.session_persist_pending);
+    assert!(!app.batch.scheduler_pending_order_sync);
 }
 
 #[test]
@@ -2936,7 +2790,6 @@ fn download_status_message_reflects_actual_activity() {
         },
         Some("https://mega.nz/folder/root".to_string()),
     );
-    app.recompute_totals();
     app.update_download_status_message();
 
     assert_eq!(app.status(), "");
@@ -3107,7 +2960,7 @@ fn stale_resume_validation_progress_operation_is_ignored_after_new_attempt() {
 
     app.handle_download_event(DownloadEvent::VerificationProgress {
         id: file_id.clone(),
-        operation_id: Some(crate::tui::event::VerificationOperationId::new(0)),
+        operation_id: crate::tui::event::VerificationOperationId::new(0),
         bytes_delta: 40,
     });
     assert_eq!(
@@ -3119,7 +2972,7 @@ fn stale_resume_validation_progress_operation_is_ignored_after_new_attempt() {
 
     app.handle_download_event(DownloadEvent::VerificationProgress {
         id: file_id.clone(),
-        operation_id: Some(crate::tui::event::VerificationOperationId::new(1)),
+        operation_id: crate::tui::event::VerificationOperationId::new(1),
         bytes_delta: 40,
     });
     assert_eq!(
@@ -3207,7 +3060,7 @@ fn stale_completed_verification_after_reset_cannot_complete_new_attempt() {
     app.perform_reset_file_action(&file_id);
     app.handle_download_event(DownloadEvent::CompletedFileVerified {
         id: file_id.clone(),
-        operation_id: None,
+        operation_id: crate::tui::event::VerificationOperationId::new(1),
         bytes: 128,
     });
 
@@ -3241,7 +3094,7 @@ fn typed_stale_verification_operation_is_rejected_after_reset() {
     app.perform_reset_file_action(&file_id);
     app.handle_download_event(DownloadEvent::CompletedFileVerified {
         id: file_id.clone(),
-        operation_id: Some(old_operation),
+        operation_id: old_operation,
         bytes: 128,
     });
 
@@ -3262,8 +3115,9 @@ fn file_scoped_verification_failure_becomes_visible_retryable_failure() {
     );
     let file_id = mark_verification_inflight(&mut app, "verify.bin");
 
-    app.handle_scope_error_event(
-        super::super::event::ErrorScope::File(file_id.clone()),
+    app.handle_verification_failed_event(
+        file_id.clone(),
+        crate::tui::event::VerificationOperationId::new(1),
         "invalid resume data".to_string(),
     );
 
@@ -3528,8 +3382,8 @@ fn downloading_file_can_reach_full_progress_before_complete_event() {
         .expect("file should be visible");
     assert_eq!(file.downloaded, 100);
     assert_eq!(file.status, FileStatus::Downloading);
-    assert_eq!(app.total_downloaded, 100);
-    assert_eq!(app.total_size, 100);
+    assert_eq!(app.total_downloaded(), 100);
+    assert_eq!(app.total_size(), 100);
 
     app.handle_download_event(crate::tui::event::DownloadEvent::FileComplete {
         id: "file-id".to_string().into(),
@@ -3541,7 +3395,7 @@ fn downloading_file_can_reach_full_progress_before_complete_event() {
         .expect("file should be visible");
     assert_eq!(file.downloaded, 100);
     assert_eq!(file.status, FileStatus::Complete);
-    assert_eq!(app.total_downloaded, 100);
+    assert_eq!(app.total_downloaded(), 100);
 }
 
 #[test]
@@ -3748,7 +3602,7 @@ fn stale_start_does_not_demote_completed_file() {
         .expect("file should be visible");
     assert_eq!(file.downloaded, 100);
     assert_eq!(file.status, FileStatus::Complete);
-    assert_eq!(app.total_downloaded, 100);
+    assert_eq!(app.total_downloaded(), 100);
 }
 
 #[test]
@@ -3758,7 +3612,7 @@ fn restarting_partial_file_preserves_visible_progress_before_new_deltas() {
     let mut session = session_snapshot(vec![(&url, UrlFixtureStatus::Pending)]);
     push_file(&mut session, 0, "file-id", 100, FileFixtureStatus::Pending);
     let restart = reconcile_restart(
-        Some(session.clone()),
+        Some(session),
         FilesystemSnapshot {
             complete_files: Vec::new(),
             partial_files: vec![PartialFileSnapshot {
@@ -3769,7 +3623,7 @@ fn restarting_partial_file_preserves_visible_progress_before_new_deltas() {
         },
         vec![url],
     );
-    app.resume_from_restart(session, &restart);
+    app.resume_from_restart(&restart);
 
     let file = app
         .visible_file(&"file-id".into())
@@ -3788,7 +3642,7 @@ fn restarting_partial_file_preserves_visible_progress_before_new_deltas() {
         .expect("file should be visible");
     assert_eq!(file.downloaded, 45);
     assert_eq!(file.status, FileStatus::Downloading);
-    assert_eq!(app.total_downloaded, 45);
+    assert_eq!(app.total_downloaded(), 45);
 }
 
 #[test]
@@ -3829,8 +3683,8 @@ fn resume_reuse_then_progress_keeps_file_bandwidth_on_fresh_bytes_only() {
     assert_eq!(core_file.progress.visible_completed_bytes, 85);
     assert_eq!(core_file.progress.verified_existing_bytes, 60);
     assert_eq!(core_file.progress.downloaded_network_bytes, 25);
-    assert_eq!(app.total_downloaded, 85);
-    assert_eq!(app.total_network_downloaded, 25);
+    assert_eq!(app.total_downloaded(), 85);
+    assert_eq!(app.total_network_downloaded(), 25);
 }
 
 #[test]
@@ -3871,8 +3725,8 @@ fn fast_trusted_resume_progress_is_not_double_counted_when_reuse_event_arrives()
     assert_eq!(core_file.progress.visible_completed_bytes, 60);
     assert_eq!(core_file.progress.verified_existing_bytes, 60);
     assert_eq!(core_file.progress.downloaded_network_bytes, 0);
-    assert_eq!(app.total_downloaded, 60);
-    assert_eq!(app.total_network_downloaded, 0);
+    assert_eq!(app.total_downloaded(), 60);
+    assert_eq!(app.total_network_downloaded(), 0);
 }
 
 #[test]
@@ -3897,9 +3751,9 @@ fn resume_validation_progress_transitions_to_download_progress_on_network_bytes(
         id: file_id.clone(),
         attempt_id: crate::tui::event::DownloadAttemptId::new(0),
     });
-    app.handle_download_event(crate::tui::event::DownloadEvent::VerificationProgress {
+    app.handle_download_event(crate::tui::event::DownloadEvent::ResumeValidationChunk {
         id: file_id.clone(),
-        operation_id: None,
+        attempt_id: crate::tui::event::DownloadAttemptId::new(0),
         bytes_delta: 40,
     });
 
@@ -3930,176 +3784,6 @@ fn resume_validation_progress_transitions_to_download_progress_on_network_bytes(
         app.verification_run(&file_id)
             .is_none_or(|run| run.verification.target().is_none())
     );
-}
-
-#[test]
-fn session_adapter_replace_state_discards_stale_unmatched_entries() {
-    let mut session = session_snapshot(vec![("https://mega.nz/file/a", UrlFixtureStatus::Pending)]);
-    push_file(&mut session, 0, "keep.bin", 1, FileFixtureStatus::Pending);
-    push_file(&mut session, 0, "stale.bin", 1, FileFixtureStatus::Pending);
-
-    let mut next = session_snapshot(vec![
-        ("https://mega.nz/file/a", UrlFixtureStatus::Fetched),
-        ("https://mega.nz/file/b", UrlFixtureStatus::Pending),
-    ]);
-    next.status = SessionRunStatus::Paused;
-    push_file(&mut next, 0, "keep.bin", 5, FileFixtureStatus::Completed);
-    push_file(&mut next, 1, "new.bin", 2, FileFixtureStatus::Pending);
-
-    SessionAdapter::replace_state(&mut session, next);
-
-    assert_eq!(session.status, crate::core::SessionRunStatus::Paused);
-    assert_eq!(session.packages.len(), 2);
-    assert!(
-        session
-            .packages
-            .iter()
-            .any(|entry| entry.display_name == "new.bin"),
-        "new URLs should be appended during merge"
-    );
-    assert_eq!(session.file_count(), 2);
-    assert!(
-        session.iter_files().any(|file| file.path == "keep.bin"
-            && matches!(file.lifecycle, crate::core::FileLifecycle::Complete)
-            && file.size == 5),
-        "matching files should be replaced by the newer snapshot"
-    );
-    assert!(!session.iter_files().any(|file| file.path == "stale.bin"));
-    assert!(session.iter_files().any(|file| file.path == "new.bin"));
-}
-
-#[test]
-fn session_adapter_replace_state_replaces_stale_package_rows() {
-    let mut session = session_snapshot(vec![("https://mega.nz/file/a", UrlFixtureStatus::Pending)]);
-    session.packages.push(crate::core::PackageSnapshot {
-        id: package_id("batch-stale", "https://mega.nz/file/a"),
-        key: crate::core::PackageKey::new("https://mega.nz/file/a".to_string()),
-        display_name: "Stale Batch".to_string(),
-        files: Vec::new(),
-        error: None,
-    });
-
-    let next = session_snapshot(vec![("https://mega.nz/file/a", UrlFixtureStatus::Fetched)]);
-
-    SessionAdapter::replace_state(&mut session, next);
-
-    assert!(session.packages.is_empty());
-    assert_eq!(session.urls.len(), 1);
-    assert_eq!(session.urls[0].url, "https://mega.nz/file/a");
-}
-
-#[test]
-fn session_adapter_register_queued_file_rebuilds_package_membership_immediately() {
-    let mut session = session_snapshot(vec![(
-        "https://mega.nz/folder/root",
-        UrlFixtureStatus::Fetched,
-    )]);
-    session.packages.push(crate::core::PackageSnapshot {
-        id: package_id("stale", "Stale Folder"),
-        key: crate::core::PackageKey::new("Stale Folder"),
-        display_name: "Stale Folder".to_string(),
-        files: Vec::new(),
-        error: Some("boom".to_string()),
-    });
-
-    assert!(SessionAdapter::register_queued_file(
-        &mut session,
-        "batch-folder",
-        "Batch Folder",
-        "https://mega.nz/folder/root",
-        "https://mega.nz/folder/root",
-        "episode-1.mkv",
-        128,
-    ));
-
-    assert_eq!(session.packages.len(), 1);
-    assert_eq!(session.packages[0].display_name, "Batch Folder");
-    assert_eq!(
-        session.packages[0].id,
-        package_id("batch-folder", "Batch Folder")
-    );
-    assert_eq!(
-        session.packages[0]
-            .files
-            .iter()
-            .map(|file| file.id.clone())
-            .collect::<Vec<_>>(),
-        vec![crate::core::FileId::from("episode-1.mkv")]
-    );
-    assert_eq!(session.file_count(), 1);
-    assert_eq!(
-        session.find_file("episode-1.mkv").unwrap().package_id,
-        session.packages[0].id
-    );
-}
-
-#[test]
-fn mutate_session_and_save_reloads_canonical_snapshot() {
-    let dir = tempdir().unwrap();
-    let _guard = StateDirectoryGuard::set(dir.path());
-    let mut app = test_app();
-    let mut session = session_snapshot(vec![(
-        "https://mega.nz/file/root",
-        UrlFixtureStatus::Fetched,
-    )]);
-    push_file(
-        &mut session,
-        0,
-        "episode-1.mkv",
-        128,
-        FileFixtureStatus::Pending,
-    );
-    session.save().unwrap();
-    app.install_session(&session);
-
-    let _ = app.mutate_session_and_save(|session| {
-        session.prune_empty_packages();
-    });
-
-    let session = app.session_snapshot().expect("session should remain");
-    assert_eq!(
-        session
-            .iter_files()
-            .map(|file| file.id.clone())
-            .collect::<Vec<_>>(),
-        vec![crate::core::FileId::from("episode-1.mkv")]
-    );
-}
-
-#[test]
-fn mutate_session_and_save_preserves_in_memory_state_on_failed_save() {
-    let dir = tempdir().unwrap();
-    let _guard = StateDirectoryGuard::set(dir.path());
-    let mut app = test_app();
-    let mut session = session_snapshot(vec![(
-        "https://mega.nz/file/root",
-        UrlFixtureStatus::Fetched,
-    )]);
-    push_file(
-        &mut session,
-        0,
-        "episode-1.mkv",
-        128,
-        FileFixtureStatus::Pending,
-    );
-    session.save().unwrap();
-    app.install_session(&session);
-
-    let _ = app.mutate_session_and_save(|session| {
-        session.find_file_mut("episode-1.mkv").unwrap().source_url =
-            "https://mega.nz/file/other".to_string();
-    });
-
-    assert_eq!(
-        app.status(),
-        format!(
-            "Failed to save session: file {} references untracked source_url {}",
-            session.find_file("episode-1.mkv").unwrap().id,
-            "https://mega.nz/file/other"
-        )
-    );
-    let saved = app.session_snapshot().expect("session should remain");
-    assert_eq!(saved, session);
 }
 
 #[test]
@@ -4311,7 +3995,6 @@ fn sync_visible_files_prunes_stale_file_ui_state() {
             speed: 42,
             rate: RateEstimator::default(),
             sort_key: None,
-            package_id: None,
         },
     );
     app.file_ui.insert(
@@ -4320,7 +4003,6 @@ fn sync_visible_files_prunes_stale_file_ui_state() {
             speed: 99,
             rate: RateEstimator::default(),
             sort_key: None,
-            package_id: None,
         },
     );
 

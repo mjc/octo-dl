@@ -777,6 +777,32 @@ pub struct TotalsState {
     pub displayed_network_rate_bps: u64,
 }
 
+impl TotalsState {
+    #[must_use]
+    pub const fn total_bytes(&self) -> u64 {
+        self.run_total_bytes
+            .saturating_add(self.preexisting_complete_bytes)
+    }
+
+    #[must_use]
+    pub const fn completed_bytes(&self) -> u64 {
+        self.run_completed_bytes
+            .saturating_add(self.preexisting_complete_bytes)
+    }
+
+    #[must_use]
+    pub const fn total_files(&self) -> usize {
+        self.run_file_total
+            .saturating_add(self.preexisting_complete_files)
+    }
+
+    #[must_use]
+    pub const fn completed_files(&self) -> usize {
+        self.run_file_completed
+            .saturating_add(self.preexisting_complete_files)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DownloadState {
     pub(in crate::core) packages: PackageStateIndex,

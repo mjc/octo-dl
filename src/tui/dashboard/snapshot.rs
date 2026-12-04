@@ -324,7 +324,7 @@ impl Serialize for PackageIdRef<'_> {
 }
 
 fn file_status_ref<'a>(app: &App, file: VisibleFileRef<'a>) -> DashboardFileStatusRef<'a> {
-    if app.is_verification_active(file.id()) {
+    if app.verification_is_inflight(file.id()) {
         return DashboardFileStatusRef::Verifying;
     }
     match file.status_ref() {
@@ -441,33 +441,18 @@ impl App {
         index
     }
 
-    fn dashboard_totals(&self) -> DashboardTotals {
-        let (run_total_bytes, run_completed_bytes, run_file_total, run_file_completed) =
-            if self.core_state.files().is_empty() {
-                (
-                    self.total_size,
-                    self.total_downloaded,
-                    self.files_total,
-                    self.files_completed,
-                )
-            } else {
-                (
-                    self.core_state.totals().run_total_bytes,
-                    self.core_state.totals().run_completed_bytes,
-                    self.core_state.totals().run_file_total,
-                    self.core_state.totals().run_file_completed,
-                )
-            };
+    const fn dashboard_totals(&self) -> DashboardTotals {
+        let totals = self.core_state.totals();
         DashboardTotals {
-            total_downloaded: self.total_downloaded,
-            total_size: self.total_size,
-            files_completed: self.files_completed,
-            files_total: self.files_total,
+            total_downloaded: totals.completed_bytes(),
+            total_size: totals.total_bytes(),
+            files_completed: totals.completed_files(),
+            files_total: totals.total_files(),
             current_speed: self.current_speed,
-            run_total_bytes,
-            run_completed_bytes,
-            run_file_total,
-            run_file_completed,
+            run_total_bytes: totals.run_total_bytes,
+            run_completed_bytes: totals.run_completed_bytes,
+            run_file_total: totals.run_file_total,
+            run_file_completed: totals.run_file_completed,
         }
     }
 }

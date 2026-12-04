@@ -688,8 +688,8 @@ fn resume_session_missing_completed_file_preserves_preexisting_startup_accountin
 
     app.resume_latest_session();
 
-    assert_eq!(app.files_completed, 1);
-    assert_eq!(app.total_downloaded, 128);
+    assert_eq!(app.files_completed(), 1);
+    assert_eq!(app.total_downloaded(), 128);
 }
 
 #[test]
@@ -722,7 +722,7 @@ fn resume_session_partial_without_sidecar_surfaces_existing_bytes_on_startup() {
         .expect("partial file should stay visible");
     assert_eq!(partial.status, FileStatus::Queued);
     assert_eq!(partial.downloaded, 80);
-    assert_eq!(app.total_downloaded, 80);
+    assert_eq!(app.total_downloaded(), 80);
 }
 
 #[test]
@@ -762,10 +762,9 @@ fn ui_retry_file_recomputes_totals() {
         "https://mega.nz/file/error",
     ));
     app.sync_visible_files();
-    app.recompute_totals();
 
-    assert_eq!(app.files_total, 1);
-    assert_eq!(app.total_downloaded, 20);
+    assert_eq!(app.files_total(), 1);
+    assert_eq!(app.total_downloaded(), 20);
 
     app.handle_ui_action(UiAction::RetryFile("error.bin".to_string().into()));
 
@@ -774,8 +773,8 @@ fn ui_retry_file_recomputes_totals() {
         .expect("retried file should remain visible");
     assert_eq!(file.status, FileStatus::Queued);
     assert_eq!(file.downloaded, 0);
-    assert_eq!(app.files_total, 1);
-    assert_eq!(app.total_downloaded, 0);
+    assert_eq!(app.files_total(), 1);
+    assert_eq!(app.total_downloaded(), 0);
     assert_eq!(
         url_rx.try_recv().unwrap(),
         DownloadRequest::ResumeFileIds {

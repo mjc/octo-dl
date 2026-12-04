@@ -1197,20 +1197,34 @@ mod tests {
     fn draw_main_replaces_stale_processing_status_when_files_exist() {
         let mut app = test_app();
         app.set_status("Processing 13 URL(s)...");
-        app.files_total = 2;
-        app.insert_test_file(FileEntry {
-            id: "active.bin".to_string().into(),
-            name: "active.bin".to_string(),
-            size: 100,
-            downloaded: 20,
-            status: FileStatus::Downloading,
+        app.apply_core_event(CoreEvent::PackageResolved {
+            package: ResolvedPackage {
+                id: package_id("pkg", "https://mega.nz/folder/root"),
+                source_url: "https://mega.nz/folder/root".to_string(),
+                key: crate::core::PackageKey::new("https://mega.nz/folder/root".to_string()),
+                display_name: "Root".to_string(),
+                files: vec![
+                    ResolvedFile {
+                        file_id: "active.bin".to_string().into(),
+                        path: "active.bin".to_string(),
+                        size: 100,
+                    },
+                    ResolvedFile {
+                        file_id: "queued.bin".to_string().into(),
+                        path: "queued.bin".to_string(),
+                        size: 100,
+                    },
+                ],
+            },
         });
-        app.insert_test_file(FileEntry {
-            id: "queued.bin".to_string().into(),
-            name: "queued.bin".to_string(),
+        app.apply_core_event(CoreEvent::FileStarted {
+            file_id: "active.bin".to_string().into(),
             size: 100,
-            downloaded: 0,
-            status: FileStatus::Queued,
+        });
+        app.apply_core_event(CoreEvent::FileProgress {
+            file_id: "active.bin".to_string().into(),
+            total_bytes_delta: 20,
+            network_bytes_delta: 20,
         });
 
         let rendered = render_text(&mut app);
@@ -1222,17 +1236,30 @@ mod tests {
     #[test]
     fn draw_main_does_not_show_zero_byte_rate_for_active_work() {
         let mut app = test_app();
-        app.files_total = 1;
-        app.total_size = 100;
-        app.total_downloaded = 20;
-        app.current_speed = 0;
-        app.insert_test_file(FileEntry {
-            id: "active.bin".to_string().into(),
-            name: "active.bin".to_string(),
-            size: 100,
-            downloaded: 20,
-            status: FileStatus::Downloading,
+        app.apply_core_event(CoreEvent::PackageResolved {
+            package: ResolvedPackage {
+                id: package_id("pkg", "https://mega.nz/folder/root"),
+                source_url: "https://mega.nz/folder/root".to_string(),
+                key: crate::core::PackageKey::new("https://mega.nz/folder/root".to_string()),
+                display_name: "Root".to_string(),
+                files: vec![ResolvedFile {
+                    file_id: "active.bin".to_string().into(),
+                    path: "active.bin".to_string(),
+                    size: 100,
+                }],
+            },
         });
+        app.apply_core_event(CoreEvent::FileStarted {
+            file_id: "active.bin".to_string().into(),
+            size: 100,
+        });
+        app.apply_core_event(CoreEvent::FileProgress {
+            file_id: "active.bin".to_string().into(),
+            total_bytes_delta: 20,
+            network_bytes_delta: 20,
+        });
+        app.expand_package(package_id("pkg", "https://mega.nz/folder/root"));
+        app.current_speed = 0;
 
         let rendered = render_text(&mut app);
 
@@ -1243,18 +1270,36 @@ mod tests {
     #[test]
     fn draw_main_shows_bandwidth_and_eta_for_active_transfers() {
         let mut app = test_app();
-        app.files_total = 2;
-        app.files_completed = 0;
-        app.total_size = 100;
-        app.total_downloaded = 20;
-        app.current_speed = 20;
-        app.insert_test_file(FileEntry {
-            id: "active.bin".to_string().into(),
-            name: "active.bin".to_string(),
-            size: 100,
-            downloaded: 20,
-            status: FileStatus::Downloading,
+        app.apply_core_event(CoreEvent::PackageResolved {
+            package: ResolvedPackage {
+                id: package_id("pkg", "https://mega.nz/folder/root"),
+                source_url: "https://mega.nz/folder/root".to_string(),
+                key: crate::core::PackageKey::new("https://mega.nz/folder/root".to_string()),
+                display_name: "Root".to_string(),
+                files: vec![
+                    ResolvedFile {
+                        file_id: "active.bin".to_string().into(),
+                        path: "active.bin".to_string(),
+                        size: 50,
+                    },
+                    ResolvedFile {
+                        file_id: "queued.bin".to_string().into(),
+                        path: "queued.bin".to_string(),
+                        size: 50,
+                    },
+                ],
+            },
         });
+        app.apply_core_event(CoreEvent::FileStarted {
+            file_id: "active.bin".to_string().into(),
+            size: 50,
+        });
+        app.apply_core_event(CoreEvent::FileProgress {
+            file_id: "active.bin".to_string().into(),
+            total_bytes_delta: 20,
+            network_bytes_delta: 20,
+        });
+        app.current_speed = 20;
 
         let rendered = render_text(&mut app);
 

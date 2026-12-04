@@ -37,7 +37,6 @@ use self::helpers::{infer_host, infer_origin_for_host, require_api_key, send_ui_
 use self::selection::resolve_action_target;
 use super::app::{SharedAppState, UiAction};
 use super::bookmarklet;
-use super::event::DownloadEventSender;
 use crate::config::ApiKey;
 use crate::tui::dashboard::TargetMatch;
 pub const DEFAULT_API_PORT: u16 = 9723;
@@ -94,9 +93,8 @@ impl Drop for ApiServerHandle {
 
 #[derive(Clone)]
 pub(super) struct ApiState {
-    tx: DownloadEventSender,
     host: String,
-    shared: Option<SharedAppState>,
+    shared: SharedAppState,
     remote_tui_stream: bool,
     bookmarklet_host: Option<String>,
     api_key: Option<ApiKey>,
@@ -247,23 +245,16 @@ async fn api_dashboard_ws(
     State(state): State<ApiState>,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    match (state.remote_tui_stream, state.shared.as_ref()) {
-        (false, _) => (
+    if !state.remote_tui_stream {
+        return (
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             "remote TUI stream not enabled",
         )
-            .into_response(),
-        (true, Some(shared)) => ws.on_upgrade({
-            let rx = shared.state_rx.clone();
-            let shutdown = state.shutdown.clone();
-            move |socket| dashboard_socket(socket, rx, shutdown)
-        }),
-        (true, None) => (
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "interactive state not enabled",
-        )
-            .into_response(),
+            .into_response();
     }
+    let rx = state.shared.state_rx.clone();
+    let shutdown = state.shutdown;
+    ws.on_upgrade(move |socket| dashboard_socket(socket, rx, shutdown))
 }
 
 async fn dashboard_socket(
@@ -436,19 +427,14 @@ fn api_router(state: ApiState) -> Router {
         .layer(auth_layer)
         .layer(cors);
 
-    let mut protected_routes = Router::new();
-
-    // Interactive mutation routes are exposed whenever the API is connected to app state.
-    if state.shared.is_some() {
-        protected_routes = protected_routes
-            .route("/api/login", post(api_login))
-            .route("/api/pause", post(api_pause))
-            .route("/api/delete", post(api_delete))
-            .route("/api/retry", post(api_retry))
-            .route("/api/reset", post(api_reset))
-            .route("/api/reverify", post(api_reverify))
-            .route("/api/config", post(api_config));
-    }
+    let mut protected_routes = Router::new()
+        .route("/api/login", post(api_login))
+        .route("/api/pause", post(api_pause))
+        .route("/api/delete", post(api_delete))
+        .route("/api/retry", post(api_retry))
+        .route("/api/reset", post(api_reset))
+        .route("/api/reverify", post(api_reverify))
+        .route("/api/config", post(api_config));
 
     if state.remote_tui_stream {
         protected_routes = protected_routes.route("/api/dashboard", get(api_dashboard_ws));
@@ -469,11 +455,10 @@ fn api_router(state: ApiState) -> Router {
 /// Binding is completed before this function returns, so callers can report
 /// address-in-use and other startup failures before entering their main loop.
 pub(super) async fn start_api_server(
-    tx: DownloadEventSender,
     host: &str,
     port: u16,
     bookmarklet_host: Option<&str>,
-    shared: Option<SharedAppState>,
+    shared: SharedAppState,
     remote_tui_stream: bool,
     api_key: Option<ApiKey>,
 ) -> io::Result<ApiServerHandle> {
@@ -485,7 +470,6 @@ pub(super) async fn start_api_server(
     }
     let shutdown = CancellationToken::new();
     let state = ApiState {
-        tx,
         host: host.to_string(),
         shared,
         remote_tui_stream,
@@ -515,34 +499,4 @@ pub(super) fn api_host_requires_api_key(host: &str) -> bool {
             .parse::<IpAddr>()
             .ok()
             .is_none_or(|ip| !ip.is_loopback())
-}
-
-/// Runs the HTTP API server until it is externally terminated.
-///
-/// # Errors
-///
-/// Returns an error if the server cannot bind or if the server task fails.
-#[cfg(test)]
-pub async fn run_api_server(
-    tx: DownloadEventSender,
-    host: &str,
-    port: u16,
-    bookmarklet_host: Option<&str>,
-    shared: Option<SharedAppState>,
-    remote_tui_stream: bool,
-    api_key: Option<ApiKey>,
-) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    start_api_server(
-        tx,
-        host,
-        port,
-        bookmarklet_host,
-        shared,
-        remote_tui_stream,
-        api_key,
-    )
-    .await?
-    .wait()
-    .await?;
-    Ok(())
 }

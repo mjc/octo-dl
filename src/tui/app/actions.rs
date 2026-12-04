@@ -11,8 +11,7 @@ use crate::{
 
 use super::{
     App, ConfigActivation, ConfigPersistence, ConfigUpdateOutcome, ConfigUpdateRejection,
-    ProgressDelta, QueuedFile, SessionAdapter, UiAction, VerificationOwner, VerificationTarget,
-    VisibleFileContext,
+    ProgressDelta, QueuedFile, UiAction, VerificationOwner, VerificationTarget, VisibleFileContext,
 };
 use crate::tui::event::{DownloadAttemptId, VerificationOperationId, VerifyFileRequest};
 
@@ -357,31 +356,7 @@ impl App {
                     );
                 }
             }
-            ErrorScope::File(file_id) => {
-                if self.core_state.files().contains_key(&file_id)
-                    && self.verification_is_inflight(&file_id)
-                {
-                    self.clear_verification_state(&file_id);
-                    self.apply_core_event(CoreEvent::FileFailed {
-                        file_id: file_id.clone(),
-                        message: error,
-                    });
-                    self.refresh_visible_core_file(&file_id);
-                    self.recompute_totals();
-                    return;
-                }
-                self.clear_verification_state(&file_id);
-                if self.overlay_files.contains_key(&file_id) {
-                    self.show_ui_error_only(file_id.as_str(), &error);
-                } else {
-                    log::info!(
-                        "Ignoring error for untracked scope: {}",
-                        redact_mega_url_keys(file_id.as_str())
-                    );
-                }
-            }
         }
-        self.recompute_totals();
     }
 
     fn register_queued_file(&mut self, file: &QueuedFile) -> bool {
@@ -454,7 +429,6 @@ impl App {
         self.forget_visible_file(url.as_str());
         self.sync_visible_files();
         self.apply_core_event(CoreEvent::UrlResolved { url });
-        self.recompute_totals();
     }
 
     pub(crate) fn handle_file_start_event(
@@ -573,24 +547,17 @@ impl App {
         self.refresh_visible_progress_file(id, Instant::now(), selected_row);
     }
 
-    pub(crate) fn handle_verification_progress_event_with_operation(
+    pub(crate) fn handle_verification_progress_event(
         &mut self,
         id: FileId,
-        operation_id: Option<VerificationOperationId>,
+        operation_id: VerificationOperationId,
         bytes_delta: u64,
     ) {
-        if operation_id
-            .is_some_and(|operation_id| !self.verification_operation_matches(&id, operation_id))
-        {
+        if !self.verification_operation_matches(&id, operation_id) {
             log::info!("Ignoring stale verification progress operation for {id}");
             return;
         }
         self.apply_verification_progress(&id, bytes_delta);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn handle_verification_progress_event(&mut self, id: FileId, bytes_delta: u64) {
-        self.handle_verification_progress_event_with_operation(id, None, bytes_delta);
     }
 
     pub(crate) fn handle_resume_reused_event(
@@ -617,16 +584,14 @@ impl App {
         self.set_resume_reuse_status(&id, chunks, bytes);
     }
 
-    pub(crate) fn handle_resume_reverified_event_with_operation(
+    pub(crate) fn handle_resume_reverified_event(
         &mut self,
         id: FileId,
-        operation_id: Option<VerificationOperationId>,
+        operation_id: VerificationOperationId,
         chunks: usize,
         bytes: u64,
     ) {
-        if operation_id
-            .is_some_and(|operation_id| !self.verification_operation_matches(&id, operation_id))
-        {
+        if !self.verification_operation_matches(&id, operation_id) {
             log::info!("Ignoring stale resume reverify operation for {id}");
             return;
         }
@@ -653,20 +618,13 @@ impl App {
         self.set_resume_reuse_status(&id, chunks, bytes);
     }
 
-    #[cfg(test)]
-    pub(crate) fn handle_resume_reverified_event(&mut self, id: FileId, chunks: usize, bytes: u64) {
-        self.handle_resume_reverified_event_with_operation(id, None, chunks, bytes);
-    }
-
-    pub(crate) fn handle_completed_file_verified_event_with_operation(
+    pub(crate) fn handle_completed_file_verified_event(
         &mut self,
         id: FileId,
-        operation_id: Option<VerificationOperationId>,
+        operation_id: VerificationOperationId,
         bytes: u64,
     ) {
-        if operation_id
-            .is_some_and(|operation_id| !self.verification_operation_matches(&id, operation_id))
-        {
+        if !self.verification_operation_matches(&id, operation_id) {
             log::info!("Ignoring stale completed-file verification operation for {id}");
             return;
         }
@@ -703,11 +661,6 @@ impl App {
         let _ = write!(status, "Verified {id}: ");
         crate::format::push_formatted_bytes(&mut status, bytes);
         self.set_alert_status(status);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn handle_completed_file_verified_event(&mut self, id: FileId, bytes: u64) {
-        self.handle_completed_file_verified_event_with_operation(id, None, bytes);
     }
 
     pub(crate) fn handle_verification_skipped_event(&mut self, id: FileId, completed: bool) {
@@ -813,13 +766,8 @@ impl App {
 
         if !is_core_backed && self.is_session_url(id.as_str()) {
             self.deleted_url_tombstones.insert(id.to_string());
-            let mutation = self.mutate_session_and_save(|session| {
-                SessionAdapter::remove_url(session, id.as_str())
-            });
-            if let Some(Err(error)) = mutation {
-                self.set_alert_status(format!("Cannot update session after removing URL: {error}"));
-            }
             self.core_state.remove_url(id.as_str());
+            self.persist_core_state_session();
         } else if !is_core_backed && is_url_overlay {
             self.deleted_url_tombstones.insert(id.to_string());
         }
@@ -836,15 +784,6 @@ impl App {
                 super::super::download::schedule_output_artifact_delete(&path);
                 super::super::download::schedule_resume_artifact_delete(&path);
             }
-            let mutation = self.mutate_session_and_save(|session| {
-                SessionAdapter::remove_file(session, id.as_str())
-            });
-            if let Some(Err(error)) = mutation {
-                self.set_alert_status(format!(
-                    "Cannot update session after removing file: {error}"
-                ));
-            }
-            self.recompute_totals();
         }
     }
 
@@ -938,15 +877,11 @@ impl App {
             if source_urls.is_empty() && self.core_state.urls().contains_key(package_key.as_str()) {
                 source_urls.insert(package_key.to_string());
             }
-            let _ = self.mutate_session_and_save(|session| {
-                session.packages.retain(|package| package.id != package_id);
-            });
             self.apply_core_event(CoreEvent::PackageDeleted { package_id });
             for source_url in source_urls {
                 self.retry_source_url(source_url);
             }
             self.sync_visible_files();
-            self.recompute_totals();
         }
     }
 
@@ -959,7 +894,6 @@ impl App {
             if !self.core_state.files().contains_key(id) {
                 self.show_overlay_error(id, id.as_str(), "Reverify unavailable for this file");
             }
-            self.recompute_totals();
             return;
         };
         let Some(target) = self
@@ -971,7 +905,6 @@ impl App {
             self.clear_verification_state(id);
             self.refresh_visible_core_file(id);
             self.set_status("Reverify unavailable for selected file");
-            self.recompute_totals();
             return;
         };
 
@@ -982,7 +915,7 @@ impl App {
             target,
             files: vec![VerifyFileRequest {
                 file: id.clone(),
-                operation: Some(operation_id),
+                operation: operation_id,
                 resume_attempt: (target == VerificationTarget::Resume).then_some(next_attempt_id),
             }],
         };
@@ -1070,7 +1003,7 @@ impl App {
             let operation_id = self.allocate_verification_operation_id();
             let entry = VerifyFileRequest {
                 file: file_id.clone(),
-                operation: Some(operation_id),
+                operation: operation_id,
                 resume_attempt: (target == VerificationTarget::Resume).then_some(next_attempt_id),
             };
             let group = grouped.entry((source_url, target)).or_default();
@@ -1107,7 +1040,6 @@ impl App {
                 self.show_overlay_error(id, id.as_str(), "Reset unavailable for this file");
             }
             self.set_status("Reset unavailable for selected file");
-            self.recompute_totals();
             return;
         }
 
@@ -1161,10 +1093,7 @@ impl App {
             .session_meta
             .config
             .clone_from(&self.config.config);
-        if self.has_active_session() {
-            let updated = self.config.config.clone();
-            let _ = self.mutate_session_and_save(|session| session.config = updated);
-        }
+        self.persist_core_state_session();
 
         let persistence = if self.persist_config_path.is_some() {
             match self.persist_login_credentials_to_config() {

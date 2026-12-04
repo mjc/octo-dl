@@ -6,20 +6,54 @@ use indexmap::IndexMap;
 use crate::core::reducer::{reduce_without_session_persist, should_persist_session};
 use crate::core::{
     CoreEffect, CoreEffects, CoreEvent, FileAccounting, FileId, FileLifecycle, FileState,
-    PackageId, ResolvedFile, ResolvedPackage, RestartSnapshot, SavedCredentials, SessionSnapshot,
-    build_restart_snapshot, reduce, snapshot_from_state, state_from_snapshot, validate_snapshot,
-    visible_completed_bytes_for_display,
+    PackageId, ResolvedFile, ResolvedPackage, RestartSnapshot, SavedCredentials,
+    SessionCompletionFacts, SessionRunStatus, SessionSnapshot, build_restart_snapshot, reduce,
+    snapshot_from_state, validate_snapshot, visible_completed_bytes_for_display,
 };
 
 const fn session_is_empty(session: &SessionSnapshot) -> bool {
     session.urls.is_empty() && session.packages.is_empty()
 }
+
+fn sync_snapshot_for_shutdown(session: &mut SessionSnapshot) -> Result<(), String> {
+    session.prune_empty_packages();
+    if !session_is_empty(session) {
+        validate_snapshot(session).map_err(|error| error.to_string())?;
+    }
+
+    let has_pending_urls = session.urls.iter().any(|tracked_url| {
+        tracked_url.error.is_some() || session.url_has_remaining_work(&tracked_url.url)
+    });
+    let has_files = session.iter_files().next().is_some();
+    if !has_files && !has_pending_urls {
+        session.status = SessionRunStatus::InProgress;
+    } else if SessionCompletionFacts::from_parts(
+        session
+            .iter_files()
+            .map(|file| (file.source_url.as_str(), file.lifecycle.is_complete())),
+        session
+            .urls
+            .iter()
+            .map(|tracked_url| (tracked_url.url.as_str(), tracked_url.error.is_some())),
+    )
+    .is_complete()
+        && !has_pending_urls
+    {
+        session.status = SessionRunStatus::Completed;
+    } else {
+        log::info!("Marking session as paused for later resume");
+        session.status = SessionRunStatus::Paused;
+    }
+    Ok(())
+}
 use crate::tui::visible;
 
 #[cfg(test)]
 use super::FileEntry;
-use super::persistence::{SESSION_SAVE_DEBOUNCE, SessionPersistenceError};
-use super::{App, FileStatus, SessionAdapter, TransientRow};
+use super::persistence::SessionPersistenceError;
+use super::{App, FileStatus, TransientRow};
+#[cfg(test)]
+use crate::core::state_from_snapshot;
 use crate::tui::event::DownloadRequest;
 
 #[derive(Clone, Copy)]
@@ -315,19 +349,10 @@ impl App {
         self.session_active
     }
 
+    #[cfg(test)]
     pub(crate) fn session_snapshot(&self) -> Option<SessionSnapshot> {
-        if !self.session_active {
-            return None;
-        }
-        if let Some(super::PendingSessionPersistence::SaveCurrent {
-            snapshot: Some(snapshot),
-            ..
-        }) = &self.pending_session_persistence
-            && !self.pending_core_state_session_persistence
-        {
-            return Some(snapshot.as_ref().clone());
-        }
-        Some(snapshot_from_state(&self.core_state))
+        self.session_active
+            .then(|| snapshot_from_state(&self.core_state))
     }
 
     pub(crate) fn visible_file_ref(&self, file_id: &FileId) -> Option<VisibleFileRef<'_>> {
@@ -441,20 +466,19 @@ impl App {
         if let CoreEvent::RestartReconciled { snapshot } = &event {
             self.replace_startup_resume_pending(&snapshot.resume_file_ids);
         }
-        let selected_row_identity = if policy.sync_visible && self.visible_sync_defer_depth == 0 {
+        let selected_row_identity = if policy.sync_visible && self.batch.depth == 0 {
             self.selected_row()
         } else {
             None
         };
-        let defer_core_session_persistence =
-            self.session_persist_defer_depth > 0 && should_persist_session(&event);
+        let defer_core_session_persistence = self.batch.depth > 0 && should_persist_session(&event);
         self.seed_core_session_from_session();
         let effects = if defer_core_session_persistence {
             reduce_without_session_persist(&mut self.core_state, event)
         } else {
             reduce(&mut self.core_state, event)
         };
-        self.pending_core_state_session_persistence |= defer_core_session_persistence;
+        self.batch.session_persist_pending |= defer_core_session_persistence;
         self.session_active |= defer_core_session_persistence;
         self.apply_core_effects(effects, policy.sync_pending);
         if policy.sync_visible {
@@ -462,7 +486,6 @@ impl App {
         } else {
             self.invalidate_visible_rows_cache();
         }
-        self.apply_cached_totals();
     }
 
     fn apply_core_effects(&mut self, effects: CoreEffects, should_sync_pending: bool) {
@@ -618,11 +641,11 @@ impl App {
     }
 
     fn sync_scheduler_pending_order(&mut self, should_sync_pending: bool) {
-        if !should_sync_pending && !self.pending_scheduler_pending_order_sync {
+        if !should_sync_pending && !self.batch.scheduler_pending_order_sync {
             return;
         }
-        if self.scheduler_pending_sync_defer_depth > 0 {
-            self.pending_scheduler_pending_order_sync = true;
+        if self.batch.depth > 0 {
+            self.batch.scheduler_pending_order_sync = true;
             return;
         }
         self.flush_scheduler_pending_order();
@@ -635,10 +658,10 @@ impl App {
             });
             match outcome {
                 RequestDispatchOutcome::Accepted => {
-                    self.pending_scheduler_pending_order_sync = false;
+                    self.batch.scheduler_pending_order_sync = false;
                 }
                 outcome => {
-                    self.pending_scheduler_pending_order_sync = true;
+                    self.batch.scheduler_pending_order_sync = true;
                     self.report_request_dispatch_failure(&outcome, "Pending-order sync");
                 }
             }
@@ -677,22 +700,6 @@ impl App {
         );
         self.core_state.session_meta = session.meta();
         self.save_session(session);
-    }
-
-    fn refresh_session_from_core_state(&mut self) {
-        if !self.session_active {
-            return;
-        }
-        if self.core_state.urls().is_empty()
-            && self.core_state.packages().is_empty()
-            && self.core_state.files().is_empty()
-        {
-            return;
-        }
-
-        self.seed_core_session_from_session();
-        let snapshot = snapshot_from_state(&self.core_state);
-        let _ = self.persist_session(snapshot);
     }
 
     pub(crate) fn ensure_core_file(
@@ -749,47 +756,19 @@ impl App {
         });
         self.invalidate_visible_rows_cache();
         self.refresh_visible_core_file(file_id);
-        self.apply_cached_totals();
     }
 
-    fn take_buffered_or_build_session_snapshot(&mut self) -> SessionSnapshot {
-        if self.pending_core_state_session_persistence {
-            self.pending_core_state_session_persistence = false;
-            self.pending_session_persistence = None;
-            return snapshot_from_state(&self.core_state);
-        }
-        if let Some(super::PendingSessionPersistence::SaveCurrent {
-            snapshot: Some(snapshot),
-            ..
-        }) = self.pending_session_persistence.take()
-        {
-            return *snapshot;
-        }
-        snapshot_from_state(&self.core_state)
-    }
-
-    pub(crate) fn mutate_session_and_save<R>(
-        &mut self,
-        f: impl FnOnce(&mut SessionSnapshot) -> R,
-    ) -> Option<R> {
+    pub(crate) fn persist_core_state_session(&mut self) {
         if !self.session_active {
-            return None;
+            return;
         }
-        let mut session = self.take_buffered_or_build_session_snapshot();
-        let result = f(&mut session);
-        if session_is_empty(&session) {
-            self.core_state = state_from_snapshot(&session);
-            self.invalidate_visible_rows_cache();
-            let _ = self.persist_session(session);
-            return Some(result);
+        if self.batch.depth > 0 {
+            self.batch.session_persist_pending = true;
+            return;
         }
-        if self.prepare_session_persist(&session).is_none() {
-            return Some(result);
-        }
-        self.core_state = state_from_snapshot(&session);
-        self.invalidate_visible_rows_cache();
-        let _ = self.persist_session(session);
-        Some(result)
+        self.seed_core_session_from_session();
+        let snapshot = snapshot_from_state(&self.core_state);
+        let _ = self.persist_session(snapshot);
     }
 
     #[cfg(test)]
@@ -843,23 +822,13 @@ impl App {
             }
         };
 
-        self.resume_from_restart(session, &restart);
+        self.resume_from_restart(&restart);
     }
 
-    pub(crate) fn resume_from_restart(
-        &mut self,
-        mut session: SessionSnapshot,
-        restart: &RestartSnapshot,
-    ) {
+    pub(crate) fn resume_from_restart(&mut self, restart: &RestartSnapshot) {
         self.restore_restart_snapshot(restart);
 
-        let resumed_urls = match SessionAdapter::apply_restart(&mut session, restart) {
-            Ok(urls) => urls,
-            Err(error) => {
-                self.set_alert_status(format!("Cannot update resumed session: {error}"));
-                return;
-            }
-        };
+        let resumed_urls = restart.resumable_urls();
         for url in &resumed_urls {
             self.core_state.clear_url_error(url);
             let has_files_for_url = restart
@@ -879,21 +848,22 @@ impl App {
                 }
             }
         }
-        self.save_session(session);
+        self.session_active = true;
+        self.persist_core_state_session();
     }
 
     fn prepare_session_sync_for_shutdown(&mut self) {
-        self.refresh_session_from_core_state();
-        let visible: super::FileIdSet = self
-            .iter_visible_files()
-            .map(|file| file.id().clone())
-            .collect();
-        let mutation = self.mutate_session_and_save(|session| {
-            SessionAdapter::sync_for_shutdown(session, &visible)
-        });
-        if let Some(Err(error)) = mutation {
-            self.set_alert_status(format!("Cannot update session for shutdown: {error}"));
+        if !self.session_active {
+            return;
         }
+        self.seed_core_session_from_session();
+        let mut session = snapshot_from_state(&self.core_state);
+        if let Err(error) = sync_snapshot_for_shutdown(&mut session) {
+            self.set_alert_status(format!("Cannot update session for shutdown: {error}"));
+            return;
+        }
+        self.core_state.session_meta.status = session.status;
+        let _ = self.persist_session(session);
     }
 
     #[cfg(test)]
@@ -908,7 +878,6 @@ impl App {
     }
 
     pub(crate) fn poll_session_persistence(&mut self) {
-        self.maybe_flush_pending_session_persistence(false);
         for error in self.session_persistence.drain_errors() {
             match error {
                 SessionPersistenceError::WorkerStart(error) => {
@@ -929,7 +898,6 @@ impl App {
 
     #[cfg(test)]
     pub(crate) fn flush_session_persistence(&mut self) {
-        self.maybe_flush_pending_session_persistence(true);
         if let Err(error) = self.session_persistence.flush() {
             self.set_alert_status(format!("Failed to flush session save: {error}"));
         }
@@ -937,7 +905,6 @@ impl App {
     }
 
     pub(crate) async fn flush_session_persistence_async(&mut self) {
-        self.maybe_flush_pending_session_persistence(true);
         if let Err(error) = self.session_persistence.flush_async().await {
             self.set_alert_status(format!("Failed to flush session save: {error}"));
         }
@@ -948,20 +915,19 @@ impl App {
         if !self.status.expire_alert(std::time::Instant::now()) {
             return;
         }
+        let files_total = self.files_total();
+        let files_completed = self.files_completed();
         if self.paused {
             self.set_status("Paused");
-        } else if self.files_completed == self.files_total && self.files_total > 0 {
+        } else if files_completed == files_total && files_total > 0 {
             self.set_status("All downloads complete");
-        } else if self.files_total > 0 {
+        } else if files_total > 0 {
             let activity = if self.core_state.totals().run_file_downloading > 0 {
                 "Downloading"
             } else {
                 "Queued"
             };
-            self.set_status(format!(
-                "{activity} ({}/{})",
-                self.files_completed, self.files_total
-            ));
+            self.set_status(format!("{activity} ({files_completed}/{files_total})"));
         }
     }
 
@@ -991,49 +957,6 @@ impl App {
         self.cached_row_error_message(selected).map(str::to_owned)
     }
 
-    pub(super) fn maybe_flush_pending_session_persistence(&mut self, force: bool) {
-        if self.session_persist_defer_depth > 0 {
-            return;
-        }
-        let Some(pending) = self.pending_session_persistence.take() else {
-            return;
-        };
-        match pending {
-            super::PendingSessionPersistence::SaveCurrent {
-                queued_at,
-                snapshot,
-            } if !force && queued_at.elapsed() < SESSION_SAVE_DEBOUNCE => {
-                self.pending_session_persistence =
-                    Some(super::PendingSessionPersistence::SaveCurrent {
-                        queued_at,
-                        snapshot,
-                    });
-            }
-            pending => self.flush_deferred_session_persistence(pending),
-        }
-    }
-
-    fn flush_deferred_session_persistence(&mut self, pending: super::PendingSessionPersistence) {
-        match pending {
-            super::PendingSessionPersistence::SaveCurrent { snapshot, .. } => {
-                let snapshot = snapshot
-                    .map(|boxed| *boxed)
-                    .or_else(|| self.session_snapshot());
-                if let Some(session) = snapshot {
-                    let path = session.state_path();
-                    self.persist_session_now(session, path);
-                }
-            }
-            super::PendingSessionPersistence::Remove(path) => {
-                #[cfg(test)]
-                {
-                    self.session_persist_count += 1;
-                }
-                self.session_persistence.remove(path);
-            }
-        }
-    }
-
     fn activate_session_meta(&mut self, session: &SessionSnapshot) {
         self.core_state.session_meta = session.meta();
         self.session_active = true;
@@ -1060,36 +983,13 @@ impl App {
         Some(session.state_path())
     }
 
-    pub(super) fn persist_session_deferred(&mut self, session: SessionSnapshot) -> bool {
-        let Some(path) = self.prepare_session_persist(&session) else {
-            return false;
-        };
-        if session_is_empty(&session) {
+    pub(super) fn persist_session(&mut self, session: SessionSnapshot) -> bool {
+        if self.batch.depth > 0 {
             self.activate_session_meta(&session);
-            self.pending_core_state_session_persistence = false;
-            self.pending_session_persistence = Some(super::PendingSessionPersistence::Remove(path));
+            self.batch.session_persist_pending = true;
             return true;
         }
 
-        let queued_at = match self.pending_session_persistence.take() {
-            Some(super::PendingSessionPersistence::SaveCurrent { queued_at, .. }) => queued_at,
-            _ => Instant::now(),
-        };
-        self.activate_session_meta(&session);
-        self.pending_core_state_session_persistence = false;
-        self.pending_session_persistence = Some(super::PendingSessionPersistence::SaveCurrent {
-            queued_at,
-            snapshot: Some(Box::new(session)),
-        });
-        true
-    }
-
-    pub(super) fn persist_session(&mut self, session: SessionSnapshot) -> bool {
-        if self.session_persist_defer_depth > 0 {
-            return self.persist_session_deferred(session);
-        }
-
-        self.pending_core_state_session_persistence = false;
         let Some(path) = self.prepare_session_persist(&session) else {
             return false;
         };
@@ -1105,5 +1005,96 @@ impl App {
 
         self.persist_session_now(session, path);
         true
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+    use crate::core::{
+        FileAccounting, FileLifecycle, FileProgressState, FileState, PackageId, PackageKey,
+        PackageSnapshot, SessionUrlSnapshot,
+    };
+    use chrono::Utc;
+
+    #[test]
+    fn completed_session_with_pending_url_becomes_paused() {
+        let mut session = SessionSnapshot {
+            version: 6,
+            id: crate::core::SessionId::new("session").unwrap(),
+            created: Utc::now(),
+            status: SessionRunStatus::Completed,
+            config: crate::config::DownloadConfig::default(),
+            credentials: crate::test_support::test_credentials(),
+            urls: vec![SessionUrlSnapshot {
+                url: "https://example.test/new".to_string(),
+                error: None,
+            }],
+            packages: Vec::new(),
+        };
+
+        sync_snapshot_for_shutdown(&mut session).unwrap();
+
+        assert_eq!(session.status, SessionRunStatus::Paused);
+    }
+
+    #[test]
+    fn shutdown_keeps_retained_completed_files_completed() {
+        let package_key = PackageKey::new("pkg");
+        let package_id = PackageId::for_package_key(&package_key);
+        let mut session = SessionSnapshot {
+            version: 6,
+            id: crate::core::SessionId::new("session").unwrap(),
+            created: Utc::now(),
+            status: SessionRunStatus::InProgress,
+            config: crate::config::DownloadConfig::default(),
+            credentials: crate::test_support::test_credentials(),
+            urls: vec![SessionUrlSnapshot {
+                url: "https://example.test/done".to_string(),
+                error: None,
+            }],
+            packages: vec![PackageSnapshot {
+                id: package_id,
+                key: package_key,
+                display_name: "pkg".to_string(),
+                files: vec![FileState {
+                    id: "file.bin".into(),
+                    package_id,
+                    source_url: "https://example.test/done".to_string(),
+                    path: "file.bin".to_string(),
+                    size: 10,
+                    lifecycle: FileLifecycle::Complete,
+                    progress: FileProgressState {
+                        visible_completed_bytes: 10,
+                        ..FileProgressState::default()
+                    },
+                    accounting: FileAccounting::CurrentRun,
+                }],
+                error: None,
+            }],
+        };
+
+        sync_snapshot_for_shutdown(&mut session).unwrap();
+
+        assert_eq!(session.status, SessionRunStatus::Completed);
+        assert_eq!(session.file_count(), 1);
+    }
+
+    #[test]
+    fn shutdown_keeps_empty_session_in_progress() {
+        let mut session = SessionSnapshot {
+            version: 6,
+            id: crate::core::SessionId::new("session").unwrap(),
+            created: Utc::now(),
+            status: SessionRunStatus::InProgress,
+            config: crate::config::DownloadConfig::default(),
+            credentials: crate::test_support::test_credentials(),
+            urls: Vec::new(),
+            packages: Vec::new(),
+        };
+
+        sync_snapshot_for_shutdown(&mut session).unwrap();
+
+        assert_eq!(session.status, SessionRunStatus::InProgress);
     }
 }
