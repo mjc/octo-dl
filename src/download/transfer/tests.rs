@@ -52,8 +52,8 @@ async fn download_file_creates_missing_parent_dirs_and_writes_plaintext() {
         43,
         262_219,
         DownloadConfig::default()
-            .with_chunks_per_file(1)
-            .with_concurrent_files(1)
+            .with_chunks_per_file(std::num::NonZeroUsize::new(1).unwrap())
+            .with_concurrent_files(std::num::NonZeroUsize::new(1).unwrap())
             .with_force_overwrite(true),
     )
     .await;
@@ -96,8 +96,8 @@ async fn rooted_download_keeps_sidecars_and_output_under_download_root() {
         53,
         262_219,
         DownloadConfig::default()
-            .with_chunks_per_file(1)
-            .with_concurrent_files(1),
+            .with_chunks_per_file(std::num::NonZeroUsize::new(1).unwrap())
+            .with_concurrent_files(std::num::NonZeroUsize::new(1).unwrap()),
     )
     .await;
     let progress: Arc<dyn DownloadProgress> = Arc::new(NoProgress);
@@ -165,8 +165,8 @@ async fn download_file_reuses_verified_part_and_sidecar_without_session_tracking
         63,
         300_000,
         DownloadConfig::default()
-            .with_chunks_per_file(1)
-            .with_concurrent_files(1),
+            .with_chunks_per_file(std::num::NonZeroUsize::new(1).unwrap())
+            .with_concurrent_files(std::num::NonZeroUsize::new(1).unwrap()),
     )
     .await;
     tokio::fs::create_dir_all(&harness.output_dir)

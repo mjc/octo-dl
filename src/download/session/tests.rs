@@ -24,8 +24,8 @@ async fn download_all_aggregates_successful_download_stats() {
         37,
         262_219,
         DownloadConfig::default()
-            .with_chunks_per_file(1)
-            .with_concurrent_files(1)
+            .with_chunks_per_file(std::num::NonZeroUsize::new(1).unwrap())
+            .with_concurrent_files(std::num::NonZeroUsize::new(1).unwrap())
             .with_force_overwrite(true),
     )
     .await;
@@ -64,8 +64,8 @@ async fn download_all_owned_aggregates_successful_download_stats() {
         41,
         262_219,
         DownloadConfig::default()
-            .with_chunks_per_file(1)
-            .with_concurrent_files(1)
+            .with_chunks_per_file(std::num::NonZeroUsize::new(1).unwrap())
+            .with_concurrent_files(std::num::NonZeroUsize::new(1).unwrap())
             .with_force_overwrite(true),
     )
     .await;

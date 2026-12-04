@@ -561,8 +561,8 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
         .expect("fixture node should be present")
         .clone();
     let config = DownloadConfig {
-        chunks_per_file: 1,
-        concurrent_files: 1,
+        chunks_per_file: std::num::NonZeroUsize::new(1).unwrap(),
+        concurrent_files: std::num::NonZeroUsize::new(1).unwrap(),
         force_overwrite: true,
         ..DownloadConfig::default()
     };

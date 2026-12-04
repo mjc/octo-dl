@@ -152,11 +152,11 @@ fn login_action_debug_redacts_credentials() {
 #[test]
 fn config_field_increment_decrement() {
     let mut config = ConfigState::new();
-    let initial_chunks = config.config.chunks_per_file;
-    config.config.chunks_per_file = config.config.chunks_per_file.saturating_add(1);
-    assert_eq!(config.config.chunks_per_file, initial_chunks + 1);
-    config.config.chunks_per_file = config.config.chunks_per_file.saturating_sub(1).max(1);
-    assert_eq!(config.config.chunks_per_file, initial_chunks);
+    let initial_chunks = config.config.chunks_per_file.get();
+    config.config.chunks_per_file = std::num::NonZeroUsize::new(initial_chunks + 1).unwrap();
+    assert_eq!(config.config.chunks_per_file.get(), initial_chunks + 1);
+    config.config.chunks_per_file = std::num::NonZeroUsize::new(initial_chunks).unwrap();
+    assert_eq!(config.config.chunks_per_file.get(), initial_chunks);
 }
 
 #[test]
@@ -187,8 +187,8 @@ fn config_update_is_explicitly_next_run_and_survives_core_events() {
     });
 
     let expected = crate::DownloadConfig {
-        chunks_per_file: 9,
-        concurrent_files: 3,
+        chunks_per_file: std::num::NonZeroUsize::new(9).unwrap(),
+        concurrent_files: std::num::NonZeroUsize::new(3).unwrap(),
         force_overwrite: true,
         ..app.config.config.clone()
     };
@@ -234,9 +234,9 @@ fn config_update_persists_accepted_values_to_service_config() {
     });
 
     let saved = crate::ServiceConfig::load(&config_path).expect("config should be saved");
-    assert_eq!(saved.download.chunks_per_file, 11);
-    assert_eq!(saved.download.mega_chunks_per_request, 7);
-    assert_eq!(saved.download.concurrent_files, 2);
+    assert_eq!(saved.download.chunks_per_file.get(), 11);
+    assert_eq!(saved.download.mega_chunks_per_request.get(), 7);
+    assert_eq!(saved.download.concurrent_files.get(), 2);
     assert!(saved.download.force_overwrite);
     assert!(saved.download.cleanup_on_error);
 }

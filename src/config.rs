@@ -1,6 +1,7 @@
 //! Configuration types for download operations.
 
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::Path;
 #[cfg(any(feature = "cli", feature = "tui", test))]
 use std::path::PathBuf;
@@ -19,16 +20,16 @@ const fn default_download_path() -> Option<String> {
     None
 }
 
-const fn default_mega_chunks_per_request() -> usize {
-    2
+const fn default_mega_chunks_per_request() -> NonZeroUsize {
+    NonZeroUsize::new(2).expect("two is non-zero")
 }
 
-const fn default_chunks_per_file() -> usize {
-    2
+const fn default_chunks_per_file() -> NonZeroUsize {
+    NonZeroUsize::new(2).expect("two is non-zero")
 }
 
-const fn default_concurrent_files() -> usize {
-    4
+const fn default_concurrent_files() -> NonZeroUsize {
+    NonZeroUsize::new(4).expect("four is non-zero")
 }
 
 /// Random per-config key used to encrypt persisted MEGA credentials and sessions.
@@ -84,19 +85,19 @@ pub struct DownloadConfig {
         default = "default_chunks_per_file",
         deserialize_with = "deserialize_positive_usize"
     )]
-    pub chunks_per_file: usize,
+    pub chunks_per_file: NonZeroUsize,
     /// Maximum adjacent MEGA chunks fetched per HTTP request.
     #[serde(
         default = "default_mega_chunks_per_request",
         deserialize_with = "deserialize_positive_usize"
     )]
-    pub mega_chunks_per_request: usize,
+    pub mega_chunks_per_request: NonZeroUsize,
     /// Number of concurrent file downloads.
     #[serde(
         default = "default_concurrent_files",
         deserialize_with = "deserialize_positive_usize"
     )]
-    pub concurrent_files: usize,
+    pub concurrent_files: NonZeroUsize,
     /// Whether to overwrite existing files.
     #[serde(default)]
     pub force_overwrite: bool,
@@ -105,29 +106,19 @@ pub struct DownloadConfig {
     pub cleanup_on_error: bool,
 }
 
-/// Validation failures for values that control download parallelism or output
-/// location.
+/// Validation failures for the configured download output location.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum DownloadConfigError {
-    /// A positive download limit was configured as zero.
-    #[error("{field} must be greater than zero")]
-    NonPositive {
-        /// Name of the invalid configuration field.
-        field: &'static str,
-    },
     /// The configured download root is ambiguous.
     #[error("download path must not be empty")]
     EmptyPath,
 }
 
-fn deserialize_positive_usize<'de, D>(deserializer: D) -> Result<usize, D::Error>
+fn deserialize_positive_usize<'de, D>(deserializer: D) -> Result<NonZeroUsize, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let value = usize::deserialize(deserializer)?;
-    (value > 0)
-        .then_some(value)
-        .ok_or_else(|| serde::de::Error::custom("value must be greater than zero"))
+    NonZeroUsize::deserialize(deserializer)
 }
 
 fn deserialize_non_empty_path<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -167,18 +158,8 @@ impl DownloadConfig {
     ///
     /// # Errors
     ///
-    /// Returns an error when a required positive setting is zero or when the
-    /// configured download path is empty.
+    /// Returns an error when the configured download path is empty.
     pub fn validate(&self) -> Result<(), DownloadConfigError> {
-        for (field, value) in [
-            ("chunks_per_file", self.chunks_per_file),
-            ("mega_chunks_per_request", self.mega_chunks_per_request),
-            ("concurrent_files", self.concurrent_files),
-        ] {
-            if value == 0 {
-                return Err(DownloadConfigError::NonPositive { field });
-            }
-        }
         if self.path.as_deref().is_some_and(str::is_empty) {
             return Err(DownloadConfigError::EmptyPath);
         }
@@ -187,21 +168,21 @@ impl DownloadConfig {
 
     /// Sets the number of chunks per file.
     #[must_use]
-    pub const fn with_chunks_per_file(mut self, chunks: usize) -> Self {
+    pub const fn with_chunks_per_file(mut self, chunks: NonZeroUsize) -> Self {
         self.chunks_per_file = chunks;
         self
     }
 
     /// Sets the maximum adjacent MEGA chunks fetched per request.
     #[must_use]
-    pub const fn with_mega_chunks_per_request(mut self, chunks: usize) -> Self {
+    pub const fn with_mega_chunks_per_request(mut self, chunks: NonZeroUsize) -> Self {
         self.mega_chunks_per_request = chunks;
         self
     }
 
     /// Sets the number of concurrent file downloads.
     #[must_use]
-    pub const fn with_concurrent_files(mut self, concurrent: usize) -> Self {
+    pub const fn with_concurrent_files(mut self, concurrent: NonZeroUsize) -> Self {
         self.concurrent_files = concurrent;
         self
     }
@@ -284,9 +265,12 @@ mod tests {
                     cleanup_on_error,
                 )| DownloadConfig {
                     path,
-                    chunks_per_file: usize::from(chunks_per_file),
-                    mega_chunks_per_request: usize::from(mega_chunks_per_request),
-                    concurrent_files: usize::from(concurrent_files),
+                    chunks_per_file: NonZeroUsize::new(usize::from(chunks_per_file)).unwrap(),
+                    mega_chunks_per_request: NonZeroUsize::new(usize::from(
+                        mega_chunks_per_request,
+                    ))
+                    .unwrap(),
+                    concurrent_files: NonZeroUsize::new(usize::from(concurrent_files)).unwrap(),
                     force_overwrite,
                     cleanup_on_error,
                 },
@@ -296,31 +280,31 @@ mod tests {
     #[test]
     fn default_config() {
         let config = DownloadConfig::default();
-        assert_eq!(config.chunks_per_file, 2);
-        assert_eq!(config.mega_chunks_per_request, 2);
-        assert_eq!(config.concurrent_files, 4);
+        assert_eq!(config.chunks_per_file.get(), 2);
+        assert_eq!(config.mega_chunks_per_request.get(), 2);
+        assert_eq!(config.concurrent_files.get(), 4);
         assert!(!config.force_overwrite);
         assert!(!config.cleanup_on_error);
     }
 
     #[test]
-    fn validation_rejects_zero_chunk_and_concurrency_limits() {
+    fn deserialization_rejects_zero_chunk_and_concurrency_limits() {
         for (field, config) in [
             (
                 "chunks_per_file",
-                DownloadConfig::default().with_chunks_per_file(0),
+                toml::from_str::<DownloadConfig>(&format!("chunks_per_file = 0\n")).unwrap_err(),
             ),
             (
                 "mega_chunks_per_request",
-                DownloadConfig::default().with_mega_chunks_per_request(0),
+                toml::from_str::<DownloadConfig>(&format!("mega_chunks_per_request = 0\n"))
+                    .unwrap_err(),
             ),
             (
                 "concurrent_files",
-                DownloadConfig::default().with_concurrent_files(0),
+                toml::from_str::<DownloadConfig>(&format!("concurrent_files = 0\n")).unwrap_err(),
             ),
         ] {
-            let error = config.validate().expect_err("zero limit should be invalid");
-            assert_eq!(error, DownloadConfigError::NonPositive { field });
+            assert!(config.to_string().contains(field));
         }
     }
 
@@ -337,15 +321,15 @@ mod tests {
     #[test]
     fn builder_pattern() {
         let config = DownloadConfig::new()
-            .with_chunks_per_file(8)
-            .with_mega_chunks_per_request(3)
-            .with_concurrent_files(2)
+            .with_chunks_per_file(NonZeroUsize::new(8).unwrap())
+            .with_mega_chunks_per_request(NonZeroUsize::new(3).unwrap())
+            .with_concurrent_files(NonZeroUsize::new(2).unwrap())
             .with_force_overwrite(true)
             .with_cleanup_on_error(true);
 
-        assert_eq!(config.chunks_per_file, 8);
-        assert_eq!(config.mega_chunks_per_request, 3);
-        assert_eq!(config.concurrent_files, 2);
+        assert_eq!(config.chunks_per_file.get(), 8);
+        assert_eq!(config.mega_chunks_per_request.get(), 3);
+        assert_eq!(config.concurrent_files.get(), 2);
         assert!(config.force_overwrite);
         assert!(config.cleanup_on_error);
     }
@@ -369,9 +353,9 @@ mod tests {
         #[test]
         fn builder_methods_set_exact_fields(
             path in optional_path(),
-            chunks_per_file in any::<u16>(),
-            mega_chunks_per_request in any::<u16>(),
-            concurrent_files in any::<u16>(),
+            chunks_per_file in 1..=u16::MAX,
+            mega_chunks_per_request in 1..=u16::MAX,
+            concurrent_files in 1..=u16::MAX,
             force_overwrite in any::<bool>(),
             cleanup_on_error in any::<bool>(),
         ) {
@@ -379,19 +363,19 @@ mod tests {
                 path: path.clone(),
                 ..DownloadConfig::new()
             }
-            .with_chunks_per_file(usize::from(chunks_per_file))
-            .with_mega_chunks_per_request(usize::from(mega_chunks_per_request))
-            .with_concurrent_files(usize::from(concurrent_files))
+            .with_chunks_per_file(NonZeroUsize::new(usize::from(chunks_per_file)).unwrap())
+            .with_mega_chunks_per_request(NonZeroUsize::new(usize::from(mega_chunks_per_request)).unwrap())
+            .with_concurrent_files(NonZeroUsize::new(usize::from(concurrent_files)).unwrap())
             .with_force_overwrite(force_overwrite)
             .with_cleanup_on_error(cleanup_on_error);
 
             prop_assert_eq!(config.path, path);
-            prop_assert_eq!(config.chunks_per_file, usize::from(chunks_per_file));
+            prop_assert_eq!(config.chunks_per_file.get(), usize::from(chunks_per_file));
             prop_assert_eq!(
-                config.mega_chunks_per_request,
+                config.mega_chunks_per_request.get(),
                 usize::from(mega_chunks_per_request)
             );
-            prop_assert_eq!(config.concurrent_files, usize::from(concurrent_files));
+            prop_assert_eq!(config.concurrent_files.get(), usize::from(concurrent_files));
             prop_assert_eq!(config.force_overwrite, force_overwrite);
             prop_assert_eq!(config.cleanup_on_error, cleanup_on_error);
         }
@@ -933,8 +917,8 @@ mod service_config_tests {
         let loaded: ServiceConfig = toml::from_str(&toml_str).unwrap();
         assert_eq!(loaded.credentials.email, "user@example.com");
         assert_eq!(loaded.api.port, 9723);
-        assert_eq!(loaded.download.mega_chunks_per_request, 2);
-        assert_eq!(loaded.download.concurrent_files, 4);
+        assert_eq!(loaded.download.mega_chunks_per_request.get(), 2);
+        assert_eq!(loaded.download.concurrent_files.get(), 4);
     }
 
     #[test]
@@ -1163,8 +1147,8 @@ password = "pw"
         let config: ServiceConfig = toml::from_str(toml_str).unwrap();
         assert_eq!(config.api.host, "127.0.0.1");
         assert_eq!(config.api.port, 9723);
-        assert_eq!(config.download.mega_chunks_per_request, 2);
-        assert_eq!(config.download.concurrent_files, 4);
+        assert_eq!(config.download.mega_chunks_per_request.get(), 2);
+        assert_eq!(config.download.concurrent_files.get(), 4);
         assert!(!config.credentials.encrypted);
         assert!(config.credentials.mfa.is_empty());
     }
@@ -1182,9 +1166,9 @@ path = "/tmp/downloads"
         let config: ServiceConfig = toml::from_str(toml_str).unwrap();
 
         assert_eq!(config.download.path.as_deref(), Some("/tmp/downloads"));
-        assert_eq!(config.download.chunks_per_file, 2);
-        assert_eq!(config.download.mega_chunks_per_request, 2);
-        assert_eq!(config.download.concurrent_files, 4);
+        assert_eq!(config.download.chunks_per_file.get(), 2);
+        assert_eq!(config.download.mega_chunks_per_request.get(), 2);
+        assert_eq!(config.download.concurrent_files.get(), 4);
         assert!(!config.download.force_overwrite);
         assert!(!config.download.cleanup_on_error);
     }

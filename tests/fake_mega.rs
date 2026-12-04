@@ -56,8 +56,8 @@ async fn downloader_fetches_and_decrypts_fake_public_file() {
     let downloader = Downloader::new(
         client,
         DownloadConfig::default()
-            .with_chunks_per_file(1)
-            .with_concurrent_files(1)
+            .with_chunks_per_file(std::num::NonZeroUsize::new(1).unwrap())
+            .with_concurrent_files(std::num::NonZeroUsize::new(1).unwrap())
             .with_force_overwrite(true),
     );
     let progress: Arc<dyn DownloadProgress> = Arc::new(NoProgress);

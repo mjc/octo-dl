@@ -107,8 +107,8 @@ impl<F: FileSystem> Downloader<F> {
                 .download_node_parallel_resumable_to_file_with_callbacks(
                     node,
                     part_file,
-                    self.config.chunks_per_file,
-                    Some(self.config.mega_chunks_per_request),
+                    self.config.chunks_per_file.get(),
+                    Some(self.config.mega_chunks_per_request.get()),
                     Arc::clone(&trusted_for_download),
                     Some(callbacks),
                 );
@@ -118,8 +118,8 @@ impl<F: FileSystem> Downloader<F> {
                 .download_node_parallel_resumable_to_file_with_callbacks(
                     node,
                     part_file,
-                    self.config.chunks_per_file,
-                    Some(self.config.mega_chunks_per_request),
+                    self.config.chunks_per_file.get(),
+                    Some(self.config.mega_chunks_per_request.get()),
                     trusted_for_download,
                     Some(callbacks),
                 )

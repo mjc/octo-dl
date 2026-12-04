@@ -630,7 +630,7 @@ pub(super) async fn run_download(channels: DownloadChannels, config: DownloadCon
         downloader: Arc::new(crate::Downloader::new(mega_client, config.clone())),
         http: Arc::new(http),
         dlc_cache: Arc::new(dlc_cache),
-        concurrent_files: config.concurrent_files.max(1),
+        concurrent_files: config.concurrent_files.get(),
     };
     let mut scheduler = SchedulerState::new();
     let mut pause_rx = pause_rx;

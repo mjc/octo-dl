@@ -69,8 +69,8 @@ async fn run_restart_revalidation_and_manual_reverify_parity_test() {
     let harness = ResumeReverifyHarness::new(
         19,
         DownloadConfig::default()
-            .with_chunks_per_file(1)
-            .with_concurrent_files(1),
+            .with_chunks_per_file(std::num::NonZeroUsize::new(1).unwrap())
+            .with_concurrent_files(std::num::NonZeroUsize::new(1).unwrap()),
     )
     .await;
     let (boundaries, condensed_mac) = {

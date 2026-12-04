@@ -1192,13 +1192,16 @@ impl App {
         cleanup_on_error: Option<bool>,
     ) -> ConfigUpdateOutcome {
         if let Some(value) = chunks_per_file {
-            self.config.config.chunks_per_file = value.max(1);
+            self.config.config.chunks_per_file = std::num::NonZeroUsize::new(value.max(1))
+                .expect("configuration limits are clamped to positive values");
         }
         if let Some(value) = mega_chunks_per_request {
-            self.config.config.mega_chunks_per_request = value.max(1);
+            self.config.config.mega_chunks_per_request = std::num::NonZeroUsize::new(value.max(1))
+                .expect("configuration limits are clamped to positive values");
         }
         if let Some(value) = concurrent_files {
-            self.config.config.concurrent_files = value.max(1);
+            self.config.config.concurrent_files = std::num::NonZeroUsize::new(value.max(1))
+                .expect("configuration limits are clamped to positive values");
         }
         if let Some(value) = force_overwrite {
             self.config.config.force_overwrite = value;

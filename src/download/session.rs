@@ -63,7 +63,7 @@ where
                     .await
             })
         })
-        .buffer_unordered(downloader.config.concurrent_files);
+        .buffer_unordered(downloader.config.concurrent_files.get());
 
     while let Some(result) = downloads.next().await {
         match result {

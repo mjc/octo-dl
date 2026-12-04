@@ -125,10 +125,12 @@ fn deduplicate_source_urls(urls: &mut Vec<String>) {
 fn effective_resume_config(saved: &DownloadConfig, cli: &CliConfig) -> DownloadConfig {
     let mut effective = saved.clone();
     if let Some(chunks) = cli.download_overrides.chunks_per_file {
-        effective.chunks_per_file = chunks;
+        effective.chunks_per_file =
+            std::num::NonZeroUsize::new(chunks).expect("CLI chunk count is validated as positive");
     }
     if let Some(concurrent) = cli.download_overrides.concurrent_files {
-        effective.concurrent_files = concurrent;
+        effective.concurrent_files = std::num::NonZeroUsize::new(concurrent)
+            .expect("CLI concurrency is validated as positive");
     }
     if let Some(force) = cli.download_overrides.force_overwrite {
         effective.force_overwrite = force;
@@ -635,7 +637,7 @@ async fn download_all(
                 (item.path.clone(), result)
             }
         })
-        .buffer_unordered(downloader.config().concurrent_files)
+        .buffer_unordered(downloader.config().concurrent_files.get())
         .collect()
         .await;
 
@@ -736,10 +738,12 @@ where
 
     let mut download_config = DownloadConfig::default();
     if let Some(chunks) = chunks_per_file {
-        download_config.chunks_per_file = chunks;
+        download_config.chunks_per_file =
+            std::num::NonZeroUsize::new(chunks).expect("CLI chunk count is validated as positive");
     }
     if let Some(concurrent) = concurrent_files {
-        download_config.concurrent_files = concurrent;
+        download_config.concurrent_files = std::num::NonZeroUsize::new(concurrent)
+            .expect("CLI concurrency is validated as positive");
     }
     if let Some(force) = force_overwrite {
         download_config.force_overwrite = force;
@@ -1332,9 +1336,9 @@ mod tests {
     fn resume_config_uses_saved_values_unless_cli_overrides_them() {
         let saved = DownloadConfig {
             path: Some("/saved/root".to_string()),
-            chunks_per_file: 6,
-            mega_chunks_per_request: 3,
-            concurrent_files: 9,
+            chunks_per_file: std::num::NonZeroUsize::new(6).unwrap(),
+            mega_chunks_per_request: std::num::NonZeroUsize::new(3).unwrap(),
+            concurrent_files: std::num::NonZeroUsize::new(9).unwrap(),
             force_overwrite: true,
             cleanup_on_error: true,
         };
@@ -1347,8 +1351,8 @@ mod tests {
                 .expect("explicit options should parse");
         let resumed = effective_resume_config(&saved, &overrides);
         assert_eq!(resumed.path.as_deref(), Some("/saved/root"));
-        assert_eq!(resumed.chunks_per_file, 8);
-        assert_eq!(resumed.concurrent_files, 2);
+        assert_eq!(resumed.chunks_per_file.get(), 8);
+        assert_eq!(resumed.concurrent_files.get(), 2);
         assert!(resumed.force_overwrite);
         assert!(resumed.cleanup_on_error);
     }

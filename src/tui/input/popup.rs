@@ -144,9 +144,14 @@ fn update_active_config_field(app: &mut App, field: ConfigField, increment: bool
     let action = match field {
         ConfigField::ChunksPerFile => UiAction::UpdateConfig {
             chunks_per_file: Some(if increment {
-                app.config.config.chunks_per_file.saturating_add(1)
+                app.config.config.chunks_per_file.get().saturating_add(1)
             } else {
-                app.config.config.chunks_per_file.saturating_sub(1).max(1)
+                app.config
+                    .config
+                    .chunks_per_file
+                    .get()
+                    .saturating_sub(1)
+                    .max(1)
             }),
             mega_chunks_per_request: None,
             concurrent_files: None,
@@ -156,11 +161,16 @@ fn update_active_config_field(app: &mut App, field: ConfigField, increment: bool
         ConfigField::MegaChunksPerRequest => UiAction::UpdateConfig {
             chunks_per_file: None,
             mega_chunks_per_request: Some(if increment {
-                app.config.config.mega_chunks_per_request.saturating_add(1)
+                app.config
+                    .config
+                    .mega_chunks_per_request
+                    .get()
+                    .saturating_add(1)
             } else {
                 app.config
                     .config
                     .mega_chunks_per_request
+                    .get()
                     .saturating_sub(1)
                     .max(1)
             }),
@@ -172,9 +182,14 @@ fn update_active_config_field(app: &mut App, field: ConfigField, increment: bool
             chunks_per_file: None,
             mega_chunks_per_request: None,
             concurrent_files: Some(if increment {
-                app.config.config.concurrent_files.saturating_add(1)
+                app.config.config.concurrent_files.get().saturating_add(1)
             } else {
-                app.config.config.concurrent_files.saturating_sub(1).max(1)
+                app.config
+                    .config
+                    .concurrent_files
+                    .get()
+                    .saturating_sub(1)
+                    .max(1)
             }),
             force_overwrite: None,
             cleanup_on_error: None,
