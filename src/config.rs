@@ -2,9 +2,7 @@
 
 use std::fmt;
 use std::num::NonZeroUsize;
-use std::path::Path;
-#[cfg(any(feature = "cli", feature = "tui", test))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
@@ -1166,7 +1164,7 @@ fn sibling_temp_path(parent: &Path, path: &Path, save_id: u64, ext: &str) -> Pat
     ))
 }
 
-fn credential_key_path(path: &Path) -> std::path::PathBuf {
+fn credential_key_path(path: &Path) -> PathBuf {
     path.with_added_extension("key")
 }
 
