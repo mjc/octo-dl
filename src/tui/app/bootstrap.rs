@@ -50,6 +50,28 @@ fn decrypt_service_credentials(
     config.credentials.decrypt_if_needed_with_key(key)
 }
 
+async fn finalize_background_auth(
+    client: mega::Client,
+    email: &str,
+    credential_key: Option<&CredentialKey>,
+    http: reqwest::Client,
+    client_tx: tokio::sync::oneshot::Sender<super::super::event::AuthenticatedClient>,
+    event_tx: &DownloadEventSender,
+    clear_saved_session: bool,
+) {
+    let saved_session = client
+        .serialize_session()
+        .await
+        .ok()
+        .zip(credential_key)
+        .map(|(session, key)| SavedMegaSession::encrypt(email, &session, key));
+    let _ = client_tx.send(super::super::event::AuthenticatedClient::new(client, http));
+    let _ = event_tx.send(DownloadEvent::LoginResult(LoginOutcome::Success {
+        saved_session,
+        clear_saved_session,
+    }));
+}
+
 fn state_dir_service_config_path() -> PathBuf {
     SessionSnapshot::app_state_dir().join("config.toml")
 }
@@ -437,22 +459,16 @@ impl App {
             if let Some((session_email, serialized_session)) = resume_session {
                 match mega_client.resume_session(&serialized_session).await {
                     Ok(()) => {
-                        let saved_session = mega_client
-                            .serialize_session()
-                            .await
-                            .ok()
-                            .zip(credential_key.as_ref())
-                            .map(|(session, key)| {
-                                SavedMegaSession::encrypt(&session_email, &session, key)
-                            });
-                        let _ = client_tx.send(super::super::event::AuthenticatedClient::new(
+                        finalize_background_auth(
                             mega_client,
+                            &session_email,
+                            credential_key.as_ref(),
                             http,
-                        ));
-                        let _ = tx.send(DownloadEvent::LoginResult(LoginOutcome::Success {
-                            saved_session,
-                            clear_saved_session: false,
-                        }));
+                            client_tx,
+                            &tx,
+                            false,
+                        )
+                        .await;
                         return;
                     }
                     Err(_) => {
@@ -488,20 +504,16 @@ impl App {
                 return;
             }
 
-            let saved_session = mega_client
-                .serialize_session()
-                .await
-                .ok()
-                .zip(credential_key.as_ref())
-                .map(|(session, key)| SavedMegaSession::encrypt(&email, &session, key));
-            let _ = client_tx.send(super::super::event::AuthenticatedClient::new(
+            finalize_background_auth(
                 mega_client,
+                &email,
+                credential_key.as_ref(),
                 http,
-            ));
-            let _ = tx.send(DownloadEvent::LoginResult(LoginOutcome::Success {
-                saved_session,
+                client_tx,
+                &tx,
                 clear_saved_session,
-            }));
+            )
+            .await;
         });
     }
 
