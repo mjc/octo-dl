@@ -1,5 +1,7 @@
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -115,20 +117,11 @@ async fn run_attached_dashboard_loop(addr: SocketAddr, config: AttachConfig) -> 
                         dashboard_error = Some(error);
                     }
                 }
-                state_changed = dashboard_reader.state_rx.changed() => {
-                    if state_changed.is_ok() {
-                        let next = dashboard_reader.state_rx.borrow_and_update().clone();
-                        if let Some(state) = next {
-                            app.replace_state(*state);
-                        }
+                state = dashboard_reader.state_slot.recv() => {
+                    if let Some(state) = state {
+                        app.replace_state(*state);
                     } else {
-                        let error = io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            "dashboard reader stopped unexpectedly",
-                        );
-                        app.status = super::app::StatusBanner::Persistent(error.to_string());
-                        dashboard_error = Some(error);
-                        app.should_quit = true;
+                        dashboard_error = Some(fail_attached_reader_eof(&mut app));
                     }
                 }
                 message = dashboard_reader.receiver.recv() => match message {
@@ -140,13 +133,7 @@ async fn run_attached_dashboard_loop(addr: SocketAddr, config: AttachConfig) -> 
                     }
                     Some(message) => handle_dashboard_reader_message(&mut app, message),
                     None => {
-                        let error = io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            "dashboard reader stopped unexpectedly",
-                        );
-                        app.status = super::app::StatusBanner::Persistent(error.to_string());
-                        dashboard_error = Some(error);
-                        app.should_quit = true;
+                        dashboard_error = Some(fail_attached_reader_eof(&mut app));
                     }
                 },
             }
@@ -175,6 +162,16 @@ async fn run_attached_dashboard_loop(addr: SocketAddr, config: AttachConfig) -> 
     }
 }
 
+fn fail_attached_reader_eof(app: &mut AttachedDashboard) -> io::Error {
+    let error = io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "dashboard reader stopped unexpectedly",
+    );
+    app.status = super::app::StatusBanner::Persistent(error.to_string());
+    app.should_quit = true;
+    error
+}
+
 fn draw_attached_dashboard(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut AttachedDashboard,
@@ -184,22 +181,20 @@ fn draw_attached_dashboard(
         .draw(|frame| {
             app.terminal_area = frame.area();
             if let Some(state) = &app.state {
-                let alert = app
-                    .status
-                    .active_alert_at(std::time::Instant::now())
-                    .map(str::to_owned);
-                if alert.is_none() {
+                let now = std::time::Instant::now();
+                if app.status.active_alert_at(now).is_none() {
                     app.status.clear();
                 }
+                let alert = app.status.active_alert_at(now);
                 let chrome = match &app.mode {
                     AttachedMode::AddingUrls(input) => DashboardChrome {
                         url_input: input.value(),
                         url_input_cursor: input.cursor(),
                         url_input_active: true,
-                        status_override: alert.as_deref(),
+                        status_override: alert,
                     },
                     AttachedMode::Browsing | AttachedMode::Confirming(_) => DashboardChrome {
-                        status_override: alert.as_deref(),
+                        status_override: alert,
                         ..DashboardChrome::read_only()
                     },
                 };
@@ -233,26 +228,87 @@ fn draw_attached_confirmation(frame: &mut ratatui::Frame, confirmation: &Attache
     super::draw::draw_confirm_dialog(frame, format!("{label} {target}?"));
 }
 
+/// Coalescing latest-state slot that moves each `Box<DownloadDashboardState>`
+/// into the UI loop without cloning the full dashboard snapshot per frame.
+struct LatestStateSlot {
+    latest: Mutex<Option<Box<DownloadDashboardState>>>,
+    reader_closed: AtomicBool,
+    writer_closed: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl LatestStateSlot {
+    fn new() -> Self {
+        Self {
+            latest: Mutex::new(None),
+            reader_closed: AtomicBool::new(false),
+            writer_closed: AtomicBool::new(false),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn is_reader_closed(&self) -> bool {
+        self.reader_closed.load(Ordering::Acquire)
+    }
+
+    fn send_replace(&self, state: Box<DownloadDashboardState>) {
+        *self
+            .latest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(state);
+        self.notify.notify_one();
+    }
+
+    fn close_writer(&self) {
+        self.writer_closed.store(true, Ordering::Release);
+        self.notify.notify_one();
+    }
+
+    async fn recv(&self) -> Option<Box<DownloadDashboardState>> {
+        loop {
+            let notified = self.notify.notified();
+            let latest = self
+                .latest
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(state) = latest {
+                return Some(state);
+            }
+            if self.writer_closed.load(Ordering::Acquire) {
+                return None;
+            }
+            notified.await;
+        }
+    }
+}
+
 struct DashboardReader {
-    state_rx: tokio::sync::watch::Receiver<Option<Box<DownloadDashboardState>>>,
+    state_slot: Arc<LatestStateSlot>,
     receiver: tokio::sync::mpsc::UnboundedReceiver<DashboardReaderMessage>,
     status_tx: tokio::sync::mpsc::UnboundedSender<DashboardReaderMessage>,
     cancel: CancellationToken,
     task: JoinHandle<()>,
 }
 
+impl Drop for DashboardReader {
+    fn drop(&mut self) {
+        self.state_slot.reader_closed.store(true, Ordering::Release);
+    }
+}
+
 impl DashboardReader {
-    async fn shutdown(self) -> io::Result<()> {
+    async fn shutdown(mut self) -> io::Result<()> {
+        self.state_slot.reader_closed.store(true, Ordering::Release);
         self.cancel.cancel();
-        let mut task = self.task;
-        match timeout(DASHBOARD_READER_SHUTDOWN_TIMEOUT, &mut task).await {
+        match timeout(DASHBOARD_READER_SHUTDOWN_TIMEOUT, &mut self.task).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(io::Error::other(format!(
                 "dashboard reader task failed: {error}"
             ))),
             Err(_) => {
-                task.abort();
-                let _ = task.await;
+                self.task.abort();
+                let _ = (&mut self.task).await;
                 Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "dashboard reader did not shut down before the deadline",
@@ -263,7 +319,8 @@ impl DashboardReader {
 }
 
 fn spawn_dashboard_reader(addr: SocketAddr, config: AttachConfig) -> DashboardReader {
-    let (state_tx, state_rx) = tokio::sync::watch::channel(None);
+    let state_slot = Arc::new(LatestStateSlot::new());
+    let writer_slot = Arc::clone(&state_slot);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let status_tx = tx.clone();
     let cancel = CancellationToken::new();
@@ -279,7 +336,8 @@ fn spawn_dashboard_reader(addr: SocketAddr, config: AttachConfig) -> DashboardRe
             {
                 break;
             }
-            match dashboard_reader_session(&ws_url, &config, &state_tx, &tx, &task_cancel).await {
+            match dashboard_reader_session(&ws_url, &config, &writer_slot, &tx, &task_cancel).await
+            {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                     let _ = tx.send(DashboardReaderMessage::Fatal {
@@ -304,9 +362,10 @@ fn spawn_dashboard_reader(addr: SocketAddr, config: AttachConfig) -> DashboardRe
                 () = tokio::time::sleep(DASHBOARD_RECONNECT_DELAY) => {}
             }
         }
+        writer_slot.close_writer();
     });
     DashboardReader {
-        state_rx,
+        state_slot,
         receiver: rx,
         status_tx,
         cancel,
@@ -317,7 +376,7 @@ fn spawn_dashboard_reader(addr: SocketAddr, config: AttachConfig) -> DashboardRe
 async fn dashboard_reader_session(
     ws_url: &str,
     config: &AttachConfig,
-    state_tx: &tokio::sync::watch::Sender<Option<Box<DownloadDashboardState>>>,
+    state_slot: &LatestStateSlot,
     tx: &tokio::sync::mpsc::UnboundedSender<DashboardReaderMessage>,
     cancel: &CancellationToken,
 ) -> io::Result<()> {
@@ -341,13 +400,13 @@ async fn dashboard_reader_session(
             continue;
         };
         state.ui_mode = DashboardUiMode::Attached;
-        if state_tx.is_closed() {
+        if state_slot.is_reader_closed() {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "dashboard receiver closed",
             ));
         }
-        state_tx.send_replace(Some(Box::new(state)));
+        state_slot.send_replace(Box::new(state));
     }
     Err(io::Error::new(
         io::ErrorKind::UnexpectedEof,
@@ -532,10 +591,7 @@ fn handle_attached_input(
         Event::Paste(text) => {
             if !attached_read_only(app) {
                 if let AttachedMode::AddingUrls(input) = &mut app.mode {
-                    let cleaned = text.replace(['\n', '\r'], " ");
-                    for ch in cleaned.chars() {
-                        input.handle(tui_input::InputRequest::InsertChar(ch));
-                    }
+                    super::input::paste_single_line(input, text);
                 } else {
                     submit_attached_urls(remote_actions, text, app);
                 }
@@ -565,14 +621,13 @@ fn handle_attached_key(
     if *kind == KeyEventKind::Release {
         return;
     }
-    match &mut app.mode {
+    match app.mode {
         AttachedMode::AddingUrls(_) => {
             handle_attached_url_input(app, key, remote_actions);
             return;
         }
-        AttachedMode::Confirming(confirmation) => {
-            let confirmation = confirmation.clone();
-            handle_attached_confirmation_key(app, key, confirmation, remote_actions);
+        AttachedMode::Confirming(_) => {
+            handle_attached_confirmation_key(app, key, remote_actions);
             return;
         }
         AttachedMode::Browsing => {}
@@ -586,13 +641,15 @@ fn handle_attached_key(
         if !read_only {
             match command {
                 super::input::DownloadKeyCommand::Retry => {
-                    spawn_remote_action(remote_actions, "retry", selected_id(app), app);
+                    let target_id = selected_id(app).map(str::to_owned);
+                    spawn_remote_action(remote_actions, "retry", target_id.as_deref(), app);
                 }
                 super::input::DownloadKeyCommand::Reset => {
                     open_attached_confirmation(app, AttachedConfirmationKind::Reset);
                 }
                 super::input::DownloadKeyCommand::Reverify => {
-                    spawn_remote_action(remote_actions, "reverify", selected_id(app), app);
+                    let target_id = selected_id(app).map(str::to_owned);
+                    spawn_remote_action(remote_actions, "reverify", target_id.as_deref(), app);
                 }
             }
         }
@@ -649,11 +706,9 @@ fn handle_attached_url_input(
             app.mode = AttachedMode::Browsing;
         }
         KeyCode::Enter => {
-            let text = match std::mem::take(&mut app.mode) {
-                AttachedMode::AddingUrls(input) => input.value().to_string(),
-                AttachedMode::Browsing | AttachedMode::Confirming(_) => String::new(),
-            };
-            submit_attached_urls(remote_actions, &text, app);
+            if let AttachedMode::AddingUrls(input) = std::mem::take(&mut app.mode) {
+                submit_attached_urls(remote_actions, input.value(), app);
+            }
         }
         _ => {
             if let AttachedMode::AddingUrls(input) = &mut app.mode
@@ -681,17 +736,22 @@ fn open_attached_confirmation(app: &mut AttachedDashboard, kind: AttachedConfirm
 fn handle_attached_confirmation_key(
     app: &mut AttachedDashboard,
     key: &KeyEvent,
-    confirmation: AttachedConfirmation,
     remote_actions: &mut RemoteActionTarget,
 ) {
     match key.code {
         KeyCode::Char('y') | KeyCode::Enter => {
-            app.mode = AttachedMode::Browsing;
-            let endpoint = match confirmation.kind {
-                AttachedConfirmationKind::Delete => "delete",
-                AttachedConfirmationKind::Reset => "reset",
-            };
-            spawn_remote_action(remote_actions, endpoint, Some(confirmation.target_id), app);
+            if let AttachedMode::Confirming(confirmation) = std::mem::take(&mut app.mode) {
+                let endpoint = match confirmation.kind {
+                    AttachedConfirmationKind::Delete => "delete",
+                    AttachedConfirmationKind::Reset => "reset",
+                };
+                spawn_remote_action(
+                    remote_actions,
+                    endpoint,
+                    Some(confirmation.target_id.as_str()),
+                    app,
+                );
+            }
         }
         KeyCode::Char('n') | KeyCode::Esc => app.mode = AttachedMode::Browsing,
         _ => {}
@@ -821,14 +881,19 @@ fn selected_target(app: &AttachedDashboard) -> Option<(String, String)> {
     }
 }
 
-fn selected_id(app: &AttachedDashboard) -> Option<String> {
-    selected_target(app).map(|(id, _)| id)
+fn selected_id(app: &AttachedDashboard) -> Option<&str> {
+    let state = app.state.as_ref()?;
+    let row = state.rows.get(app.list_state.selected()?)?;
+    match row {
+        super::dashboard::DashboardRow::Package { package_id } => Some(package_id.as_str()),
+        super::dashboard::DashboardRow::File { file_id, .. } => Some(file_id.as_str()),
+    }
 }
 
 fn spawn_remote_action(
     remote_actions: &mut RemoteActionTarget,
     action: &'static str,
-    id: Option<String>,
+    id: Option<&str>,
     app: &mut AttachedDashboard,
 ) {
     if action != "pause" && id.is_none() {

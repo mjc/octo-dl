@@ -33,7 +33,7 @@ use tokio::time::{Duration, timeout};
 use tokio_util::sync::CancellationToken;
 use tower_http::cors::{Any, CorsLayer};
 
-use self::helpers::{infer_host, infer_origin, require_api_key, send_ui_action};
+use self::helpers::{infer_host, infer_origin_for_host, require_api_key, send_ui_action};
 use self::selection::{ActionTarget, resolve_action_target};
 use super::app::{SharedAppState, UiAction};
 use super::bookmarklet;
@@ -122,7 +122,7 @@ struct UrlResponse {
 
 #[derive(Serialize)]
 struct HealthResponse {
-    status: String,
+    status: &'static str,
     remote_tui_stream: bool,
 }
 
@@ -191,43 +191,44 @@ struct ConfigUpdateRequest {
 
 async fn api_health(State(state): State<ApiState>) -> impl IntoResponse {
     axum::Json(HealthResponse {
-        status: "ok".to_string(),
+        status: "ok",
         remote_tui_stream: state.remote_tui_stream,
     })
+}
+
+fn dispatch_and_respond_urls(state: &ApiState, urls: Vec<String>) -> axum::response::Response {
+    let count = urls.len();
+    if let Some(response) = helpers::dispatch_urls(state, urls.clone()).error_response() {
+        return response;
+    }
+
+    axum::Json(UrlResponse { added: urls, count }).into_response()
 }
 
 async fn api_post_urls(
     State(state): State<ApiState>,
     axum::Json(payload): axum::Json<UrlRequest>,
 ) -> impl IntoResponse {
-    let (urls, count, outcome) = helpers::extract_and_dispatch_urls(&state, &payload.text);
-    if let Some(response) = outcome.error_response() {
-        return response;
-    }
-
-    axum::Json(UrlResponse { added: urls, count }).into_response()
+    dispatch_and_respond_urls(&state, crate::extract_urls(&payload.text))
 }
 
 async fn api_parse_page(
     State(state): State<ApiState>,
     axum::Json(payload): axum::Json<ParseRequest>,
 ) -> impl IntoResponse {
-    let urls = helpers::extract_urls_from_parse_payload(&payload.page, &payload.fallback);
-    let count = urls.len();
-    if let Some(response) = helpers::dispatch_urls(&state, urls.clone()).error_response() {
-        return response;
-    }
-
-    axum::Json(UrlResponse { added: urls, count }).into_response()
+    dispatch_and_respond_urls(
+        &state,
+        helpers::extract_urls_from_parse_payload(&payload.page, &payload.fallback),
+    )
 }
 
 async fn bookmarklet_page(State(state): State<ApiState>, headers: HeaderMap) -> impl IntoResponse {
     let fallback_host = infer_host(&headers, &state);
-    let fallback_origin = infer_origin(&headers, &state);
+    let fallback_origin = infer_origin_for_host(&headers, fallback_host);
 
     Html(bookmarklet::bookmarklet_html(
         &fallback_origin,
-        &fallback_host,
+        fallback_host,
         state.api_key.is_some(),
     ))
     .into_response()

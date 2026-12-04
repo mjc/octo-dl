@@ -211,11 +211,7 @@ impl App {
     }
 
     pub(crate) fn has_tracked_url(&self, url: &str) -> bool {
-        self.core_state
-            .urls()
-            .keys()
-            .any(|existing| existing == url)
-            && self.url_has_remaining_work(url)
+        self.core_state.urls().contains_key(url) && self.url_has_remaining_work(url)
     }
 
     #[cfg(test)]
@@ -322,15 +318,13 @@ impl App {
         }
     }
 
-    fn current_visible_rows(&self) -> Vec<visible::TuiRow> {
-        if self.cached_visible_rows_key != Some(self.visible_rows_cache_key()) {
-            return visible::visible_rows(self);
-        }
-        self.cached_visible_rows.clone()
+    #[cfg(test)]
+    pub(crate) fn visible_rows(&self) -> Vec<visible::TuiRow> {
+        self.visible_rows_snapshot().as_slice().to_vec()
     }
 
-    pub fn visible_rows(&self) -> Vec<visible::TuiRow> {
-        self.current_visible_rows()
+    pub(crate) fn visible_row_count(&self) -> usize {
+        self.visible_rows_snapshot().as_slice().len()
     }
 
     pub(crate) fn cached_visible_rows(&self) -> &[visible::TuiRow] {

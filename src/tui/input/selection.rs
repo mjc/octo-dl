@@ -40,7 +40,7 @@ pub(super) fn reverify_selected(app: &mut App) {
 }
 
 pub(super) fn select_previous_file(app: &mut App) {
-    let len = app.visible_rows().len();
+    let len = app.visible_row_count();
     if len > 0 {
         let i = app.file_list_state.selected().unwrap_or(0);
         app.file_list_state
@@ -49,7 +49,7 @@ pub(super) fn select_previous_file(app: &mut App) {
 }
 
 pub(super) fn select_next_file(app: &mut App) {
-    let len = app.visible_rows().len();
+    let len = app.visible_row_count();
     if len > 0 {
         let i = app.file_list_state.selected().unwrap_or(0);
         app.file_list_state.select(Some((i + 1) % len));
@@ -57,18 +57,18 @@ pub(super) fn select_next_file(app: &mut App) {
 }
 
 pub(super) fn move_file_selection(app: &mut App, delta: isize) {
-    let len = app.visible_rows().len();
+    let len = app.visible_row_count();
     crate::tui::dashboard::select_delta(&mut app.file_list_state, len, delta);
 }
 
 pub(super) fn select_first_file(app: &mut App) {
-    if !app.visible_rows().is_empty() {
+    if app.visible_row_count() > 0 {
         app.file_list_state.select(Some(0));
     }
 }
 
 pub(super) fn select_last_file(app: &mut App) {
-    let len = app.visible_rows().len();
+    let len = app.visible_row_count();
     if len > 0 {
         app.file_list_state.select(Some(len - 1));
     }

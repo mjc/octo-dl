@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::path::Path;
 use std::time::Instant;
 
@@ -171,9 +170,6 @@ impl<'a> VisibleFileRef<'a> {
     }
 }
 
-// File IDs are filesystem-derived and cannot contain NUL, so this remains an
-// internal-only marker in the existing pending-effect map. It is removed
-// before a ResumeFileIds request is constructed.
 const fn core_event_requires_visible_sync(event: &CoreEvent) -> bool {
     match event {
         CoreEvent::FileProgress { .. } | CoreEvent::FileReuseDetected { .. } | CoreEvent::Tick => {
@@ -252,7 +248,6 @@ impl RequestDispatchOutcome {
 struct CoreApplyPolicy {
     sync_visible: bool,
     sync_pending: bool,
-    recompute_totals: bool,
 }
 
 impl CoreApplyPolicy {
@@ -260,7 +255,6 @@ impl CoreApplyPolicy {
         Self {
             sync_visible: core_event_requires_visible_sync(event),
             sync_pending: core_event_requires_pending_sync(event),
-            recompute_totals: true,
         }
     }
 
@@ -268,7 +262,6 @@ impl CoreApplyPolicy {
         Self {
             sync_visible: false,
             sync_pending: false,
-            recompute_totals: false,
         }
     }
 }
@@ -422,7 +415,11 @@ impl App {
         };
         let network_downloaded = Self::core_file_network_downloaded(core_file);
         let downloading = core_file.lifecycle.is_downloading();
-        let state = self.file_ui.entry(file_id.clone()).or_default();
+        let state = if let Some(state) = self.file_ui.get_mut(file_id) {
+            state
+        } else {
+            self.file_ui.entry(file_id.clone()).or_default()
+        };
         if downloading {
             state.rate.record(network_downloaded, now);
             state.speed = state.rate.bytes_per_sec(now);
@@ -451,19 +448,8 @@ impl App {
         if let CoreEvent::RestartReconciled { snapshot } = &event {
             self.replace_startup_resume_pending(&snapshot.resume_file_ids);
         }
-        let selected_row_identity = if policy.sync_visible {
-            if self.visible_sync_defer_depth > 0 {
-                match &self.pending_visible_selection {
-                    super::PendingVisibleSelection::Pending(selection) => selection
-                        .clone()
-                        .or_else(|| self.selected_row_from_last_sync()),
-                    super::PendingVisibleSelection::NotPending => {
-                        self.selected_row_from_last_sync()
-                    }
-                }
-            } else {
-                self.selected_row()
-            }
+        let selected_row_identity = if policy.sync_visible && self.visible_sync_defer_depth == 0 {
+            self.selected_row()
         } else {
             None
         };
@@ -483,11 +469,7 @@ impl App {
         } else {
             self.invalidate_visible_rows_cache();
         }
-        if policy.recompute_totals {
-            self.recompute_totals();
-        } else {
-            self.apply_cached_totals();
-        }
+        self.apply_cached_totals();
     }
 
     fn apply_core_effects(&mut self, effects: CoreEffects, should_sync_pending: bool) {
@@ -496,7 +478,7 @@ impl App {
         for effect in effects {
             match effect {
                 CoreEffect::PersistSession(snapshot) => {
-                    let _ = self.persist_core_session_snapshot(snapshot);
+                    let _ = self.persist_session(snapshot);
                 }
                 CoreEffect::EnqueueUrlResolution { url } => {
                     let outcome = self.try_dispatch_request(DownloadRequest::SubmitUrl {
@@ -689,8 +671,10 @@ impl App {
         size: u64,
         accounting: FileAccounting,
     ) {
+        let package_key = crate::core::PackageKey::new(source_url);
+        let package_id = PackageId::for_package_key(&package_key);
         self.ensure_core_file_in_package(
-            file_id, source_url, source_url, source_url, path, size, accounting,
+            file_id, package_id, source_url, source_url, path, size, accounting,
         );
     }
 
@@ -701,7 +685,7 @@ impl App {
     pub(crate) fn ensure_core_file_in_package(
         &mut self,
         file_id: &FileId,
-        package_id: &str,
+        package_id: PackageId,
         package_display_name: &str,
         source_url: &str,
         path: &str,
@@ -711,14 +695,12 @@ impl App {
         if self.overlay_files.contains_key(file_id) {
             self.forget_visible_file(file_id);
         }
+        let key = crate::core::PackageKey::new(package_display_name);
         self.with_deferred_batch_updates(|app| {
             app.apply_core_event(CoreEvent::PackageResolved {
                 package: ResolvedPackage {
-                    id: PackageId::parse_or_key(
-                        package_id,
-                        &crate::core::PackageKey::new(package_display_name),
-                    ),
-                    key: crate::core::PackageKey::new(package_display_name),
+                    id: package_id,
+                    key,
                     source_url: source_url.to_string(),
                     display_name: package_display_name.to_string(),
                     files: vec![ResolvedFile {
@@ -877,9 +859,9 @@ impl App {
 
     fn prepare_session_sync_for_shutdown(&mut self) {
         self.refresh_session_from_core_state();
-        let visible: HashSet<String> = self
+        let visible: super::FileIdSet = self
             .iter_visible_files()
-            .map(|file| file.id().to_string())
+            .map(|file| file.id().clone())
             .collect();
         let mutation = self.mutate_session_and_save(|session| {
             SessionAdapter::sync_for_shutdown(session, &visible)
@@ -965,20 +947,23 @@ impl App {
         };
     }
 
-    pub(crate) fn selected_error_detail(&mut self) -> Option<String> {
-        self.ensure_visible_rows_cache();
-        let selected = self.file_list_state.selected()?;
-        match self.cached_visible_rows().get(selected)? {
+    pub(crate) fn cached_row_error_message(&self, index: usize) -> Option<&str> {
+        match self.cached_visible_rows().get(index)? {
             visible::TuiRow::File { file_id, .. } => self
                 .visible_file_ref(file_id)
-                .and_then(|file| file.error_message())
-                .map(str::to_owned),
+                .and_then(|file| file.error_message()),
             visible::TuiRow::Package(package_id) => self
                 .core_state
                 .packages()
                 .get(package_id)
-                .and_then(|package| package.error.clone()),
+                .and_then(|package| package.error.as_deref()),
         }
+    }
+
+    pub(crate) fn selected_error_detail(&mut self) -> Option<String> {
+        self.ensure_visible_rows_cache();
+        let selected = self.file_list_state.selected()?;
+        self.cached_row_error_message(selected).map(str::to_owned)
     }
 
     pub(super) fn maybe_flush_pending_session_persistence(&mut self, force: bool) {
@@ -1070,10 +1055,6 @@ impl App {
             snapshot: Some(Box::new(session)),
         });
         true
-    }
-
-    pub(super) fn persist_core_session_snapshot(&mut self, session: SessionSnapshot) -> bool {
-        self.persist_session(session)
     }
 
     pub(super) fn persist_session(&mut self, session: SessionSnapshot) -> bool {

@@ -5,7 +5,8 @@ use serde::ser::{SerializeSeq, SerializeStruct, SerializeStructVariant};
 use super::DownloadDashboardState;
 use super::{DashboardMetrics, DashboardTotals, DashboardUiMode, TargetIndex};
 use crate::DownloadConfig;
-use crate::core::{FileId, PackageId, PackageStatus};
+use crate::core::{FileId, FileState, PackageId, PackageStatus};
+use crate::format::percent;
 use crate::tui::app::{App, Popup, VisibleFileRef, VisibleFileStatusRef, VisibleRowsSnapshot};
 use crate::tui::package_stats::PackageDisplayStats;
 use crate::tui::visible::TuiRow;
@@ -20,7 +21,7 @@ struct DashboardStateRef<'a> {
     paused: bool,
     logging_in: bool,
     login_error: Option<&'a str>,
-    popup: Popup,
+    popup: &'a Popup,
     ui_mode: DashboardUiMode,
     read_only: bool,
     status: &'a str,
@@ -48,11 +49,11 @@ struct DashboardFileRowRef<'a> {
 struct CorePackageRowRef<'a> {
     app: &'a App,
     package: &'a crate::core::PackageState,
-    file_ids: Vec<&'a FileId>,
+    files: Vec<&'a FileState>,
     stats: PackageDisplayStats<'a>,
 }
 
-struct PackageFileIdsRef<'a>(&'a [&'a FileId]);
+struct PackageFileIdsRef<'a>(&'a [&'a FileState]);
 
 #[cfg(test)]
 thread_local! {
@@ -91,7 +92,7 @@ impl<'a> DashboardStateRef<'a> {
             paused: app.paused,
             logging_in: app.is_logging_in(),
             login_error: app.login.error.as_deref(),
-            popup: app.popup.clone(),
+            popup: &app.popup,
             ui_mode,
             read_only,
             status: app.status(),
@@ -189,7 +190,7 @@ impl Serialize for CorePackageRowRef<'_> {
         row.serialize_field("source_url", self.stats.source_url)?;
         row.serialize_field("display_name", &self.package.display_name)?;
         row.serialize_field("status", &status)?;
-        row.serialize_field("file_ids", &PackageFileIdsRef(&self.file_ids))?;
+        row.serialize_field("file_ids", &PackageFileIdsRef(&self.files))?;
         row.serialize_field("present_files", &self.stats.present_files)?;
         row.serialize_field("completed_files", &self.stats.completed_files)?;
         row.serialize_field("downloaded_bytes", &self.stats.downloaded_bytes)?;
@@ -245,8 +246,8 @@ impl Serialize for PackageFileIdsRef<'_> {
         S: serde::Serializer,
     {
         let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-        for file_id in self.0 {
-            seq.serialize_element(file_id.as_str())?;
+        for file in self.0 {
+            seq.serialize_element(file.id.as_str())?;
         }
         seq.end()
     }
@@ -347,12 +348,11 @@ fn core_package_rows(app: &App) -> Vec<CorePackageRowRef<'_>> {
             if files.is_empty() {
                 return None;
             }
-            let file_ids = files.iter().map(|file| &file.id).collect();
-            let stats = PackageDisplayStats::from_files(app, files);
+            let stats = PackageDisplayStats::from_files(app, files.iter().copied());
             Some(CorePackageRowRef {
                 app,
                 package,
-                file_ids,
+                files,
                 stats,
             })
         })
@@ -475,8 +475,4 @@ impl App {
             run_file_completed,
         }
     }
-}
-
-const fn percent(downloaded: u64, size: u64) -> u64 {
-    crate::format::percent(downloaded, size)
 }

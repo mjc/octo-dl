@@ -51,7 +51,7 @@ fn truncate_end_respects_unicode_display_width() {
 fn focused_url_input_view_never_exceeds_display_width_for_wide_characters() {
     let (visible, cursor) = focused_url_input_view("表a表", 3, 4);
 
-    assert!(text_width(&visible) <= 3);
+    assert!(text_width(visible) <= 3);
     assert!(usize::from(cursor.expect("cursor should be visible")) <= 3);
 }
 
@@ -90,8 +90,8 @@ fn dashboard_status_line_fits_all_spans_inside_available_width() {
 fn fit_status_segments_does_not_deduct_separators_for_dropped_segments() {
     let segments = super::fit_status_segments(
         Some("Logged in"),
-        Some("Downloading"),
-        Some("Connection reset"),
+        Some(std::borrow::Cow::Borrowed("Downloading")),
+        Some(std::borrow::Cow::Borrowed("Connection reset")),
         10,
     );
     assert_eq!(segments.len(), 1);

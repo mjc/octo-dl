@@ -98,11 +98,10 @@ async fn start_configured_api_server(
     app: &mut App,
     startup: ApiServerStartup,
 ) -> io::Result<Option<ApiServerHandle>> {
-    let (host, port, bookmarklet_host, remote_tui_stream) = if let Some(listen) = startup.tui_listen
-    {
+    let (host, port, remote_tui_stream) = if let Some(listen) = startup.tui_listen {
         let host = remote::socket_host(listen);
         app.set_active_api_port(Some(listen.port()));
-        (host.clone(), listen.port(), Some(host), true)
+        (host, listen.port(), true)
     } else {
         let host = match startup.api_host {
             ApiHostMode::Disabled if !startup.start_when_disabled => {
@@ -113,7 +112,7 @@ async fn start_configured_api_server(
             ApiHostMode::Explicit(host) => host,
         };
         app.set_active_api_port((startup.configured_port != 0).then_some(startup.configured_port));
-        (host.clone(), startup.configured_port, Some(host), false)
+        (host, startup.configured_port, false)
     };
 
     if startup.log_startup {
@@ -124,9 +123,9 @@ async fn start_configured_api_server(
         }
     }
     app.start_api_server(
-        host,
+        &host,
         port,
-        bookmarklet_host,
+        Some(host.as_str()),
         startup.shared_state,
         remote_tui_stream,
     )

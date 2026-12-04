@@ -1,6 +1,6 @@
 use axum::http::HeaderMap;
 use axum::response::IntoResponse;
-use std::collections::HashSet;
+use indexmap::IndexSet;
 
 use crate::extract_urls;
 
@@ -73,33 +73,14 @@ pub(super) fn dispatch_urls(state: &ApiState, urls: Vec<String>) -> DispatchOutc
     }
 }
 
-pub(super) fn extract_and_dispatch_urls(
-    state: &ApiState,
-    text: &str,
-) -> (Vec<String>, usize, DispatchOutcome) {
-    let urls = extract_urls(text);
-    let count = urls.len();
-    let outcome = dispatch_urls(state, urls.clone());
-    (urls, count, outcome)
-}
-
 pub(super) fn extract_urls_from_parse_payload(page: &str, fallback: &str) -> Vec<String> {
-    let mut urls = Vec::new();
-    let mut seen = HashSet::new();
-    append_unique_urls(&mut urls, &mut seen, extract_urls(page));
-    append_unique_urls(&mut urls, &mut seen, extract_urls(&html_to_text(page)));
+    let mut urls = IndexSet::new();
+    urls.extend(extract_urls(page));
+    urls.extend(extract_urls(&html_to_text(page)));
     if !fallback.is_empty() {
-        append_unique_urls(&mut urls, &mut seen, extract_urls(fallback));
+        urls.extend(extract_urls(fallback));
     }
-    urls
-}
-
-fn append_unique_urls(urls: &mut Vec<String>, seen: &mut HashSet<String>, candidates: Vec<String>) {
-    for url in candidates {
-        if seen.insert(url.clone()) {
-            urls.push(url);
-        }
-    }
+    urls.into_iter().collect()
 }
 
 pub(super) fn provided_api_key(headers: &HeaderMap) -> Option<&str> {
@@ -157,7 +138,7 @@ fn header_to_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .filter(|value| !value.trim().is_empty())
 }
 
-fn parse_forwarded_param(value: &str, key: &str) -> Option<String> {
+fn parse_forwarded_param<'a>(value: &'a str, key: &str) -> Option<&'a str> {
     for entry in value.split(',') {
         for part in entry.split(';') {
             let mut segments = part.trim().splitn(2, '=');
@@ -166,7 +147,7 @@ fn parse_forwarded_param(value: &str, key: &str) -> Option<String> {
             {
                 let cleaned = raw_value.trim().trim_matches('"');
                 if !cleaned.is_empty() {
-                    return Some(cleaned.to_string());
+                    return Some(cleaned);
                 }
             }
         }
@@ -178,6 +159,7 @@ fn html_to_text(html: &str) -> String {
     let mut text = String::with_capacity(html.len());
     let mut in_tag = false;
     let mut tag = String::new();
+    let mut entity = String::new();
     let mut chars = html.chars().peekable();
 
     while let Some(ch) = chars.next() {
@@ -193,7 +175,7 @@ fn html_to_text(html: &str) -> String {
                 in_tag = false;
             }
             '&' if !in_tag => {
-                let mut entity = String::new();
+                entity.clear();
                 while let Some(&next) = chars.peek() {
                     entity.push(next);
                     chars.next();
@@ -315,29 +297,28 @@ fn infer_proto(headers: &HeaderMap) -> &'static str {
     let raw_proto = header_to_str(headers, "x-forwarded-proto")
         .and_then(|value| value.split(',').next())
         .map(str::trim)
-        .map(str::to_string)
         .or_else(|| {
             header_to_str(headers, "forwarded")
                 .and_then(|forwarded| parse_forwarded_param(forwarded, "proto"))
         });
 
-    match raw_proto.as_deref() {
+    match raw_proto {
         Some(proto) if proto.eq_ignore_ascii_case("https") => "https",
         _ => "http",
     }
 }
 
-pub(super) fn infer_host(headers: &HeaderMap, state: &ApiState) -> String {
+pub(super) fn infer_host<'a>(headers: &'a HeaderMap, state: &'a ApiState) -> &'a str {
     if let Some(host) = header_to_str(headers, "x-forwarded-host")
         .and_then(|value| value.split(',').next())
         .map(str::trim)
         .filter(|host| is_valid_host_authority(host))
     {
-        return host.to_string();
+        return host;
     }
     if let Some(forwarded) = header_to_str(headers, "forwarded")
         && let Some(host) = parse_forwarded_param(forwarded, "host")
-        && is_valid_host_authority(&host)
+        && is_valid_host_authority(host)
     {
         return host;
     }
@@ -345,20 +326,24 @@ pub(super) fn infer_host(headers: &HeaderMap, state: &ApiState) -> String {
         .map(str::trim)
         .filter(|host| is_valid_host_authority(host))
     {
-        return host.to_string();
+        return host;
     }
     state
         .bookmarklet_host
-        .clone()
-        .unwrap_or_else(|| state.host.clone())
+        .as_deref()
+        .unwrap_or(state.host.as_str())
 }
 
-pub(super) fn infer_origin(headers: &HeaderMap, state: &ApiState) -> String {
-    let host = infer_host(headers, state);
+pub(super) fn infer_origin_for_host(headers: &HeaderMap, host: &str) -> String {
     let proto = infer_proto(headers);
     if host.parse::<std::net::Ipv6Addr>().is_ok() {
         format!("{proto}://[{host}]")
     } else {
         format!("{proto}://{host}")
     }
+}
+
+#[cfg(test)]
+pub(super) fn infer_origin(headers: &HeaderMap, state: &ApiState) -> String {
+    infer_origin_for_host(headers, infer_host(headers, state))
 }

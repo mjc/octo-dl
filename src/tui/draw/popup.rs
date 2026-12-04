@@ -1,7 +1,9 @@
+use std::borrow::Cow;
+
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Row, Table, Wrap};
+use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Wrap};
 
 use crate::tui::app::{App, ConfigField, ConfirmAction, LoginField, Popup, SortField, SortKey};
 
@@ -44,9 +46,9 @@ pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
         };
 
         let display_value = if *masked && !value.is_empty() {
-            mask_password(value)
+            Cow::Owned(mask_password(value))
         } else {
-            (*value).to_string()
+            Cow::Borrowed(*value)
         };
 
         let cursor = if is_active {
@@ -155,30 +157,39 @@ pub(super) fn draw_config_popup(frame: &mut ratatui::Frame, app: &App) {
                 Style::default().fg(Color::White)
             };
 
-            let value = match field {
-                ConfigField::ChunksPerFile => app.config.config.chunks_per_file.to_string(),
-                ConfigField::MegaChunksPerRequest => {
-                    app.config.config.mega_chunks_per_request.to_string()
+            let value: Cow<'static, str> = match field {
+                ConfigField::ChunksPerFile => {
+                    Cow::Owned(app.config.config.chunks_per_file.to_string())
                 }
-                ConfigField::ConcurrentFiles => app.config.config.concurrent_files.to_string(),
+                ConfigField::MegaChunksPerRequest => {
+                    Cow::Owned(app.config.config.mega_chunks_per_request.to_string())
+                }
+                ConfigField::ConcurrentFiles => {
+                    Cow::Owned(app.config.config.concurrent_files.to_string())
+                }
                 ConfigField::ForceOverwrite => {
-                    if app.config.config.force_overwrite {
-                        "Yes".to_string()
+                    Cow::Borrowed(if app.config.config.force_overwrite {
+                        "Yes"
                     } else {
-                        "No".to_string()
-                    }
+                        "No"
+                    })
                 }
                 ConfigField::CleanupOnError => {
-                    if app.config.config.cleanup_on_error {
-                        "Yes".to_string()
+                    Cow::Borrowed(if app.config.config.cleanup_on_error {
+                        "Yes"
                     } else {
-                        "No".to_string()
-                    }
+                        "No"
+                    })
                 }
             };
 
             let marker = if is_active { ">" } else { " " };
-            Row::new(vec![marker.to_string(), field.label().to_string(), value]).style(style)
+            Row::new([
+                Cell::from(marker),
+                Cell::from(field.label()),
+                Cell::from(value),
+            ])
+            .style(style)
         })
         .collect();
 
@@ -229,20 +240,20 @@ pub(super) fn draw_sort_popup(frame: &mut ratatui::Frame, app: &App) {
             } else {
                 Style::default().fg(Color::White)
             };
-            Row::new(vec![
-                if active { ">" } else { " " }.to_string(),
-                if selected { "*" } else { " " }.to_string(),
-                key.label().to_string(),
+            Row::new([
+                Cell::from(if active { ">" } else { " " }),
+                Cell::from(if selected { "*" } else { " " }),
+                Cell::from(key.label()),
             ])
             .style(style)
         })
         .collect();
     let direction_active = app.sort.active_field == SortField::Direction;
     rows.push(
-        Row::new(vec![
-            if direction_active { ">" } else { " " }.to_string(),
-            " ".to_string(),
-            format!("Direction: {}", app.sort.direction.label()),
+        Row::new([
+            Cell::from(if direction_active { ">" } else { " " }),
+            Cell::from(" "),
+            Cell::from(format!("Direction: {}", app.sort.direction.label())),
         ])
         .style(if direction_active {
             Style::default()
@@ -301,36 +312,40 @@ pub(in crate::tui) fn draw_confirm_dialog(frame: &mut ratatui::Frame, prompt: St
 }
 
 pub(super) fn draw_confirm_popup(frame: &mut ratatui::Frame, app: &App) {
-    let (action, target, name) = match &app.popup {
+    let (action, target, name): (&str, &str, Cow<'_, str>) = match &app.popup {
         Popup::Confirm(ConfirmAction::DeleteFile(id)) => (
             "Delete",
             "file",
-            app.visible_file_ref(id)
-                .map_or_else(|| id.to_string(), |file| file.name().to_string()),
+            app.visible_file_ref(id).map_or_else(
+                || Cow::Borrowed(id.as_str()),
+                |file| Cow::Borrowed(file.name()),
+            ),
         ),
         Popup::Confirm(ConfirmAction::DeletePackage(id)) => (
             "Delete",
             "package",
-            app.core_state
-                .packages()
-                .get(id)
-                .map_or_else(|| id.to_string(), |package| package.display_name.clone()),
+            app.core_state.packages().get(id).map_or_else(
+                || Cow::Owned(id.to_string()),
+                |package| Cow::Borrowed(package.display_name.as_str()),
+            ),
         ),
         Popup::Confirm(ConfirmAction::ResetFile(id)) => (
             "Reset",
             "file",
-            app.visible_file_ref(id)
-                .map_or_else(|| id.to_string(), |file| file.name().to_string()),
+            app.visible_file_ref(id).map_or_else(
+                || Cow::Borrowed(id.as_str()),
+                |file| Cow::Borrowed(file.name()),
+            ),
         ),
         Popup::Confirm(ConfirmAction::ResetPackage(id)) => (
             "Reset",
             "package",
-            app.core_state
-                .packages()
-                .get(id)
-                .map_or_else(|| id.to_string(), |package| package.display_name.clone()),
+            app.core_state.packages().get(id).map_or_else(
+                || Cow::Owned(id.to_string()),
+                |package| Cow::Borrowed(package.display_name.as_str()),
+            ),
         ),
-        _ => ("Confirm", "item", String::new()),
+        _ => ("Confirm", "item", Cow::Borrowed("")),
     };
 
     draw_confirm_dialog(

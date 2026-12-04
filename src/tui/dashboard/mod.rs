@@ -567,56 +567,60 @@ fn apply_attached_package_expansion(
         return;
     }
 
-    let mut rows = Vec::with_capacity(state.rows.len().saturating_add(state.files.len()));
-    let mut index = 0;
-    while index < state.rows.len() {
-        match &state.rows[index] {
+    let existing_rows = std::mem::take(&mut state.rows);
+    let mut rows = Vec::with_capacity(existing_rows.len().saturating_add(state.files.len()));
+    let mut existing = existing_rows.into_iter().peekable();
+    while let Some(row) = existing.next() {
+        match row {
             DashboardRow::Package { package_id } => {
-                let package_id = package_id.clone();
-                index += 1;
                 let mut server_children = Vec::new();
                 while let Some(DashboardRow::File {
                     package_id: Some(child_id),
-                    file_id,
-                }) = state.rows.get(index)
+                    ..
+                }) = existing.peek()
                     && child_id == &package_id
                 {
-                    server_children.push(file_id.clone());
-                    index += 1;
+                    if let Some(DashboardRow::File { file_id, .. }) = existing.next() {
+                        server_children.push(file_id);
+                    }
                 }
                 let open = match overrides.get(&package_id).copied() {
                     Some(ExpansionOverride::Expanded) => true,
                     Some(ExpansionOverride::Collapsed) => false,
                     None => !server_children.is_empty(),
                 };
-                if let Some(package) = state
+                let mut package = state
                     .packages
                     .iter_mut()
-                    .find(|package| package.id == package_id)
-                {
+                    .find(|package| package.id == package_id);
+                if let Some(package) = package.as_deref_mut() {
                     package.expanded = open;
+                }
+                if !open {
+                    rows.push(DashboardRow::Package { package_id });
+                    continue;
                 }
                 rows.push(DashboardRow::Package {
                     package_id: package_id.clone(),
                 });
-                if !open {
-                    continue;
+                if let Some(package) = package.filter(|package| !package.file_ids.is_empty()) {
+                    rows.extend(package.file_ids.iter().map(|file_id| DashboardRow::File {
+                        package_id: Some(package_id.clone()),
+                        file_id: file_id.clone(),
+                    }));
+                } else {
+                    rows.extend(
+                        server_children
+                            .into_iter()
+                            .map(|file_id| DashboardRow::File {
+                                package_id: Some(package_id.clone()),
+                                file_id,
+                            }),
+                    );
                 }
-                let file_ids = state
-                    .packages
-                    .iter()
-                    .find(|package| package.id == package_id)
-                    .filter(|package| !package.file_ids.is_empty())
-                    .map(|package| package.file_ids.clone());
-                let file_ids = file_ids.unwrap_or(server_children);
-                rows.extend(file_ids.into_iter().map(|file_id| DashboardRow::File {
-                    package_id: Some(package_id.clone()),
-                    file_id,
-                }));
             }
-            DashboardRow::File { .. } => {
-                rows.push(state.rows[index].clone());
-                index += 1;
+            file_row @ DashboardRow::File { .. } => {
+                rows.push(file_row);
             }
         }
     }

@@ -1,4 +1,6 @@
+use std::borrow::Borrow;
 use std::fmt::Write as _;
+use std::hash::Hash;
 use std::time::Instant;
 
 use crate::{
@@ -57,7 +59,7 @@ impl App {
                 file_id: id.clone(),
             });
             self.reset_file_ui_rate(id);
-            self.set_reverify_pending(id.clone(), true);
+            self.set_reverify_pending(id, true);
         }
         self.apply_core_event(CoreEvent::FileVerificationStarted {
             file_id: id.clone(),
@@ -73,26 +75,27 @@ impl App {
         {
             return Some(RetryTarget::Url(source_url.to_string()));
         }
-        self.visible_file_context(id)
-            .filter(|context| context.status.is_error())
+        self.visible_file_ref(id)
+            .filter(super::state::VisibleFileRef::is_error)
             .map(|_| RetryTarget::File(id.clone()))
     }
 
-    pub(crate) fn track_shutdown_pending_file(&mut self, id: &FileId) {
-        self.set_shutdown_pending(id.clone(), true);
-    }
-
-    pub(crate) fn resolve_shutdown_pending_file(&mut self, id: &FileId) {
-        self.set_shutdown_pending(id, false);
-    }
-
-    fn clear_verification_state(&mut self, id: &FileId) {
-        self.retire_inflight_verification(id);
+    fn clear_verification_state<Q>(&mut self, id: &Q)
+    where
+        FileId: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.clear_verification_run(id);
         self.clear_pending_start(id);
     }
 
-    fn retire_inflight_verification(&mut self, id: &FileId) {
-        self.clear_verification_run(id);
+    fn cancel_and_reset_file_runtime(&mut self, id: &FileId) {
+        self.cancel_file_token(id);
+        self.cancel_pending_request(id);
+        self.set_shutdown_pending(id, false);
+        let _ = self.bump_file_attempt_id(id);
+        self.set_reset_pending(id, false);
+        self.clear_verification_state(id);
     }
 
     fn verification_operation_matches(
@@ -115,7 +118,11 @@ impl App {
             })
     }
 
-    pub(crate) fn forget_visible_file(&mut self, id: &FileId) {
+    pub(crate) fn forget_visible_file<Q>(&mut self, id: &Q)
+    where
+        FileId: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
         self.overlay_files.shift_remove(id);
         self.file_ui.remove(id);
         self.invalidate_visible_rows_cache();
@@ -131,32 +138,29 @@ impl App {
         self.apply_core_command(CoreCommand::SubmitUrl { url });
     }
 
-    fn retry_source_url(&mut self, url: &str) {
-        self.deleted_url_tombstones.remove(url);
+    fn retry_source_url(&mut self, url: String) {
+        self.deleted_url_tombstones.remove(&url);
         self.ensure_session_for_pending_urls();
         let existing_id = self
             .overlay_files
             .iter()
-            .find(|(_, row)| row.source_url() == Some(url))
+            .find(|(_, row)| row.source_url() == Some(url.as_str()))
             .map(|(id, _)| id.clone());
         if let Some(id) = existing_id {
             let mut file = self
                 .overlay_files
                 .shift_remove(&id)
                 .expect("overlay row should still exist")
-                .file()
-                .clone();
-            file.name = url.to_string();
+                .into_file();
+            file.name.clone_from(&url);
             file.status = super::FileStatus::Queued;
             file.downloaded = 0;
             file.size = 0;
-            self.upsert_overlay_file(file, Some(url.to_string()));
+            self.upsert_overlay_file(file, Some(url.clone()));
         } else {
-            self.queue_url_placeholder(url.to_string());
+            self.queue_url_placeholder(url.clone());
         }
-        self.apply_core_command(CoreCommand::SubmitUrl {
-            url: url.to_string(),
-        });
+        self.apply_core_command(CoreCommand::SubmitUrl { url });
     }
 
     pub(crate) fn drain_ui_actions(
@@ -245,22 +249,14 @@ impl App {
             .retain(|_, file_ids| !file_ids.is_empty());
     }
 
-    fn reset_is_waiting_for_new_attempt(&self, id: &FileId) -> bool {
-        self.is_reset_pending(id)
-    }
-
-    pub(super) fn current_attempt_id(&self, id: &FileId) -> DownloadAttemptId {
-        self.attempt_id(id)
-    }
-
     fn bump_file_attempt_id(&mut self, id: &FileId) -> DownloadAttemptId {
-        let next = DownloadAttemptId::new(self.current_attempt_id(id).raw().saturating_add(1));
+        let next = DownloadAttemptId::new(self.attempt_id(id).raw().saturating_add(1));
         self.set_attempt_id(id.clone(), next);
         next
     }
 
     fn event_matches_current_attempt(&self, id: &FileId, attempt_id: DownloadAttemptId) -> bool {
-        self.current_attempt_id(id) == attempt_id
+        self.attempt_id(id) == attempt_id
     }
 
     pub(crate) fn accepts_current_attempt_update(
@@ -269,7 +265,7 @@ impl App {
         attempt_id: DownloadAttemptId,
     ) -> bool {
         self.event_matches_current_attempt(id, attempt_id)
-            && !self.reset_is_waiting_for_new_attempt(id)
+            && !self.is_reset_pending(id)
             && self
                 .core_state
                 .files()
@@ -278,10 +274,7 @@ impl App {
     }
 
     fn is_session_url(&self, url: &str) -> bool {
-        self.core_state
-            .urls()
-            .keys()
-            .any(|tracked_url| tracked_url == url)
+        self.core_state.urls().contains_key(url)
     }
 
     fn handle_session_url_error(&mut self, url: &str, error: &str) {
@@ -296,10 +289,7 @@ impl App {
             url: url.to_string(),
             message: error.to_string(),
         });
-        let _ = self
-            .overlay_files
-            .shift_remove(&FileId::from(url))
-            .map(|row| row.file().clone());
+        let _ = self.overlay_files.shift_remove(url);
         self.sync_visible_files();
         self.show_url_error(url, error);
     }
@@ -324,9 +314,9 @@ impl App {
         }
         self.clear_verification_state(&id);
         self.take_cancellation_token(&id);
-        self.resolve_shutdown_pending_file(&id);
+        self.set_shutdown_pending(&id, false);
         self.apply_core_event(CoreEvent::FileFailed {
-            file_id: id.clone(),
+            file_id: id,
             message: error,
         });
         self.update_download_status_message();
@@ -352,8 +342,7 @@ impl App {
                 self.show_ui_error_only("download task", &error);
             }
             ErrorScope::SourceUrl(url) => {
-                let scope_id = FileId::from(url.as_str());
-                self.clear_verification_state(&scope_id);
+                self.clear_verification_state(url.as_str());
                 if self.is_session_url(&url)
                     || url.starts_with("http://")
                     || url.starts_with("https://")
@@ -407,9 +396,9 @@ impl App {
         let package_display_name = file
             .origin
             .package_display_name
-            .clone()
-            .unwrap_or_else(|| file.origin.source_url.clone());
-        let package_key = crate::core::PackageKey::new(package_display_name.clone());
+            .as_deref()
+            .unwrap_or(file.origin.source_url.as_str());
+        let package_key = crate::core::PackageKey::new(package_display_name);
         let existing_package = self.core_state.package_for_key(&package_key);
         let package_id = file
             .origin
@@ -418,13 +407,12 @@ impl App {
             .unwrap_or_else(|| PackageId::for_package_key(&package_key));
         if file.origin.submitted_url != file.origin.source_url {
             self.core_state.remove_url(&file.origin.submitted_url);
-            let submitted_id = FileId::from(file.origin.submitted_url.as_str());
-            self.forget_visible_file(&submitted_id);
+            self.forget_visible_file(file.origin.submitted_url.as_str());
         }
         self.ensure_core_file_in_package(
             &file.id,
-            &package_id.to_string(),
-            &package_display_name,
+            package_id,
+            package_display_name,
             &file.origin.source_url,
             &file.path,
             file.size,
@@ -441,11 +429,11 @@ impl App {
             );
             return;
         }
-        if !self
-            .core_state
-            .urls()
-            .keys()
-            .any(|url| url == &file.origin.source_url || url == &file.origin.submitted_url)
+        if !self.core_state.urls().contains_key(&file.origin.source_url)
+            && !self
+                .core_state
+                .urls()
+                .contains_key(&file.origin.submitted_url)
         {
             return;
         }
@@ -455,25 +443,18 @@ impl App {
         self.update_download_status_message();
     }
 
-    fn handle_session_url_fetched(&mut self, url: &str) {
-        if self.deleted_url_tombstones.contains(url) {
+    pub(crate) fn handle_url_resolved_event(&mut self, url: String) {
+        if self.deleted_url_tombstones.contains(&url) {
             log::info!(
                 "Ignoring URL resolution for deleted submission: {}",
-                redact_mega_url_keys(url)
+                redact_mega_url_keys(&url)
             );
             return;
         }
-        let url_id = FileId::from(url);
-        self.forget_visible_file(&url_id);
+        self.forget_visible_file(url.as_str());
         self.sync_visible_files();
-        self.apply_core_event(CoreEvent::UrlResolved {
-            url: url.to_string(),
-        });
+        self.apply_core_event(CoreEvent::UrlResolved { url });
         self.recompute_totals();
-    }
-
-    pub(crate) fn handle_url_resolved_event(&mut self, url: String) {
-        self.handle_session_url_fetched(&url);
     }
 
     pub(crate) fn handle_file_start_event(
@@ -495,7 +476,7 @@ impl App {
             return;
         }
         log::info!("Download started: {id} ({})", format_bytes(size));
-        self.retire_inflight_verification(&id);
+        self.clear_verification_run(&id);
         self.set_reset_pending(&id, false);
         let preserve_resume_progress =
             self.take_reverify_pending(&id) || self.take_startup_resume_pending(&id);
@@ -563,7 +544,7 @@ impl App {
         self.set_reset_pending(&id, false);
         if delta.network_bytes_delta > 0 {
             self.clear_pending_start(&id);
-            self.retire_inflight_verification(&id);
+            self.clear_verification_run(&id);
         }
         self.apply_core_progress_event(CoreEvent::FileProgress {
             file_id: id.clone(),
@@ -650,7 +631,7 @@ impl App {
             log::info!("Ignoring stale resume reverify operation for {id}");
             return;
         }
-        if self.reset_is_waiting_for_new_attempt(&id) || !self.verification_is_inflight(&id) {
+        if self.is_reset_pending(&id) || !self.verification_is_inflight(&id) {
             log::info!("Ignoring stale resume reverify for {id}");
             return;
         }
@@ -658,14 +639,14 @@ impl App {
             log::info!("Ignoring resume reverify for untracked file: {id}");
             return;
         }
-        self.resolve_shutdown_pending_file(&id);
+        self.set_shutdown_pending(&id, false);
         self.set_reset_pending(&id, false);
         self.apply_core_event(CoreEvent::FileResumeReverified {
             file_id: id.clone(),
             verified_bytes: bytes,
             verified_chunks: chunks,
         });
-        self.retire_inflight_verification(&id);
+        self.clear_verification_run(&id);
         self.refresh_visible_core_file(&id);
         log::info!(
             "Reverified {chunks} chunk(s) for {id} ({})",
@@ -691,13 +672,12 @@ impl App {
             log::info!("Ignoring stale completed-file verification operation for {id}");
             return;
         }
-        if self.reset_is_waiting_for_new_attempt(&id) || !self.verification_is_inflight(&id) {
+        if self.is_reset_pending(&id) || !self.verification_is_inflight(&id) {
             log::info!("Ignoring stale completed-file verification for {id}");
             return;
         }
-        self.clear_pending_start(&id);
-        self.retire_inflight_verification(&id);
-        self.resolve_shutdown_pending_file(&id);
+        self.clear_verification_state(&id);
+        self.set_shutdown_pending(&id, false);
         if !self.core_state.files().contains_key(&id) {
             log::info!("Ignoring completed-file verification for untracked file: {id}");
             return;
@@ -734,11 +714,11 @@ impl App {
     }
 
     pub(crate) fn handle_verification_skipped_event(&mut self, id: FileId, completed: bool) {
-        if self.reset_is_waiting_for_new_attempt(&id) || !self.verification_is_inflight(&id) {
+        if self.is_reset_pending(&id) || !self.verification_is_inflight(&id) {
             log::info!("Ignoring stale verification skip for {id}");
             return;
         }
-        self.resolve_shutdown_pending_file(&id);
+        self.set_shutdown_pending(&id, false);
         self.clear_verification_state(&id);
         if !self.core_state.files().contains_key(&id) {
             log::info!("Ignoring verification skip for untracked file: {id}");
@@ -792,7 +772,7 @@ impl App {
         }
         self.clear_verification_state(&id);
         self.take_cancellation_token(&id);
-        self.resolve_shutdown_pending_file(&id);
+        self.set_shutdown_pending(&id, false);
         self.apply_core_event(CoreEvent::FileCompleted {
             file_id: id.clone(),
         });
@@ -811,7 +791,7 @@ impl App {
             return;
         }
         self.take_cancellation_token(&id);
-        self.resolve_shutdown_pending_file(&id);
+        self.set_shutdown_pending(&id, false);
         self.clear_verification_state(&id);
         self.apply_core_event(CoreEvent::FileCancelled {
             file_id: id.clone(),
@@ -828,16 +808,11 @@ impl App {
             .is_some_and(|row| row.source_url().is_some());
         let overlay_artifact_path = (!is_core_backed && !self.is_session_url(id.as_str()))
             .then(|| {
-                self.visible_file_context(id)
-                    .map(|context| context.artifact_path)
+                self.visible_file_ref(id)
+                    .map(|file| file.name().to_string())
             })
             .flatten();
-        self.cancel_file_token(id);
-        self.cancel_pending_request(id);
-        self.resolve_shutdown_pending_file(id);
-        let _ = self.bump_file_attempt_id(id);
-        self.set_reset_pending(id, false);
-        self.clear_verification_state(id);
+        self.cancel_and_reset_file_runtime(id);
 
         if !is_core_backed && self.is_session_url(id.as_str()) {
             self.deleted_url_tombstones.insert(id.to_string());
@@ -877,42 +852,30 @@ impl App {
     }
 
     pub(crate) fn perform_delete_package_action(&mut self, package_id: PackageId) {
-        let file_contexts: Vec<_> = self
-            .core_state
-            .package_files(&package_id)
-            .map(|file| {
-                let file_id = file.id.clone();
-                let source_url = file.source_url.clone();
-                (file_id, source_url)
-            })
-            .collect();
+        let mut file_ids = Vec::new();
+        let mut source_urls = std::collections::HashSet::new();
+        for file in self.core_state.package_files(&package_id) {
+            file_ids.push(file.id.clone());
+            if !source_urls.contains(&file.source_url) {
+                source_urls.insert(file.source_url.clone());
+            }
+        }
 
-        let source_urls: std::collections::HashSet<_> = file_contexts
-            .iter()
-            .map(|(_, source_url)| source_url.clone())
-            .collect();
-
-        for (file_id, _) in &file_contexts {
-            self.cancel_file_token(file_id);
-            self.cancel_pending_request(file_id);
-            self.resolve_shutdown_pending_file(file_id);
-            let _ = self.bump_file_attempt_id(file_id);
-            self.set_reset_pending(file_id, false);
-            self.clear_verification_state(file_id);
+        for file_id in &file_ids {
+            self.cancel_and_reset_file_runtime(file_id);
         }
         self.apply_core_command(CoreCommand::DeletePackage { package_id });
         for source_url in source_urls {
+            self.forget_visible_file(source_url.as_str());
             if !self.core_state.urls().contains_key(&source_url) {
-                self.deleted_url_tombstones.insert(source_url.clone());
+                self.deleted_url_tombstones.insert(source_url);
             }
-            let source_id = FileId::from(source_url.as_str());
-            self.forget_visible_file(&source_id);
         }
     }
 
     pub(crate) fn perform_retry_file_action(&mut self, id: &FileId) {
         if let Some(RetryTarget::Url(url)) = self.retry_target(id) {
-            self.retry_source_url(&url);
+            self.retry_source_url(url);
             return;
         }
         let had_core_file = self.core_state.files().contains_key(id);
@@ -970,8 +933,8 @@ impl App {
             source_urls.insert(source_url);
             let retryable = core_failed
                 || self
-                    .visible_file_context(&file_id)
-                    .is_some_and(|context| context.status.is_error());
+                    .visible_file_ref(&file_id)
+                    .is_some_and(|file| file.is_error());
             if retryable {
                 self.perform_retry_file_action(&file_id);
                 retried_file = true;
@@ -979,13 +942,7 @@ impl App {
         }
 
         if !retried_file && package_failed {
-            if source_urls.is_empty()
-                && self
-                    .core_state
-                    .urls()
-                    .keys()
-                    .any(|url| url == package_key.as_str())
-            {
+            if source_urls.is_empty() && self.core_state.urls().contains_key(package_key.as_str()) {
                 source_urls.insert(package_key.to_string());
             }
             let _ = self.mutate_session_and_save(|session| {
@@ -993,7 +950,7 @@ impl App {
             });
             self.apply_core_command(CoreCommand::DeletePackage { package_id });
             for source_url in source_urls {
-                self.retry_source_url(&source_url);
+                self.retry_source_url(source_url);
             }
             self.sync_visible_files();
             self.recompute_totals();
@@ -1025,8 +982,7 @@ impl App {
             return;
         };
 
-        let next_attempt_id =
-            DownloadAttemptId::new(self.current_attempt_id(id).raw().saturating_add(1));
+        let next_attempt_id = DownloadAttemptId::new(self.attempt_id(id).raw().saturating_add(1));
         let operation_id = self.allocate_verification_operation_id();
         let request = crate::tui::event::DownloadRequest::VerifyFiles {
             source_url,
@@ -1080,7 +1036,7 @@ impl App {
                         Some((
                             file.id.clone(),
                             file.source_url.clone(),
-                            file.lifecycle.clone(),
+                            file.lifecycle.is_downloading(),
                             target,
                         ))
                     },
@@ -1099,7 +1055,7 @@ impl App {
         let verification_request_count = request_keys.len();
         let cancellation_sync_count = files
             .iter()
-            .filter(|(_, _, lifecycle, _)| lifecycle.is_downloading())
+            .filter(|(_, _, is_downloading, _)| *is_downloading)
             .count();
         let required_queue_slots =
             verification_request_count.saturating_add(cancellation_sync_count);
@@ -1120,11 +1076,10 @@ impl App {
         let mut grouped_resume: Vec<VerificationGroup> = Vec::new();
         let mut grouped_completed: Vec<VerificationGroup> = Vec::new();
 
-        for (file_id, source_url, lifecycle, target) in files {
+        for (file_id, source_url, is_downloading, target) in files {
             let next_attempt_id =
-                DownloadAttemptId::new(self.current_attempt_id(&file_id).raw().saturating_add(1));
+                DownloadAttemptId::new(self.attempt_id(&file_id).raw().saturating_add(1));
             let operation_id = self.allocate_verification_operation_id();
-            let is_downloading = lifecycle.is_downloading();
             let entry = VerifyFileRequest {
                 file: file_id.clone(),
                 operation: Some(operation_id),
@@ -1205,7 +1160,7 @@ impl App {
 
         self.cancel_file_token(id);
         self.bump_file_attempt_id(id);
-        self.set_reset_pending(id.clone(), true);
+        self.set_reset_pending(id, true);
         self.clear_verification_state(id);
 
         self.apply_core_command(CoreCommand::ResetFile {
@@ -1257,10 +1212,13 @@ impl App {
             self.config.config.cleanup_on_error = value;
         }
 
-        let config = self.config.config.clone();
-        self.core_state.session_meta.config = config.clone();
+        self.core_state
+            .session_meta
+            .config
+            .clone_from(&self.config.config);
         if self.has_active_session() {
-            let _ = self.mutate_session_and_save(|session| session.config = config.clone());
+            let updated = self.config.config.clone();
+            let _ = self.mutate_session_and_save(|session| session.config = updated);
         }
 
         let persistence = if self.persist_config_path.is_some() {
@@ -1316,7 +1274,7 @@ impl App {
             UiAction::DeleteFile(id) => self.perform_delete_file_action(&id),
             UiAction::DeletePackage(id) => self.perform_delete_package_action(id),
             UiAction::RetryFile(id) => self.perform_retry_file_action(&id),
-            UiAction::RetryUrl(url) => self.retry_source_url(&url),
+            UiAction::RetryUrl(url) => self.retry_source_url(url),
             UiAction::RetryPackage(id) => self.perform_retry_package_action(id),
             UiAction::ReverifyFile(id) => self.perform_reverify_file_action(&id),
             UiAction::ReverifyPackage(id) => self.perform_reverify_package_action(id),

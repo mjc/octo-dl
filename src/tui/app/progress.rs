@@ -73,7 +73,11 @@ impl App {
     }
 
     fn ensure_file_ui(&mut self, file_id: &crate::core::FileId, downloaded: u64, reset: bool) {
-        let state = self.file_ui.entry(file_id.clone()).or_default();
+        let state = if let Some(state) = self.file_ui.get_mut(file_id) {
+            state
+        } else {
+            self.file_ui.entry(file_id.clone()).or_default()
+        };
         if reset {
             state.speed = 0;
             state.rate.reset(downloaded, Instant::now());
@@ -118,7 +122,11 @@ impl App {
             )
             .filter(super::state::VisibleFileRef::is_downloading)
         {
-            let state = self.file_ui.entry(file.id().clone()).or_default();
+            let state = if let Some(state) = self.file_ui.get_mut(file.id()) {
+                state
+            } else {
+                self.file_ui.entry(file.id().clone()).or_default()
+            };
             state.speed = state.rate.bytes_per_sec(now);
         }
 

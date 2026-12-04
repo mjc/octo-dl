@@ -30,30 +30,37 @@ use crate::{
 const PACKAGE_REVERIFY_CONCURRENCY: usize = 4;
 const VERIFICATION_PROGRESS_EVENT_BYTES: u64 = 8 * 1024 * 1024;
 
-pub fn schedule_resume_artifact_delete(path: &str) {
+fn schedule_artifact_delete(
+    path: &str,
+    description: &'static str,
+    delete: fn(&str) -> std::io::Result<()>,
+) {
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         let path = path.to_string();
         handle.spawn_blocking(move || {
-            if let Err(error) = crate::download::delete_resume_artifacts_sync(&path) {
-                log::warn!("Failed to delete resume artifacts for {path}: {error}");
+            if let Err(error) = delete(&path) {
+                log::warn!("Failed to delete {description} {path}: {error}");
             }
         });
-    } else if let Err(error) = crate::download::delete_resume_artifacts_sync(path) {
-        log::warn!("Failed to delete resume artifacts for {path}: {error}");
+    } else if let Err(error) = delete(path) {
+        log::warn!("Failed to delete {description} {path}: {error}");
     }
 }
 
+pub fn schedule_resume_artifact_delete(path: &str) {
+    schedule_artifact_delete(
+        path,
+        "resume artifacts for",
+        crate::download::delete_resume_artifacts_sync,
+    );
+}
+
 pub fn schedule_output_artifact_delete(path: &str) {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        let path = path.to_string();
-        handle.spawn_blocking(move || {
-            if let Err(error) = crate::download::delete_output_artifact_sync(&path) {
-                log::warn!("Failed to delete output artifact {path}: {error}");
-            }
-        });
-    } else if let Err(error) = crate::download::delete_output_artifact_sync(path) {
-        log::warn!("Failed to delete output artifact {path}: {error}");
-    }
+    schedule_artifact_delete(
+        path,
+        "output artifact",
+        crate::download::delete_output_artifact_sync,
+    );
 }
 
 fn describe_panic(panic: &(dyn std::any::Any + Send)) -> String {
@@ -358,14 +365,11 @@ impl SchedulerState {
         self.rebuild_pending_queue();
     }
 
-    fn register_resolved_batch(&mut self, batch: CollectedBatch) -> CollectedBatch {
-        for item in &batch.queued_items {
-            self.entries
-                .entry(item.file_id.clone())
-                .or_default()
-                .download = Some(item.clone());
+    fn register_resolved_batch(&mut self, batch: CollectedBatch) {
+        for item in batch.queued_items {
+            let file_id = item.file_id.clone();
+            self.entries.entry(file_id).or_default().download = Some(item);
         }
-        batch
     }
 
     fn finish_download(
@@ -456,21 +460,31 @@ impl SchedulerState {
         }
     }
 
-    fn mark_resume_priority_file_ids(&mut self, file_ids: &[FileId]) {
+    fn mark_resume_priority_file_ids<'a>(
+        &mut self,
+        file_ids: impl IntoIterator<Item = &'a FileId>,
+    ) {
         for file_id in file_ids {
-            self.entries
-                .entry(file_id.clone())
-                .or_default()
-                .resume_priority = true;
+            if let Some(entry) = self.entries.get_mut(file_id) {
+                entry.resume_priority = true;
+            } else {
+                self.entries
+                    .entry(file_id.clone())
+                    .or_default()
+                    .resume_priority = true;
+            }
         }
     }
 
-    fn clear_resume_priority_file_ids(&mut self, file_ids: impl IntoIterator<Item = FileId>) {
+    fn clear_resume_priority_file_ids<'a>(
+        &mut self,
+        file_ids: impl IntoIterator<Item = &'a FileId>,
+    ) {
         for file_id in file_ids {
-            if let Some(entry) = self.entries.get_mut(&file_id) {
+            if let Some(entry) = self.entries.get_mut(file_id) {
                 entry.resume_priority = false;
             }
-            self.prune_if_empty(&file_id);
+            self.prune_if_empty(file_id);
         }
     }
 
@@ -730,19 +744,11 @@ pub(super) async fn run_download(channels: DownloadChannels, config: DownloadCon
             }
             Some(result) = scheduler.join_set.join_next(), if scheduler.has_any_active_downloads() => {
                 handle_download_join_result(result, &mut scheduler, &tx);
-                if !flush_ready_download_requests(
+                if !flush_and_start_pending_downloads(
                     &runtime,
                     &mut scheduler,
                     &tx,
                     &mut url_rx,
-                    &task_cancellation,
-                ).await {
-                    break;
-                }
-                if !start_pending_downloads(
-                    &runtime,
-                    &mut scheduler,
-                    &tx,
                     &token_tx,
                     &pause_rx,
                     &task_cancellation,
@@ -756,28 +762,19 @@ pub(super) async fn run_download(channels: DownloadChannels, config: DownloadCon
                 if changed.is_err() {
                     break;
                 }
-                if !*pause_rx.borrow() {
-                    if !flush_ready_download_requests(
+                if !*pause_rx.borrow()
+                    && !flush_and_start_pending_downloads(
                         &runtime,
                         &mut scheduler,
                         &tx,
                         &mut url_rx,
-                        &task_cancellation,
-                    ).await {
-                        break;
-                    }
-                    if !start_pending_downloads(
-                        &runtime,
-                        &mut scheduler,
-                        &tx,
                         &token_tx,
                         &pause_rx,
                         &task_cancellation,
                     )
                     .await
-                    {
-                        break;
-                    }
+                {
+                    break;
                 }
             }
         }
@@ -818,6 +815,29 @@ async fn handle_download_request_batch(
             return false;
         }
     }
+}
+
+async fn flush_and_start_pending_downloads(
+    runtime: &DownloadRuntime,
+    scheduler: &mut SchedulerState,
+    tx: &DownloadEventSender,
+    url_rx: &mut mpsc::Receiver<DownloadRequest>,
+    token_tx: &mpsc::Sender<TokenMessage>,
+    pause_rx: &watch::Receiver<bool>,
+    task_cancellation: &CancellationToken,
+) -> bool {
+    if !flush_ready_download_requests(runtime, scheduler, tx, url_rx, task_cancellation).await {
+        return false;
+    }
+    start_pending_downloads(
+        runtime,
+        scheduler,
+        tx,
+        token_tx,
+        pause_rx,
+        task_cancellation,
+    )
+    .await
 }
 
 async fn flush_ready_download_requests(
@@ -895,9 +915,8 @@ async fn handle_download_request(
     match request {
         DownloadRequest::SubmitUrl { .. } | DownloadRequest::ResumeFileIds { .. } => {
             queue_download_request_events(&request, tx);
-            let batch = vec![request];
             let resolved = resolve_download_requests(
-                &batch,
+                std::slice::from_ref(&request),
                 DownloadAttemptId::new(0),
                 &runtime.http,
                 &runtime.dlc_cache,
@@ -909,8 +928,8 @@ async fn handle_download_request(
                 return false;
             }
             let collected = collect_batch(&resolved, &runtime.downloader, tx).await;
-            let collected = scheduler.register_resolved_batch(collected);
             collected.emit_events(tx);
+            scheduler.register_resolved_batch(collected);
             true
         }
         DownloadRequest::VerifyFiles {
@@ -968,14 +987,10 @@ async fn handle_reverify_request(
     tx: &DownloadEventSender,
     task_cancellation: &CancellationToken,
 ) {
-    queue_download_request_events(
-        &DownloadRequest::VerifyFiles {
-            source_url: source_url.clone(),
-            target: VerificationTarget::Resume,
-            files: files.clone(),
-        },
-        tx,
-    );
+    let _ = tx.send(DownloadEvent::StatusMessage(format!(
+        "Reverifying {} file(s)...",
+        files.len()
+    )));
     let resume_attempt_ids = files
         .iter()
         .filter_map(|entry| {
@@ -998,12 +1013,8 @@ async fn handle_reverify_request(
             download.attempt_id = *attempt_id;
         }
     }
-    let paused_ids = paused
-        .iter()
-        .map(|download| download.file_id.clone())
-        .collect::<Vec<_>>();
-    scheduler.mark_resume_priority_file_ids(&paused_ids);
-    let reverified = reverify_resume_files(
+    scheduler.mark_resume_priority_file_ids(paused.iter().map(|download| &download.file_id));
+    let reverified_ids = reverify_resume_files(
         source_url,
         file_ids.clone(),
         operation_ids,
@@ -1012,19 +1023,17 @@ async fn handle_reverify_request(
         task_cancellation,
     )
     .await;
-    let reverified_ids = reverified.keys().cloned().collect::<HashSet<_>>();
     scheduler.clear_resume_priority_file_ids(
         paused
             .iter()
-            .map(|download| download.file_id.clone())
-            .filter(|file_id| !reverified_ids.contains(file_id)),
+            .map(|download| &download.file_id)
+            .filter(|file_id| !reverified_ids.contains(*file_id)),
     );
     scheduler.unpause_downloads(paused);
     scheduler.clear_resume_priority_file_ids(
         file_ids
             .iter()
-            .filter(|file_id| !reverified_ids.contains(*file_id))
-            .cloned(),
+            .filter(|file_id| !reverified_ids.contains(*file_id)),
     );
 }
 
@@ -1084,20 +1093,23 @@ where
                 file_ids,
                 attempt_ids,
             } => {
-                let file_ids = file_ids.iter().cloned().collect::<IndexSet<_>>();
                 let entry = by_source.entry(source_url.clone()).or_insert_with(|| {
                     (RequestedFiles::Only(IndexSet::new()), HashMap::new(), false)
                 });
                 match &mut entry.0 {
                     RequestedFiles::Only(existing) => {
-                        existing.extend(file_ids);
+                        existing.extend(file_ids.iter().cloned());
                     }
                     RequestedFiles::All => {
                         // A submit request for this URL takes precedence and should force all
                         // files to be resolved.
                     }
                 }
-                entry.1.extend(attempt_ids.clone());
+                entry.1.extend(
+                    attempt_ids
+                        .iter()
+                        .map(|(id, attempt)| (id.clone(), *attempt)),
+                );
             }
             DownloadRequest::VerifyFiles { .. } | DownloadRequest::SyncPendingOrder { .. } => {}
         }
@@ -1252,16 +1264,9 @@ async fn collect_verification_items(
         };
         for candidate in candidates {
             let id = candidate.meta;
-            let item = candidate.item;
             requested.remove(&id);
             matched = matched.saturating_add(1);
-            items.push((
-                id,
-                crate::OwnedDownloadItem {
-                    path: item.path,
-                    node: item.node.clone(),
-                },
-            ));
+            items.push((id, candidate.item.into_owned()));
         }
     }
 
@@ -1296,7 +1301,7 @@ where
         + Send
         + Sync
         + 'static,
-    Fut: Future<Output = Result<Option<T>, (String, crate::Error)>> + Send,
+    Fut: Future<Output = Result<Option<T>, (&'static str, crate::Error)>> + Send,
 {
     let (requested, matched, items) = tokio::select! {
         () = task_cancellation.cancelled() => return Vec::new(),
@@ -1423,7 +1428,7 @@ async fn verify_completed_files(
                     Some(progress.as_ref()),
                 )
                 .await
-                .map_err(|error| ("Final verification failed".to_string(), error))?;
+                .map_err(|error| ("Final verification failed", error))?;
             let _ = tx.send(DownloadEvent::CompletedFileVerified {
                 id,
                 operation_id,
@@ -1447,7 +1452,7 @@ async fn reverify_resume_files(
     runtime: &DownloadRuntime,
     tx: &DownloadEventSender,
     task_cancellation: &CancellationToken,
-) -> HashMap<FileId, crate::ResumeReverify> {
+) -> HashSet<FileId> {
     run_verification_batch(
         source_url,
         file_ids,
@@ -1460,9 +1465,9 @@ async fn reverify_resume_files(
             match downloader
                 .reverify_resume_file_with_progress(&item.node, &item.path, Some(progress.as_ref()))
                 .await
-                .map_err(|error| ("Reverify failed".to_string(), error))?
+                .map_err(|error| ("Reverify failed", error))?
             {
-                result @ crate::ResumeReverify::Verified { chunks, bytes } => {
+                crate::ResumeReverify::Verified { chunks, bytes } => {
                     let _ = tx.send(DownloadEvent::ResumeReverified {
                         id: id.clone(),
                         operation_id,
@@ -1474,9 +1479,9 @@ async fn reverify_resume_files(
                         item.path,
                         format_bytes(bytes)
                     )));
-                    Ok(Some((id, result)))
+                    Ok(Some(id))
                 }
-                result @ crate::ResumeReverify::NoSidecar => {
+                crate::ResumeReverify::NoSidecar => {
                     let _ = tx.send(DownloadEvent::ResumeReverified {
                         id: id.clone(),
                         operation_id,
@@ -1487,7 +1492,7 @@ async fn reverify_resume_files(
                         "Reverified {}: no resume sidecar",
                         item.path
                     )));
-                    Ok(Some((id, result)))
+                    Ok(Some(id))
                 }
             }
         },
@@ -1799,10 +1804,7 @@ fn into_queued_download(
         file_id: meta.file_id,
         resolved: meta.resolved,
         attempt_id: meta.attempt_id,
-        item: crate::OwnedDownloadItem {
-            path: item.path,
-            node: item.node.clone(),
-        },
+        item: item.into_owned(),
     }
 }
 
@@ -1827,19 +1829,36 @@ fn order_candidates_by_request<'a>(
 fn successful_submitted_urls<'a>(
     resolved_urls: impl IntoIterator<Item = &'a FetchedNodeSet>,
 ) -> Vec<String> {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::<&str>::new();
     let mut urls = Vec::new();
 
     for resolved in resolved_urls {
         if !resolved.emit_url_resolved || resolved.nodes.is_none() {
             continue;
         }
-        if seen.insert(resolved.resolved.submitted_url.clone()) {
+        if seen.insert(resolved.resolved.submitted_url.as_str()) {
             urls.push(resolved.resolved.submitted_url.clone());
         }
     }
 
     urls
+}
+
+fn resolve_matching_file_id(
+    source_url: &str,
+    remote_handle: &str,
+    path: &str,
+    contains_id: impl Fn(&FileId) -> bool,
+    contains_path: impl Fn(&str) -> bool,
+) -> Option<FileId> {
+    let remote_id = FileId::for_remote_file(source_url, remote_handle);
+    if contains_id(&remote_id) {
+        Some(remote_id)
+    } else if contains_path(path) {
+        Some(FileId::from(path))
+    } else {
+        None
+    }
 }
 
 fn resolve_requested_file_id_in_set(
@@ -1848,14 +1867,13 @@ fn resolve_requested_file_id_in_set(
     remote_handle: &str,
     path: &str,
 ) -> Option<FileId> {
-    let remote_id = FileId::for_remote_file(source_url, remote_handle);
-    if requested_ids.contains(&remote_id) {
-        Some(remote_id)
-    } else if requested_ids.contains(path) {
-        Some(FileId::from(path))
-    } else {
-        None
-    }
+    resolve_matching_file_id(
+        source_url,
+        remote_handle,
+        path,
+        |id| requested_ids.contains(id),
+        |path| requested_ids.contains(path),
+    )
 }
 
 fn resolve_requested_file_id(
@@ -1864,18 +1882,15 @@ fn resolve_requested_file_id(
     remote_handle: &str,
     path: &str,
 ) -> Option<FileId> {
-    let remote_id = FileId::for_remote_file(source_url, remote_handle);
     match requested_files {
-        RequestedFiles::All => Some(remote_id),
-        RequestedFiles::Only(ids) => {
-            if ids.contains(&remote_id) {
-                Some(remote_id)
-            } else if ids.contains(path) {
-                Some(FileId::from(path))
-            } else {
-                None
-            }
-        }
+        RequestedFiles::All => Some(FileId::for_remote_file(source_url, remote_handle)),
+        RequestedFiles::Only(ids) => resolve_matching_file_id(
+            source_url,
+            remote_handle,
+            path,
+            |id| ids.contains(id),
+            |path| ids.contains(path),
+        ),
     }
 }
 

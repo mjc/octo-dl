@@ -101,14 +101,24 @@ impl App {
         id
     }
 
+    fn file_runtime_entry_mut(&mut self, id: &FileId) -> &mut FileRuntimeState {
+        if self.file_runtime.contains_key(id) {
+            return self
+                .file_runtime
+                .get_mut(id)
+                .expect("checked file_runtime entry should exist");
+        }
+        self.file_runtime.entry(id.clone()).or_default()
+    }
+
     pub(crate) fn track_verification_run(
         &mut self,
         id: &FileId,
         target: VerificationTarget,
         owner: VerificationOwner,
     ) {
-        let state = self.file_runtime.entry(id.clone()).or_default();
-        state.verification = VerificationState::Inflight { target, owner };
+        self.file_runtime_entry_mut(id).verification =
+            VerificationState::Inflight { target, owner };
     }
 
     #[cfg(test)]
@@ -154,15 +164,8 @@ impl App {
         self.file_runtime.entry(id).or_default().attempt_id = attempt_id;
     }
 
-    pub(crate) fn set_cancellation_token(
-        &mut self,
-        id: impl Borrow<FileId>,
-        token: CancellationToken,
-    ) {
-        self.file_runtime
-            .entry(id.borrow().clone())
-            .or_default()
-            .cancellation_token = Some(token);
+    pub(crate) fn set_cancellation_token(&mut self, id: FileId, token: CancellationToken) {
+        self.file_runtime.entry(id).or_default().cancellation_token = Some(token);
     }
 
     pub(crate) fn take_cancellation_token<Q>(&mut self, id: &Q) -> Option<CancellationToken>
@@ -173,18 +176,6 @@ impl App {
         self.file_runtime
             .get_mut(id)
             .and_then(|state| state.cancellation_token.take())
-    }
-
-    pub(crate) fn cancellation_tokens_snapshot(&self) -> Vec<(FileId, CancellationToken)> {
-        self.file_runtime
-            .iter()
-            .filter_map(|(id, state)| {
-                state
-                    .cancellation_token
-                    .as_ref()
-                    .map(|token| (id.clone(), token.clone()))
-            })
-            .collect()
     }
 
     pub(crate) fn clear_cancellation_tokens(&mut self) {
@@ -230,10 +221,7 @@ impl App {
 
     pub(crate) fn set_reset_pending(&mut self, id: impl Borrow<FileId>, pending: bool) {
         if pending {
-            self.file_runtime
-                .entry(id.borrow().clone())
-                .or_default()
-                .reset_pending = true;
+            self.file_runtime_entry_mut(id.borrow()).reset_pending = true;
         } else if let Some(state) = self.file_runtime.get_mut(id.borrow()) {
             state.reset_pending = false;
         }
@@ -249,14 +237,29 @@ impl App {
             .is_some_and(|state| state.reset_pending)
     }
 
-    pub(crate) fn set_startup_resume_pending(&mut self, id: FileId, pending: bool) {
+    fn set_pending_start_mode(&mut self, id: &FileId, mode: PendingStartMode, pending: bool) {
         if pending {
-            self.file_runtime.entry(id).or_default().pending_start =
-                PendingStartMode::StartupResume;
-        } else if let Some(state) = self.file_runtime.get_mut(&id)
-            && state.pending_start == PendingStartMode::StartupResume
+            self.file_runtime_entry_mut(id).pending_start = mode;
+        } else if let Some(state) = self.file_runtime.get_mut(id)
+            && state.pending_start == mode
         {
             state.pending_start = PendingStartMode::None;
+        }
+    }
+
+    fn take_pending_start_mode<Q>(&mut self, id: &Q, mode: PendingStartMode) -> bool
+    where
+        FileId: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        let Some(state) = self.file_runtime.get_mut(id) else {
+            return false;
+        };
+        if state.pending_start == mode {
+            state.pending_start = PendingStartMode::None;
+            true
+        } else {
+            false
         }
     }
 
@@ -267,7 +270,7 @@ impl App {
             }
         }
         for id in file_ids {
-            self.set_startup_resume_pending(id.clone(), true);
+            self.set_pending_start_mode(id, PendingStartMode::StartupResume, true);
         }
     }
 
@@ -276,28 +279,11 @@ impl App {
         FileId: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        let Some(state) = self.file_runtime.get_mut(id) else {
-            return false;
-        };
-        if state.pending_start == PendingStartMode::StartupResume {
-            state.pending_start = PendingStartMode::None;
-            true
-        } else {
-            false
-        }
+        self.take_pending_start_mode(id, PendingStartMode::StartupResume)
     }
 
     pub(crate) fn set_reverify_pending(&mut self, id: impl Borrow<FileId>, pending: bool) {
-        if pending {
-            self.file_runtime
-                .entry(id.borrow().clone())
-                .or_default()
-                .pending_start = PendingStartMode::Reverify;
-        } else if let Some(state) = self.file_runtime.get_mut(id.borrow())
-            && state.pending_start == PendingStartMode::Reverify
-        {
-            state.pending_start = PendingStartMode::None;
-        }
+        self.set_pending_start_mode(id.borrow(), PendingStartMode::Reverify, pending);
     }
 
     #[cfg(test)]
@@ -316,15 +302,7 @@ impl App {
         FileId: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        let Some(state) = self.file_runtime.get_mut(id) else {
-            return false;
-        };
-        if state.pending_start == PendingStartMode::Reverify {
-            state.pending_start = PendingStartMode::None;
-            true
-        } else {
-            false
-        }
+        self.take_pending_start_mode(id, PendingStartMode::Reverify)
     }
 
     pub(crate) fn clear_pending_start<Q>(&mut self, id: &Q)
@@ -339,10 +317,7 @@ impl App {
 
     pub(crate) fn set_shutdown_pending(&mut self, id: impl Borrow<FileId>, pending: bool) {
         if pending {
-            self.file_runtime
-                .entry(id.borrow().clone())
-                .or_default()
-                .shutdown_pending = true;
+            self.file_runtime_entry_mut(id.borrow()).shutdown_pending = true;
         } else if let Some(state) = self.file_runtime.get_mut(id.borrow()) {
             state.shutdown_pending = false;
         }

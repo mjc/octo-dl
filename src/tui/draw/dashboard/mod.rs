@@ -6,6 +6,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Gauge, ListState, Paragraph};
 
+use crate::format::{decimal_len, decimal_str};
 use crate::tui::app::{App, Popup};
 use crate::tui::dashboard::{
     DashboardChrome, DashboardLayout, DashboardUiMode, DownloadDashboardState, clamp_selection,
@@ -27,7 +28,7 @@ use status::{StatusSegmentKind, fit_status_segments, status_line_policy};
 use status::{
     aggregate_progress_label_view, controls_label_view,
     dashboard_status_line_view_with_counts_and_override, focused_url_input_view,
-    package_status_style, truncate_prefix_by_width,
+    package_status_style, truncate_end_cow, truncate_prefix_by_width,
 };
 pub(in crate::tui::draw) use status::{text_width, truncate_end};
 use view::{
@@ -164,7 +165,7 @@ fn draw_dashboard_view<V: DashboardView + ?Sized>(
     }
 
     let activity_counts = view.activity_counts();
-    let show_url_input = !read_only && view.popup() == Popup::None && chrome.url_input_active;
+    let show_url_input = !read_only && *view.popup() == Popup::None && chrome.url_input_active;
     if show_url_input {
         render_dashboard_url_input(frame, chrome, layout.progress);
     } else {
@@ -186,7 +187,7 @@ fn draw_dashboard_view<V: DashboardView + ?Sized>(
     frame.render_widget(status_line, layout.status);
 
     let controls = if read_only {
-        truncate_end(
+        truncate_end_cow(
             "up/down:select  enter:open  q:quit  read-only",
             usize::from(layout.controls.width),
         )
@@ -239,18 +240,22 @@ fn draw_dashboard_list_view<V: DashboardView + ?Sized>(
     viewport: ListViewport,
     area: Rect,
 ) {
-    let block = Block::default()
-        .title(format!(
-            " {}/{}{} ",
-            viewport.selected.map_or(0, |selected| selected + 1),
-            view.row_count(),
-            view.sort_label()
-                .map_or_else(String::new, |key| format!(" | {key}"))
-        ))
-        .borders(Borders::ALL);
+    let rows_len = view.row_count();
+    let mut title = String::with_capacity(32);
+    let _ = write!(
+        title,
+        " {}/{}",
+        viewport.selected.map_or(0, |selected| selected + 1),
+        rows_len,
+    );
+    if let Some(key) = view.sort_label() {
+        title.push_str(" | ");
+        title.push_str(key);
+    }
+    title.push(' ');
+    let block = Block::default().title(title).borders(Borders::ALL);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let rows_len = view.row_count();
     if inner.width == 0 || inner.height == 0 || rows_len == 0 {
         if rows_len == 0 && inner.width > 0 && inner.height > 0 {
             frame.render_widget(
@@ -269,18 +274,17 @@ fn draw_dashboard_list_view<V: DashboardView + ?Sized>(
 
     let visible_height = usize::from(inner.height);
     let content_width = usize::from(inner.width);
-    let blank = " ".repeat(content_width);
     view.render_rows(viewport.offset, visible_height, &mut |row_index, row| {
         let line = row_index.saturating_sub(viewport.offset);
         let y = inner.y + u16::try_from(line).unwrap_or(0);
         let selected_row = viewport.selected == Some(row_index);
-        frame.buffer_mut().set_stringn(
-            inner.x,
-            y,
-            &blank,
-            content_width,
-            highlight_fill_style(selected_row),
-        );
+        let fill_style = highlight_fill_style(selected_row);
+        let buf = frame.buffer_mut();
+        for col in inner.x..inner.x.saturating_add(inner.width) {
+            if let Some(cell) = buf.cell_mut((col, y)) {
+                cell.set_char(' ').set_style(fill_style);
+            }
+        }
         match row {
             Some(DashboardRowView::Package(package)) => {
                 render_package_row(frame, &package, inner.x, y, content_width, selected_row);
@@ -351,20 +355,20 @@ fn render_file_row(
         .width()
         .min(content_width / 2)
         .min(content_width.saturating_sub(prefix_width));
-    let owned_display_name;
-    let display_name = if file.include_package
-        && let Some(label) = file.package_label
-    {
-        owned_display_name = prefixed_file_label(label, file.name);
-        owned_display_name.as_str()
-    } else {
-        file.name
-    };
+    let compact_prefix = file
+        .include_package
+        .then_some(file.package_label)
+        .flatten()
+        .map(compact_label);
+    let natural_name_width = compact_prefix.map_or_else(
+        || text_width(file.name),
+        |compact| 3 + text_width(compact) + text_width(file.name),
+    );
     let slots = RowSlots::new(
         content_width,
         prefix_width,
         detail_width,
-        text_width(display_name),
+        natural_name_width,
     );
     let row_style = selected_style(Style::default().fg(color), selected);
     let detail_style = selected_style(Style::default().fg(detail_color), selected);
@@ -372,14 +376,27 @@ fn render_file_row(
     render_text(frame, &mut cursor, y, "   ", row_style);
     render_text(frame, &mut cursor, y, icon, row_style);
     render_text(frame, &mut cursor, y, " ", row_style);
-    render_truncated_text(
-        frame,
-        &mut cursor,
-        y,
-        display_name,
-        slots.name_width,
-        row_style,
-    );
+    if let Some(compact) = compact_prefix {
+        render_prefixed_truncated_text(
+            frame,
+            &mut cursor,
+            y,
+            compact,
+            file.name,
+            natural_name_width,
+            slots.name_width,
+            row_style,
+        );
+    } else {
+        render_truncated_text(
+            frame,
+            &mut cursor,
+            y,
+            file.name,
+            slots.name_width,
+            row_style,
+        );
+    }
     cursor = cursor.saturating_add(u16::try_from(slots.filler_width).unwrap_or(u16::MAX));
     detail.render(frame, &mut cursor, y, slots.detail_width, detail_style);
 }
@@ -424,26 +441,12 @@ pub(super) fn render_app_file_row(
     let Some(file) = app.visible_file_ref(file_id) else {
         return;
     };
-    let status = if app.is_verification_active(file_id) {
-        DashboardFileStatusView::Verifying
-    } else {
-        match file.status_ref() {
-            crate::tui::app::VisibleFileStatusRef::Queued => DashboardFileStatusView::Queued,
-            crate::tui::app::VisibleFileStatusRef::Downloading => {
-                DashboardFileStatusView::Downloading
-            }
-            crate::tui::app::VisibleFileStatusRef::Complete => DashboardFileStatusView::Complete,
-            crate::tui::app::VisibleFileStatusRef::Error(message) => {
-                DashboardFileStatusView::Error(message)
-            }
-        }
-    };
     let view = DashboardFileView {
         name: file.name(),
         size: file.size(),
         downloaded: file.downloaded(),
         speed: app.file_speed(file_id),
-        status,
+        status: DashboardFileStatusView::for_app_file(app, file),
         include_package,
         package_label: include_package
             .then(|| package_label_for_file_ref(app, file_id))
@@ -452,14 +455,52 @@ pub(super) fn render_app_file_row(
     render_file_row(frame, &view, x, y, content_width, selected);
 }
 
-fn prefixed_file_label(prefix_label: &str, file_name: &str) -> String {
-    let compact = compact_label(prefix_label);
-    let mut prefixed = String::with_capacity(compact.len() + file_name.len() + 3);
-    prefixed.push('[');
-    prefixed.push_str(compact);
-    prefixed.push_str("] ");
-    prefixed.push_str(file_name);
-    prefixed
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The helper renders a prefixed file label directly into the frame buffer without allocation"
+)]
+fn render_prefixed_truncated_text(
+    frame: &mut Frame,
+    x: &mut u16,
+    y: u16,
+    compact_prefix: &str,
+    file_name: &str,
+    natural_width: usize,
+    max_width: usize,
+    style: Style,
+) {
+    if max_width == 0 {
+        return;
+    }
+    let parts = ["[", compact_prefix, "] ", file_name];
+    if natural_width <= max_width {
+        for part in parts {
+            render_text(frame, x, y, part, style);
+        }
+        return;
+    }
+    if max_width <= 1 {
+        render_text(frame, x, y, "\u{2026}", style);
+        return;
+    }
+    let mut remaining = max_width - 1;
+    for part in parts {
+        if remaining == 0 {
+            break;
+        }
+        let width = text_width(part);
+        if width <= remaining {
+            render_text(frame, x, y, part, style);
+            remaining -= width;
+        } else {
+            let prefix = truncate_prefix_by_width(part, remaining);
+            if !prefix.is_empty() {
+                render_text(frame, x, y, prefix, style);
+            }
+            break;
+        }
+    }
+    render_text(frame, x, y, "\u{2026}", style);
 }
 
 fn render_package_row(
@@ -808,14 +849,6 @@ fn render_progress_bar_clipped(
         };
         render_clipped_text(frame, x, y, remaining, text, style);
     }
-}
-
-const fn decimal_len(value: u64) -> usize {
-    crate::format::decimal_len(value)
-}
-
-fn decimal_str(value: u64, buf: &mut [u8; 20]) -> &str {
-    crate::format::decimal_str(value, buf)
 }
 
 pub(super) struct PackageDetail<'a> {

@@ -100,7 +100,7 @@ pub(in crate::tui::draw) trait DashboardView {
     fn logging_in(&self) -> bool;
     fn read_only(&self) -> bool;
     fn ui_mode(&self) -> DashboardUiMode;
-    fn popup(&self) -> Popup;
+    fn popup(&self) -> &Popup;
     fn sort_label(&self) -> Option<&str>;
     fn status(&self) -> &str;
     fn metrics(&self) -> DashboardMetrics;
@@ -137,8 +137,8 @@ impl DashboardView for App {
         DashboardUiMode::Tui
     }
 
-    fn popup(&self) -> Popup {
-        self.popup.clone()
+    fn popup(&self) -> &Popup {
+        &self.popup
     }
 
     fn sort_label(&self) -> Option<&str> {
@@ -191,16 +191,7 @@ impl DashboardView for App {
     }
 
     fn selected_error_message(&self, index: usize) -> Option<&str> {
-        match self.cached_visible_rows().get(index)? {
-            TuiRow::File { file_id, .. } => self
-                .visible_file_ref(file_id)
-                .and_then(|file| file.error_message()),
-            TuiRow::Package(package_id) => self
-                .core_state
-                .packages()
-                .get(package_id)
-                .and_then(|package| package.error.as_deref()),
-        }
+        self.cached_row_error_message(index)
     }
 
     fn render_rows(
@@ -283,22 +274,7 @@ impl App {
         file_id: &'a crate::core::FileId,
     ) -> Option<DashboardRowView<'a>> {
         let file = self.visible_file_ref(file_id)?;
-        let status = if self.is_verification_active(file.id()) {
-            DashboardFileStatusView::Verifying
-        } else {
-            match file.status_ref() {
-                crate::tui::app::VisibleFileStatusRef::Queued => DashboardFileStatusView::Queued,
-                crate::tui::app::VisibleFileStatusRef::Downloading => {
-                    DashboardFileStatusView::Downloading
-                }
-                crate::tui::app::VisibleFileStatusRef::Complete => {
-                    DashboardFileStatusView::Complete
-                }
-                crate::tui::app::VisibleFileStatusRef::Error(message) => {
-                    DashboardFileStatusView::Error(message)
-                }
-            }
-        };
+        let status = DashboardFileStatusView::for_app_file(self, file);
         let has_package = self.core_state.files().contains_key(file_id)
             || self
                 .overlay_files
@@ -342,8 +318,8 @@ impl DashboardView for DownloadDashboardState {
         self.ui_mode
     }
 
-    fn popup(&self) -> Popup {
-        self.popup.clone()
+    fn popup(&self) -> &Popup {
+        &self.popup
     }
 
     fn sort_label(&self) -> Option<&str> {
@@ -489,6 +465,18 @@ impl DashboardView for DownloadDashboardState {
 }
 
 impl<'a> DashboardFileStatusView<'a> {
+    pub(super) fn for_app_file(app: &App, file: crate::tui::app::VisibleFileRef<'a>) -> Self {
+        if app.is_verification_active(file.id()) {
+            return Self::Verifying;
+        }
+        match file.status_ref() {
+            crate::tui::app::VisibleFileStatusRef::Queued => Self::Queued,
+            crate::tui::app::VisibleFileStatusRef::Downloading => Self::Downloading,
+            crate::tui::app::VisibleFileStatusRef::Complete => Self::Complete,
+            crate::tui::app::VisibleFileStatusRef::Error(message) => Self::Error(message),
+        }
+    }
+
     pub(super) fn from_snapshot(status: &'a DashboardFileStatus) -> Self {
         match status {
             DashboardFileStatus::Queued => Self::Queued,

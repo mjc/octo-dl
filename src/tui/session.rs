@@ -56,7 +56,7 @@ impl SessionAdapter {
         restart: &crate::core::RestartSnapshot,
     ) -> Result<Vec<String>, String> {
         let resumed_urls = restart.resumable_urls();
-        let resumed_url_set: HashSet<_> = resumed_urls.iter().cloned().collect();
+        let resumed_url_set: HashSet<&str> = resumed_urls.iter().map(String::as_str).collect();
 
         session.urls = restart
             .state
@@ -64,15 +64,13 @@ impl SessionAdapter {
             .iter()
             .map(|(url, state)| SessionUrlSnapshot {
                 url: url.clone(),
-                error: state.error.clone(),
+                error: if resumed_url_set.contains(url.as_str()) {
+                    None
+                } else {
+                    state.error.clone()
+                },
             })
             .collect();
-
-        for tracked_url in &mut session.urls {
-            if resumed_url_set.contains(&tracked_url.url) {
-                tracked_url.error = None;
-            }
-        }
 
         session.packages = restart
             .state
@@ -96,12 +94,10 @@ impl SessionAdapter {
 
     pub(super) fn sync_for_shutdown(
         session: &mut SessionSnapshot,
-        visible: &HashSet<String>,
+        visible: &super::app::FileIdSet,
     ) -> Result<(), String> {
         for package in &mut session.packages {
-            package
-                .files
-                .retain(|file| visible.contains(file.id.as_str()));
+            package.files.retain(|file| visible.contains(&file.id));
         }
 
         rebuild_packages(session)?;
@@ -318,12 +314,14 @@ fn remove_orphaned_urls(
         return Ok(());
     }
 
-    let referenced_urls = session
-        .iter_files()
-        .map(|file| file.source_url.clone())
-        .collect::<HashSet<_>>();
+    let referenced_urls: HashSet<&str> = session
+        .packages
+        .iter()
+        .flat_map(|package| package.files.iter())
+        .map(|file| file.source_url.as_str())
+        .collect();
     session.urls.retain(|entry| {
-        !candidate_urls.contains(&entry.url) || referenced_urls.contains(&entry.url)
+        !candidate_urls.contains(&entry.url) || referenced_urls.contains(entry.url.as_str())
     });
     rebuild_packages(session)
 }
@@ -331,6 +329,7 @@ fn remove_orphaned_urls(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::app::FileIdSet;
     use chrono::Utc;
 
     #[test]
@@ -349,7 +348,7 @@ mod tests {
             packages: Vec::new(),
         };
 
-        SessionAdapter::sync_for_shutdown(&mut session, &HashSet::new()).unwrap();
+        SessionAdapter::sync_for_shutdown(&mut session, &FileIdSet::default()).unwrap();
 
         assert_eq!(session.status, SessionRunStatus::Paused);
     }
@@ -395,8 +394,11 @@ mod tests {
             }],
         };
 
-        SessionAdapter::sync_for_shutdown(&mut session, &HashSet::from(["file.bin".to_string()]))
-            .unwrap();
+        SessionAdapter::sync_for_shutdown(
+            &mut session,
+            &FileIdSet::from_iter([crate::core::FileId::from("file.bin")]),
+        )
+        .unwrap();
 
         assert_eq!(session.status, SessionRunStatus::Completed);
         assert_eq!(session.file_count(), 1);
@@ -415,7 +417,7 @@ mod tests {
             packages: Vec::new(),
         };
 
-        SessionAdapter::sync_for_shutdown(&mut session, &HashSet::new()).unwrap();
+        SessionAdapter::sync_for_shutdown(&mut session, &FileIdSet::default()).unwrap();
 
         assert_eq!(session.status, SessionRunStatus::InProgress);
     }

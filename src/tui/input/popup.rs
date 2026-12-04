@@ -139,53 +139,43 @@ fn update_active_config_field(app: &mut App, field: ConfigField, increment: bool
         };
         std::num::NonZeroUsize::new(value)
     };
-    let action = match field {
-        ConfigField::ChunksPerFile => UiAction::UpdateConfig {
-            chunks_per_file: next_positive(app.config.config.chunks_per_file),
-            mega_chunks_per_request: None,
-            concurrent_files: None,
-            force_overwrite: None,
-            cleanup_on_error: None,
-        },
-        ConfigField::MegaChunksPerRequest => UiAction::UpdateConfig {
-            chunks_per_file: None,
-            mega_chunks_per_request: next_positive(app.config.config.mega_chunks_per_request),
-            concurrent_files: None,
-            force_overwrite: None,
-            cleanup_on_error: None,
-        },
-        ConfigField::ConcurrentFiles => UiAction::UpdateConfig {
-            chunks_per_file: None,
-            mega_chunks_per_request: None,
-            concurrent_files: next_positive(app.config.config.concurrent_files),
-            force_overwrite: None,
-            cleanup_on_error: None,
-        },
-        ConfigField::ForceOverwrite => UiAction::UpdateConfig {
-            chunks_per_file: None,
-            mega_chunks_per_request: None,
-            concurrent_files: None,
-            force_overwrite: Some(!app.config.config.force_overwrite),
-            cleanup_on_error: None,
-        },
-        ConfigField::CleanupOnError => UiAction::UpdateConfig {
-            chunks_per_file: None,
-            mega_chunks_per_request: None,
-            concurrent_files: None,
-            force_overwrite: None,
-            cleanup_on_error: Some(!app.config.config.cleanup_on_error),
-        },
-    };
-    app.handle_ui_action(action);
+    let mut chunks_per_file = None;
+    let mut mega_chunks_per_request = None;
+    let mut concurrent_files = None;
+    let mut force_overwrite = None;
+    let mut cleanup_on_error = None;
+    match field {
+        ConfigField::ChunksPerFile => {
+            chunks_per_file = next_positive(app.config.config.chunks_per_file);
+        }
+        ConfigField::MegaChunksPerRequest => {
+            mega_chunks_per_request = next_positive(app.config.config.mega_chunks_per_request);
+        }
+        ConfigField::ConcurrentFiles => {
+            concurrent_files = next_positive(app.config.config.concurrent_files);
+        }
+        ConfigField::ForceOverwrite => {
+            force_overwrite = Some(!app.config.config.force_overwrite);
+        }
+        ConfigField::CleanupOnError => {
+            cleanup_on_error = Some(!app.config.config.cleanup_on_error);
+        }
+    }
+    app.handle_ui_action(UiAction::UpdateConfig {
+        chunks_per_file,
+        mega_chunks_per_request,
+        concurrent_files,
+        force_overwrite,
+        cleanup_on_error,
+    });
 }
 
 fn handle_confirm_input(app: &mut App, key: KeyEvent) {
-    let Popup::Confirm(action) = app.popup.clone() else {
-        return;
-    };
     match key.code {
         KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
-            app.popup = Popup::None;
+            let Popup::Confirm(action) = std::mem::replace(&mut app.popup, Popup::None) else {
+                return;
+            };
             match action {
                 ConfirmAction::DeleteFile(id) => {
                     app.handle_ui_action(UiAction::DeleteFile(id));
@@ -209,8 +199,12 @@ fn handle_confirm_input(app: &mut App, key: KeyEvent) {
 }
 
 fn handle_sort_input(app: &mut App, key: KeyEvent) {
-    let mut sort_changed = false;
-    let selected_row_identity = app.selected_row();
+    let mut selected_row_identity = None;
+    let mut apply_sort = |app: &mut App, update: &mut dyn FnMut(&mut App)| {
+        selected_row_identity = app.selected_row();
+        update(app);
+        app.sync_visible_files_preserving(selected_row_identity.take());
+    };
 
     match key.code {
         KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
@@ -220,21 +214,22 @@ fn handle_sort_input(app: &mut App, key: KeyEvent) {
             app.sort.active_field = app.sort.active_field.next();
         }
         KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
-            match app.sort.active_field {
+            apply_sort(app, &mut |app| match app.sort.active_field {
                 SortField::Direction => app.sort.direction = app.sort.direction.toggled(),
                 SortField::Key(key) => app.sort.key = key,
-            }
-            sort_changed = true;
+            });
         }
         KeyCode::Enter if app.sort.active_field == SortField::Direction => {
-            app.sort.direction = app.sort.direction.toggled();
-            sort_changed = true;
+            apply_sort(app, &mut |app| {
+                app.sort.direction = app.sort.direction.toggled();
+            });
             app.popup = Popup::None;
         }
         KeyCode::Enter => {
             if let SortField::Key(key) = app.sort.active_field {
-                app.sort.key = key;
-                sort_changed = true;
+                apply_sort(app, &mut |app| {
+                    app.sort.key = key;
+                });
             }
             app.popup = Popup::None;
         }
@@ -242,9 +237,5 @@ fn handle_sort_input(app: &mut App, key: KeyEvent) {
             app.popup = Popup::None;
         }
         _ => {}
-    }
-
-    if sort_changed {
-        app.sync_visible_files_preserving(selected_row_identity);
     }
 }

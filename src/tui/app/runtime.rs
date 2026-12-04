@@ -193,60 +193,51 @@ impl App {
         pending.extend(
             self.file_runtime
                 .iter()
-                .filter(|(_, run)| run.verification.blocks_shutdown())
+                .filter(|(_, run)| {
+                    run.verification.blocks_shutdown() || run.cancellation_token.is_some()
+                })
                 .map(|(id, _)| id.clone()),
-        );
-        pending.extend(
-            self.cancellation_tokens_snapshot()
-                .into_iter()
-                .map(|(id, _)| id),
         );
         pending.into_iter().collect()
     }
 
-    fn skip_nonblocking_shutdown_verifications(&mut self) {
+    fn skip_shutdown_verifications(&mut self, include_blocking: bool) {
         let file_ids = self
             .file_runtime
             .iter()
             .filter(|(_, run)| {
-                run.verification.is_inflight() && !run.verification.blocks_shutdown()
+                run.verification.is_inflight()
+                    && (include_blocking || !run.verification.blocks_shutdown())
             })
-            .map(|(id, _)| id.clone())
+            .map(|(id, run)| {
+                (
+                    id.clone(),
+                    run.verification.target() == Some(super::VerificationTarget::Completed),
+                )
+            })
             .collect::<Vec<_>>();
-        for id in file_ids {
-            let completed = self.verification_run(&id).is_some_and(|run| {
-                run.verification.target() == Some(super::VerificationTarget::Completed)
-            });
+        for (id, completed) in file_ids {
             self.handle_verification_skipped_event(id, completed);
         }
     }
 
     pub(crate) fn skip_all_shutdown_verifications(&mut self) {
-        let file_ids = self
-            .file_runtime
-            .iter()
-            .filter(|(_, run)| run.verification.is_inflight())
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>();
-        for id in file_ids {
-            let completed = self.verification_run(&id).is_some_and(|run| {
-                run.verification.target() == Some(super::VerificationTarget::Completed)
-            });
-            self.handle_verification_skipped_event(id, completed);
-        }
+        self.skip_shutdown_verifications(true);
     }
 
     pub(crate) fn begin_shutdown(&mut self) -> bool {
         self.drain_token_messages();
-        self.skip_nonblocking_shutdown_verifications();
+        self.skip_shutdown_verifications(false);
         self.clear_shutdown_pending();
         for id in self.active_shutdown_file_ids() {
-            self.track_shutdown_pending_file(&id);
+            self.set_shutdown_pending(&id, true);
         }
         self.pause_downloads();
-        for (id, token) in self.cancellation_tokens_snapshot() {
-            token.cancel();
-            self.track_shutdown_pending_file(&id);
+        for run in self.file_runtime.values_mut() {
+            if let Some(token) = run.cancellation_token.as_ref() {
+                token.cancel();
+                run.shutdown_pending = true;
+            }
         }
         self.download_task.request_stop();
         self.shutdown_pending_count() != 0
@@ -464,10 +455,6 @@ impl App {
         self.recompute_totals();
     }
 
-    pub(crate) fn set_status_message(&mut self, message: String) {
-        self.set_status(message);
-    }
-
     #[expect(
         clippy::too_many_lines,
         reason = "The event dispatcher keeps lifecycle updates ordered by event variant"
@@ -597,7 +584,7 @@ impl App {
             }
             DownloadEvent::StatusMessage(message) => {
                 log::info!("Status: {}", crate::url::redact_mega_url_keys(&message));
-                self.set_status_message(message);
+                self.set_status(message);
             }
             DownloadEvent::UrlsReceived { urls } => {
                 self.handle_ui_action(UiAction::AddUrls(urls));
@@ -685,7 +672,7 @@ impl App {
     pub(in crate::tui) fn handle_token_message(&mut self, msg: super::TokenMessage) {
         let file_id = msg.file_id;
         let token = msg.token;
-        let current_attempt = self.current_attempt_id(&file_id) == msg.attempt_id;
+        let current_attempt = self.attempt_id(&file_id) == msg.attempt_id;
         let lifecycle_accepts_update = self
             .core_state
             .files()
@@ -714,17 +701,15 @@ impl App {
         ) else {
             return;
         };
-        if pct > 0 && pct < 100 {
-            log::info!(
-                "[progress] {}/{} files, {} / {} ({}%), {}/s",
-                self.files_completed,
-                self.files_total,
-                format_bytes(self.total_downloaded),
-                format_bytes(self.total_size),
-                pct,
-                format_bytes(self.current_speed),
-            );
-        }
+        log::info!(
+            "[progress] {}/{} files, {} / {} ({}%), {}/s",
+            self.files_completed,
+            self.files_total,
+            format_bytes(self.total_downloaded),
+            format_bytes(self.total_size),
+            pct,
+            format_bytes(self.current_speed),
+        );
     }
 
     pub(crate) fn refresh_resource_usage(&mut self, sys: &mut System, pid: Option<sysinfo::Pid>) {
@@ -813,6 +798,24 @@ impl App {
         updated
     }
 
+    fn publish_headless_snapshot(
+        &mut self,
+        state_tx: Option<&watch::Sender<SharedDashboardSnapshot>>,
+        mark_dirty: bool,
+    ) {
+        let Some(state_tx) = state_tx else {
+            return;
+        };
+        if mark_dirty {
+            self.mark_dashboard_dirty();
+        }
+        if let Err(error) =
+            self.publish_dashboard_snapshot_if_observed(state_tx, DashboardUiMode::Headless, false)
+        {
+            log::error!("Failed to serialize dashboard snapshot: {error}");
+        }
+    }
+
     pub(crate) async fn run_headless_until_shutdown<F>(
         &mut self,
         download_rx: &mut mpsc::Receiver<DownloadEvent>,
@@ -832,10 +835,6 @@ impl App {
         .await;
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "The loop coordinates timeout, cancellation, actions, and download events"
-    )]
     async fn run_headless_until_shutdown_with_timeout<F>(
         &mut self,
         download_rx: &mut mpsc::Receiver<DownloadEvent>,
@@ -876,8 +875,10 @@ impl App {
                         self.shutdown_pending_count(),
                     );
                     self.drain_token_messages();
-                    for (_, token) in self.cancellation_tokens_snapshot() {
-                        token.cancel();
+                    for run in self.file_runtime.values() {
+                        if let Some(token) = run.cancellation_token.as_ref() {
+                            token.cancel();
+                        }
                     }
                     self.clear_cancellation_tokens();
                     self.clear_shutdown_pending();
@@ -890,16 +891,7 @@ impl App {
                 event = download_rx.recv() => {
                     if let Some(evt) = event {
                         self.handle_download_event(evt);
-                        if let Some(state_tx) = state_tx {
-                            self.mark_dashboard_dirty();
-                            if let Err(error) = self.publish_dashboard_snapshot_if_observed(
-                                state_tx,
-                                DashboardUiMode::Headless,
-                                false,
-                            ) {
-                                log::error!("Failed to serialize dashboard snapshot: {error}");
-                            }
-                        }
+                        self.publish_headless_snapshot(state_tx, true);
                     } else {
                         log::warn!("Event channel closed");
                         break;
@@ -914,15 +906,8 @@ impl App {
                     self.log_progress_summary();
                 }
                 _ = speed_interval.tick() => {
-                    if self.refresh_headless_speeds()
-                        && let Some(state_tx) = state_tx
-                        && let Err(error) = self.publish_dashboard_snapshot_if_observed(
-                            state_tx,
-                            DashboardUiMode::Headless,
-                            false,
-                        )
-                    {
-                        log::error!("Failed to serialize dashboard snapshot: {error}");
+                    if self.refresh_headless_speeds() {
+                        self.publish_headless_snapshot(state_tx, false);
                     }
                 }
             }
@@ -936,15 +921,8 @@ impl App {
             if shutting_down && self.shutdown_pending_count() == 0 {
                 break;
             }
-            if dashboard_dirty && let Some(state_tx) = state_tx {
-                self.mark_dashboard_dirty();
-                if let Err(error) = self.publish_dashboard_snapshot_if_observed(
-                    state_tx,
-                    DashboardUiMode::Headless,
-                    false,
-                ) {
-                    log::error!("Failed to serialize dashboard snapshot: {error}");
-                }
+            if dashboard_dirty {
+                self.publish_headless_snapshot(state_tx, true);
             }
         }
         self.download_task.request_stop();

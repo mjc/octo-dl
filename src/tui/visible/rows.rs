@@ -1,9 +1,10 @@
 use indexmap::IndexMap;
+#[cfg(test)]
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::cmp::Ordering;
 
-use crate::core::{DownloadState, FileId, FileLifecycle, FileState, PackageId, PackageStatus};
+use crate::core::{DownloadState, FileId, FileLifecycle, FileState, PackageState, PackageStatus};
 
 use super::TuiRow;
 use crate::tui::app::{
@@ -42,24 +43,34 @@ pub fn build_file_sort_key_call_count() -> usize {
 
 struct PackageProjection<'a> {
     order: usize,
-    display_name: &'a str,
+    package: &'a PackageState,
     files: Vec<&'a FileState>,
+    percent: u64,
 }
 
-fn package_projections(core_state: &DownloadState) -> IndexMap<PackageId, PackageProjection<'_>> {
+fn package_projections(
+    core_state: &DownloadState,
+    compute_percent: bool,
+) -> Vec<PackageProjection<'_>> {
     core_state
         .iter_packages_with_files()
         .into_iter()
         .enumerate()
-        .map(|(order, (package, files))| {
-            (
-                package.id,
-                PackageProjection {
-                    order,
-                    display_name: package.display_name.as_str(),
-                    files,
-                },
-            )
+        .filter_map(|(order, (package, files))| {
+            if files.is_empty() {
+                return None;
+            }
+            let percent = if compute_percent {
+                files_percent(&files)
+            } else {
+                0
+            };
+            Some(PackageProjection {
+                order,
+                package,
+                files,
+                percent,
+            })
         })
         .collect()
 }
@@ -131,10 +142,7 @@ impl NaturalSortKey {
                 index += next.len_utf8();
             }
             chunks.push(NaturalSortChunk::Text(
-                value[start..index]
-                    .chars()
-                    .map(|segment| segment.to_ascii_lowercase())
-                    .collect(),
+                value[start..index].to_ascii_lowercase(),
             ));
         }
         Self(chunks)
@@ -333,6 +341,13 @@ fn sort_file_entries<'a>(
     file_ui: &'a FileUiMap,
     sort: &SortState,
 ) -> Vec<VisibleFileRef<'a>> {
+    if sort.key == SortKey::Queue {
+        let mut entries: Vec<_> = files.collect();
+        if sort.direction == SortDirection::Desc {
+            entries.reverse();
+        }
+        return entries;
+    }
     let needs_natural_name = sort.key == SortKey::Name || sort.key == SortKey::Percent;
     let mut entries = files
         .enumerate()
@@ -358,7 +373,7 @@ fn sort_file_entries<'a>(
 }
 
 #[cfg(test)]
-pub(super) fn sorted_file_indices(
+pub(in crate::tui) fn sorted_file_indices(
     files: &[FileEntry],
     core_state: &DownloadState,
     overlay_files: &IndexMap<FileId, TransientRow>,
@@ -383,18 +398,16 @@ pub(super) fn sorted_file_indices(
     sorted_file_indices_with_keys(files, &file_ui, overlay_files, Some(core_state))
 }
 
-fn package_percent(package: &PackageProjection<'_>) -> u64 {
-    let (downloaded, size) =
-        package
-            .files
-            .iter()
-            .fold((0_u64, 0_u64), |(downloaded, size), file| {
-                let visible = VisibleFileRef::Core(file);
-                (
-                    downloaded.saturating_add(visible.downloaded().min(file.size)),
-                    size.saturating_add(file.size),
-                )
-            });
+fn files_percent(files: &[&FileState]) -> u64 {
+    let (downloaded, size) = files
+        .iter()
+        .fold((0_u64, 0_u64), |(downloaded, size), file| {
+            let visible = VisibleFileRef::Core(file);
+            (
+                downloaded.saturating_add(visible.downloaded().min(file.size)),
+                size.saturating_add(file.size),
+            )
+        });
     if size == 0 {
         0
     } else {
@@ -414,16 +427,12 @@ const fn package_status_rank(status: PackageStatus) -> u8 {
 
 fn package_is_auto_expanded_for(
     expansion_overrides: &PackageExpansionOverrides,
-    core_state: &DownloadState,
-    package_id: &PackageId,
+    package: &PackageState,
 ) -> bool {
-    match expansion_overrides.get(package_id) {
+    match expansion_overrides.get(&package.id) {
         Some(ExpansionOverride::Expanded) => true,
         Some(ExpansionOverride::Collapsed) => false,
-        None => core_state
-            .packages()
-            .get(package_id)
-            .is_some_and(|package| package.status().is_failed()),
+        None => package.status().is_failed(),
     }
 }
 
@@ -434,15 +443,6 @@ fn overlay_row_is_hidden_placeholder(file: &FileEntry, overlay: Option<&Transien
             TransientRow::UiError { .. } => true,
             TransientRow::PendingUrl { .. } | TransientRow::UrlError { .. } => false,
         })
-}
-
-fn package_has_visible_content(
-    package_projections: &IndexMap<PackageId, PackageProjection<'_>>,
-    package_id: &PackageId,
-) -> bool {
-    package_projections
-        .get(package_id)
-        .is_some_and(|package_projection| !package_projection.files.is_empty())
 }
 
 fn visible_overlay_rows(
@@ -476,7 +476,6 @@ pub(super) fn visible_rows_for(
 ) -> Vec<TuiRow> {
     #[cfg(test)]
     VISIBLE_ROWS_FOR_CALLS.with(|count| count.set(count.get().saturating_add(1)));
-    let package_projections = package_projections(core_state);
     if core_state.packages().is_empty() {
         let visible_files = core_state.files().values().map(VisibleFileRef::Core).chain(
             overlay_files
@@ -495,67 +494,38 @@ pub(super) fn visible_rows_for(
             })
             .collect();
     }
-    let package_percents = (sort.key == SortKey::Percent).then(|| {
-        package_projections
-            .iter()
-            .map(|(package_id, package)| (*package_id, package_percent(package)))
-            .collect::<FxHashMap<_, _>>()
-    });
 
-    let mut package_ids: Vec<_> = core_state.packages().keys().copied().collect();
-    package_ids.sort_by(|left, right| {
-        let left_projection = &package_projections[left];
-        let right_projection = &package_projections[right];
-        let left_package = &core_state.packages()[left];
-        let right_package = &core_state.packages()[right];
-        let ordering = match sort.key {
-            SortKey::Queue => left_projection.order.cmp(&right_projection.order),
-            SortKey::Status => package_status_rank(left_package.status())
-                .cmp(&package_status_rank(right_package.status())),
-            SortKey::Name => left_projection
-                .display_name
-                .cmp(right_projection.display_name),
-            SortKey::Percent => package_percents
-                .as_ref()
-                .map_or(Ordering::Equal, |percents| {
-                    percents.get(left).cmp(&percents.get(right))
-                }),
-        };
-
-        let ordering = if sort.key == SortKey::Queue {
-            ordering
-        } else {
-            ordering
-                .then_with(|| {
-                    left_projection
-                        .display_name
-                        .cmp(right_projection.display_name)
-                })
-                .then_with(|| left.cmp(right))
-        };
-
-        match sort.direction {
-            SortDirection::Asc => ordering,
-            SortDirection::Desc => ordering.reverse(),
+    let mut packages = package_projections(core_state, sort.key == SortKey::Percent);
+    if sort.key == SortKey::Queue {
+        if sort.direction == SortDirection::Desc {
+            packages.reverse();
         }
-    });
+    } else {
+        packages.sort_by(|left, right| {
+            let ordering = match sort.key {
+                SortKey::Queue => left.order.cmp(&right.order),
+                SortKey::Status => package_status_rank(left.package.status())
+                    .cmp(&package_status_rank(right.package.status())),
+                SortKey::Name => left.package.display_name.cmp(&right.package.display_name),
+                SortKey::Percent => left.percent.cmp(&right.percent),
+            }
+            .then_with(|| left.package.display_name.cmp(&right.package.display_name))
+            .then_with(|| left.package.id.cmp(&right.package.id));
 
-    let mut rows = Vec::new();
-    for package_id in package_ids {
-        if !package_has_visible_content(&package_projections, &package_id) {
-            continue;
-        }
+            match sort.direction {
+                SortDirection::Asc => ordering,
+                SortDirection::Desc => ordering.reverse(),
+            }
+        });
+    }
+
+    let mut rows = Vec::with_capacity(packages.len());
+    for projection in packages {
+        let package_id = projection.package.id;
         rows.push(TuiRow::Package(package_id));
-        // The earlier package_has_visible_content filter should already guarantee
-        // children exist; keep this guard to stay resilient to future refactors.
-        if package_is_auto_expanded_for(expansion_overrides, core_state, &package_id)
-            && package_has_visible_content(&package_projections, &package_id)
-        {
-            let Some(package) = package_projections.get(&package_id) else {
-                continue;
-            };
+        if package_is_auto_expanded_for(expansion_overrides, projection.package) {
             let sorted_files = sort_file_entries(
-                package.files.iter().copied().map(VisibleFileRef::Core),
+                projection.files.iter().copied().map(VisibleFileRef::Core),
                 file_ui,
                 sort,
             );
@@ -607,6 +577,7 @@ fn compare_digit_runs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::PackageId;
     use indexmap::IndexMap;
 
     #[test]

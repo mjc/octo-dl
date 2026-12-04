@@ -17,70 +17,72 @@ pub(super) fn aggregate_progress_label_view<V: DashboardView + ?Sized>(
     width: u16,
 ) -> String {
     let totals = view.totals();
-    let mut bytes = String::with_capacity(
-        byte_label_width(totals.total_downloaded) + byte_label_width(totals.total_size) + 3,
-    );
-    push_byte_label(&mut bytes, totals.total_downloaded);
-    bytes.push_str(" / ");
-    push_byte_label(&mut bytes, totals.total_size);
+    let max_width = usize::from(width.saturating_sub(2));
     let transfer = aggregate_transfer_label_view(view, counts);
-    let mut full = String::with_capacity(32 + bytes.len() + transfer.len());
+    let mut label = String::with_capacity(
+        36 + byte_label_width(totals.total_downloaded)
+            + byte_label_width(totals.total_size)
+            + transfer.len(),
+    );
     let _ = write!(
-        full,
-        "{pct}%  {}/{} files  {bytes}  {transfer}",
+        label,
+        "{pct}%  {}/{} files  ",
         totals.files_completed, totals.files_total
     );
-    if text_width(&full) <= usize::from(width.saturating_sub(2)) {
-        return full;
+    push_byte_label(&mut label, totals.total_downloaded);
+    label.push_str(" / ");
+    push_byte_label(&mut label, totals.total_size);
+    label.push_str("  ");
+    label.push_str(&transfer);
+    if text_width(&label) <= max_width {
+        return label;
     }
-    let mut compact = String::with_capacity(20 + transfer.len());
+    label.clear();
     let _ = write!(
-        compact,
+        label,
         "{pct}%  {}/{}  {transfer}",
         totals.files_completed, totals.files_total
     );
-    if text_width(&compact) <= usize::from(width.saturating_sub(2)) {
-        return compact;
+    if text_width(&label) <= max_width {
+        return label;
     }
-    let mut shortest = String::with_capacity(6 + transfer.len());
-    let _ = write!(shortest, "{pct}%  {transfer}");
-    truncate_end(&shortest, usize::from(width.saturating_sub(2)))
+    label.clear();
+    let _ = write!(label, "{pct}%  {transfer}");
+    truncate_end(&label, max_width)
 }
 
 fn aggregate_transfer_label_view<V: DashboardView + ?Sized>(
     view: &V,
     counts: DashboardActivityCounts,
-) -> String {
+) -> Cow<'static, str> {
     let totals = view.totals();
     if totals.current_speed == 0 {
         return aggregate_activity_label_view(totals.current_speed, counts);
     }
-    let mut speed = String::with_capacity(byte_label_width(totals.current_speed) + 2);
-    push_byte_label(&mut speed, totals.current_speed);
-    speed.push_str("/s");
     let remaining = totals.total_size.saturating_sub(totals.total_downloaded);
-    if remaining == 0 {
-        return speed;
+    let mut label = String::with_capacity(byte_label_width(totals.current_speed) + 20);
+    push_byte_label(&mut label, totals.current_speed);
+    label.push_str("/s");
+    if remaining > 0 {
+        let eta_secs = remaining.div_ceil(totals.current_speed).max(1);
+        let _ = write!(label, "  eta {eta_secs}s");
     }
-    let eta_secs = remaining.div_ceil(totals.current_speed).max(1);
-    let eta = format!("{eta_secs}s");
-    let mut label = String::with_capacity(speed.len() + eta.len() + 7);
-    label.push_str(&speed);
-    label.push_str("  eta ");
-    label.push_str(&eta);
-    label
+    Cow::Owned(label)
 }
 
-fn aggregate_activity_label_view(current_speed: u64, counts: DashboardActivityCounts) -> String {
+fn aggregate_activity_label_view(
+    current_speed: u64,
+    counts: DashboardActivityCounts,
+) -> Cow<'static, str> {
     if current_speed > 0 || counts.downloading > 0 || counts.verifying > 0 {
-        return "active".to_string();
+        return Cow::Borrowed("active");
     }
     if counts.queued > 0 {
         let mut label = String::with_capacity(16);
         let _ = write!(label, "{} queued", counts.queued);
-        return label;
+        return Cow::Owned(label);
     }
-    "idle".to_string()
+    Cow::Borrowed("idle")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,20 +93,20 @@ pub(super) enum StatusSegmentKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct StatusSegment {
+pub(super) struct StatusSegment<'a> {
     pub(super) kind: StatusSegmentKind,
-    pub(super) text: String,
+    pub(super) text: Cow<'a, str>,
 }
 
-pub(super) fn fit_status_segments(
-    authenticated: Option<&str>,
-    status: Option<&str>,
-    error: Option<&str>,
+pub(super) fn fit_status_segments<'a>(
+    authenticated: Option<&'a str>,
+    status: Option<Cow<'a, str>>,
+    error: Option<Cow<'a, str>>,
     width: usize,
-) -> Vec<StatusSegment> {
-    let mut segments = Vec::new();
+) -> Vec<StatusSegment<'a>> {
+    let mut segments: Vec<(StatusSegmentKind, Cow<'a, str>)> = Vec::with_capacity(3);
     if let Some(text) = authenticated.filter(|text| !text.is_empty()) {
-        segments.push((StatusSegmentKind::Authenticated, text));
+        segments.push((StatusSegmentKind::Authenticated, Cow::Borrowed(text)));
     }
     if let Some(text) = status.filter(|text| !text.is_empty()) {
         segments.push((StatusSegmentKind::Status, text));
@@ -119,20 +121,20 @@ pub(super) fn fit_status_segments(
 
         let separator_width = 3_usize.saturating_mul(segments.len().saturating_sub(1));
         let mut remaining = width.saturating_sub(separator_width);
-        let mut budgets = vec![0; segments.len()];
+        let mut budgets = [0_usize; 3];
         let error_index = segments
             .iter()
             .position(|(kind, _)| *kind == StatusSegmentKind::Error);
         let final_index = error_index.unwrap_or(segments.len());
 
         if let Some(index) = error_index {
-            budgets[index] = text_width(segments[index].1).min(remaining);
+            budgets[index] = text_width(&segments[index].1).min(remaining);
             remaining = remaining.saturating_sub(budgets[index]);
         }
 
         for index in 0..final_index {
             let slots = final_index - index;
-            let budget = text_width(segments[index].1).min(remaining / slots.max(1));
+            let budget = text_width(&segments[index].1).min(remaining / slots.max(1));
             budgets[index] = budget;
             remaining = remaining.saturating_sub(budget);
         }
@@ -140,19 +142,20 @@ pub(super) fn fit_status_segments(
             budgets[final_index - 1] = budgets[final_index - 1].saturating_add(remaining);
         }
 
-        if budgets.iter().all(|&budget| budget > 0) {
+        let active_budgets = &budgets[..segments.len()];
+        if active_budgets.iter().all(|&budget| budget > 0) {
             return segments
                 .into_iter()
                 .zip(budgets)
                 .map(|((kind, text), budget)| StatusSegment {
                     kind,
-                    text: truncate_end(text, budget),
+                    text: truncate_end_cow_owned(text, budget),
                 })
                 .filter(|segment| !segment.text.is_empty())
                 .collect();
         }
 
-        if budgets.iter().any(|&budget| budget > 0) {
+        if active_budgets.iter().any(|&budget| budget > 0) {
             let mut next = Vec::with_capacity(segments.len());
             for (segment, budget) in segments.into_iter().zip(budgets) {
                 if budget > 0 {
@@ -166,7 +169,7 @@ pub(super) fn fit_status_segments(
     }
 }
 
-pub(super) fn status_spans(segments: Vec<StatusSegment>) -> Vec<Span<'static>> {
+pub(super) fn status_spans(segments: Vec<StatusSegment<'_>>) -> Vec<Span<'_>> {
     segments
         .into_iter()
         .enumerate()
@@ -191,7 +194,7 @@ pub(in crate::tui::draw) fn dashboard_status_line_view<V: DashboardView + ?Sized
     view: &V,
     width: u16,
     selected: Option<usize>,
-) -> Vec<Span<'static>> {
+) -> Vec<Span<'_>> {
     dashboard_status_line_view_with_counts_and_override(
         view,
         view.activity_counts(),
@@ -201,13 +204,13 @@ pub(in crate::tui::draw) fn dashboard_status_line_view<V: DashboardView + ?Sized
     )
 }
 
-pub(super) fn dashboard_status_line_view_with_counts_and_override<V: DashboardView + ?Sized>(
-    view: &V,
+pub(super) fn dashboard_status_line_view_with_counts_and_override<'a, V: DashboardView + ?Sized>(
+    view: &'a V,
     counts: DashboardActivityCounts,
     width: u16,
     selected: Option<usize>,
-    status_override: Option<&str>,
-) -> Vec<Span<'static>> {
+    status_override: Option<&'a str>,
+) -> Vec<Span<'a>> {
     let totals = view.totals();
     let selected_error = selected.and_then(|index| view.selected_error_message(index));
     status_line_policy(
@@ -230,11 +233,11 @@ pub(super) fn dashboard_status_line_view_with_counts_and_override<V: DashboardVi
     clippy::too_many_arguments,
     reason = "The policy combines independent status inputs into one compact line"
 )]
-pub(super) fn status_line_policy(
+pub(super) fn status_line_policy<'a>(
     width: u16,
     authenticated: bool,
     logging_in: bool,
-    status: &str,
+    status: &'a str,
     files_empty: bool,
     file_count: usize,
     files_total: usize,
@@ -242,22 +245,25 @@ pub(super) fn status_line_policy(
     error_count: usize,
     downloading: usize,
     queued: usize,
-    selected_error: Option<&str>,
-) -> Vec<Span<'static>> {
+    selected_error: Option<&'a str>,
+) -> Vec<Span<'a>> {
     let width = usize::from(width);
     if width <= 16 && error_count > 0 && selected_error.is_none() {
-        let failure = failed_count_label(error_count);
-        return status_spans(fit_status_segments(None, None, Some(&failure), width));
-    }
-    if width <= 32 && downloading > 0 {
-        let activity = compact_activity_label(downloading, queued);
-        let failure = selected_error
-            .map(str::to_owned)
-            .or_else(|| (error_count > 0).then(|| failed_count_label(error_count)));
         return status_spans(fit_status_segments(
             None,
-            Some(&activity),
-            failure.as_deref(),
+            None,
+            Some(Cow::Owned(failed_count_label(error_count))),
+            width,
+        ));
+    }
+    let error_text = selected_error
+        .map(Cow::Borrowed)
+        .or_else(|| (error_count > 0).then(|| Cow::Owned(failed_count_label(error_count))));
+    if width <= 32 && downloading > 0 {
+        return status_spans(fit_status_segments(
+            None,
+            Some(Cow::Owned(compact_activity_label(downloading, queued))),
+            error_text,
             width,
         ));
     }
@@ -278,13 +284,10 @@ pub(super) fn status_line_policy(
     } else {
         None
     };
-    let error_text = selected_error
-        .map(str::to_owned)
-        .or_else(|| (error_count > 0).then(|| failed_count_label(error_count)));
     status_spans(fit_status_segments(
         authenticated,
-        Some(&status),
-        error_text.as_deref(),
+        Some(status),
+        error_text,
         width,
     ))
 }
@@ -297,14 +300,14 @@ fn effective_status(
     files_completed: usize,
     downloading: usize,
     queued: usize,
-) -> String {
+) -> Cow<'_, str> {
     if !is_processing_status(status) || files_empty {
-        return status.to_string();
+        return Cow::Borrowed(status);
     }
     if downloading > 0 {
         let mut status = String::with_capacity(40);
         let _ = write!(status, "Downloading {downloading} file(s), {queued} queued");
-        return status;
+        return Cow::Owned(status);
     }
     if files_total > 0 {
         let mut status = String::with_capacity(40);
@@ -312,11 +315,11 @@ fn effective_status(
             status,
             "Queued {queued} file(s), {files_completed}/{files_total} complete"
         );
-        return status;
+        return Cow::Owned(status);
     }
     let mut status = String::with_capacity(24);
     let _ = write!(status, "Queued {file_count} file(s)");
-    status
+    Cow::Owned(status)
 }
 
 fn failed_count_label(error_count: usize) -> String {
@@ -335,7 +338,7 @@ pub(super) fn controls_label_view<V: DashboardView + ?Sized>(
     view: &V,
     chrome: &DashboardChrome<'_>,
     width: u16,
-) -> String {
+) -> Cow<'static, str> {
     let text = if chrome.url_input_active {
         if width >= 34 {
             "enter:add  esc:cancel  paste:ok"
@@ -346,7 +349,7 @@ pub(super) fn controls_label_view<V: DashboardView + ?Sized>(
         } else {
             "esc"
         }
-    } else if view.popup() != Popup::None {
+    } else if *view.popup() != Popup::None {
         "esc:close"
     } else if view.ui_mode() == DashboardUiMode::Attached {
         if width >= 80 {
@@ -371,54 +374,51 @@ pub(super) fn controls_label_view<V: DashboardView + ?Sized>(
     } else {
         "q:quit"
     };
-    truncate_end(text, usize::from(width))
+    truncate_end_cow(text, usize::from(width))
 }
 
 pub(super) fn focused_url_input_view(
     value: &str,
     cursor: usize,
     width: u16,
-) -> (String, Option<u16>) {
+) -> (&str, Option<u16>) {
     if width == 0 {
-        return (String::new(), None);
+        return ("", None);
     }
 
     let visible_width = usize::from(width.saturating_sub(1));
     if visible_width == 0 {
-        return (String::new(), Some(0));
+        return ("", Some(0));
     }
 
-    let chars = value.chars().collect::<Vec<_>>();
-    let cursor = cursor.min(chars.len());
-    let mut start = cursor;
+    let cursor_byte = value
+        .char_indices()
+        .nth(cursor)
+        .map_or(value.len(), |(idx, _)| idx);
+    let mut start_byte = cursor_byte;
     let mut before_width = 0_usize;
-    while start > 0 {
-        let character_width = UnicodeWidthChar::width(chars[start - 1]).unwrap_or(0);
+    for (byte_idx, ch) in value[..cursor_byte].char_indices().rev() {
+        let character_width = UnicodeWidthChar::width(ch).unwrap_or(0);
         if before_width.saturating_add(character_width) > visible_width {
             break;
         }
-        start -= 1;
+        start_byte = byte_idx;
         before_width = before_width.saturating_add(character_width);
     }
 
-    let mut end = cursor;
+    let mut end_byte = cursor_byte;
     let mut total_width = before_width;
-    while end < chars.len() {
-        let character_width = UnicodeWidthChar::width(chars[end]).unwrap_or(0);
+    for (rel_idx, ch) in value[cursor_byte..].char_indices() {
+        let character_width = UnicodeWidthChar::width(ch).unwrap_or(0);
         if total_width.saturating_add(character_width) > visible_width {
             break;
         }
-        end += 1;
+        end_byte = cursor_byte + rel_idx + ch.len_utf8();
         total_width = total_width.saturating_add(character_width);
     }
-    let visible = chars[start..end].iter().collect::<String>();
-    let cursor_width = chars[start..cursor]
-        .iter()
-        .map(|character| UnicodeWidthChar::width(*character).unwrap_or(0))
-        .sum::<usize>();
     (
-        visible,
-        Some(u16::try_from(cursor_width).unwrap_or(u16::MAX)),
+        &value[start_byte..end_byte],
+        Some(u16::try_from(before_width).unwrap_or(u16::MAX)),
     )
 }
 
@@ -471,21 +471,25 @@ pub(super) fn truncate_prefix_by_width(value: &str, max_width: usize) -> &str {
     &value[..split_byte]
 }
 
-pub(super) fn truncate_end_cow(value: &str, max_width: usize) -> Cow<'_, str> {
+fn truncate_end_cow_owned(value: Cow<'_, str>, max_width: usize) -> Cow<'_, str> {
     if max_width == 0 {
         return Cow::Borrowed("");
     }
-    if text_width(value) <= max_width {
-        return Cow::Borrowed(value);
+    if text_width(&value) <= max_width {
+        return value;
     }
     if max_width <= 1 {
         return Cow::Borrowed("\u{2026}");
     }
-    let prefix = truncate_prefix_by_width(value, max_width.saturating_sub(1));
+    let prefix = truncate_prefix_by_width(&value, max_width.saturating_sub(1));
     let mut truncated = String::with_capacity(prefix.len() + '\u{2026}'.len_utf8());
     truncated.push_str(prefix);
     truncated.push('\u{2026}');
     Cow::Owned(truncated)
+}
+
+pub(super) fn truncate_end_cow(value: &str, max_width: usize) -> Cow<'_, str> {
+    truncate_end_cow_owned(Cow::Borrowed(value), max_width)
 }
 
 pub(in crate::tui::draw) fn text_width(value: &str) -> usize {

@@ -336,11 +336,8 @@ impl LoginState {
     }
 
     pub fn paste_into_active(&mut self, text: &str) {
-        let cleaned = text.trim().replace(['\n', '\r'], " ");
         let input = &mut self.fields[self.active_field.index()];
-        for ch in cleaned.chars() {
-            input.handle(InputRequest::InsertChar(ch));
-        }
+        super::super::input::paste_single_line(input, text.trim());
         self.error = None;
     }
 }
@@ -573,6 +570,14 @@ impl TransientRow {
     }
 
     pub(crate) const fn file_mut(&mut self) -> &mut FileEntry {
+        match self {
+            Self::PendingUrl { file, .. }
+            | Self::UrlError { file, .. }
+            | Self::UiError { file } => file,
+        }
+    }
+
+    pub(crate) fn into_file(self) -> FileEntry {
         match self {
             Self::PendingUrl { file, .. }
             | Self::UrlError { file, .. }

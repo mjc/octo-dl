@@ -96,12 +96,14 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent, terminal_area: Rect) -> bool {
         MouseEventKind::Down(MouseButton::Left) => {
             if let Some(row) = list_row_at(app, mouse.column, mouse.row, terminal_area) {
                 app.file_list_state.select(Some(row));
-                if mouse.column == list_inner.x.saturating_add(1)
-                    && app.visible_rows().get(row).is_some_and(|row| match row {
-                        TuiRow::Package(_) => true,
-                        TuiRow::File { .. } => false,
-                    })
-                {
+                let is_package = mouse.column == list_inner.x.saturating_add(1)
+                    && app.visible_rows_snapshot().as_slice().get(row).is_some_and(
+                        |row| match row {
+                            TuiRow::Package(_) => true,
+                            TuiRow::File { .. } => false,
+                        },
+                    );
+                if is_package {
                     toggle_selected_package(app);
                 }
                 true
@@ -125,7 +127,7 @@ fn list_row_at(app: &App, column: u16, row: u16, terminal_area: Rect) -> Option<
         column,
         row,
         app.file_list_state.offset(),
-        app.visible_rows().len(),
+        app.visible_row_count(),
     )
 }
 
@@ -245,6 +247,13 @@ fn handle_url_input(app: &mut App, key: KeyEvent) {
     }
 }
 
+pub(super) fn paste_single_line(input: &mut tui_input::Input, text: &str) {
+    for ch in text.chars() {
+        let ch = if ch == '\n' || ch == '\r' { ' ' } else { ch };
+        input.handle(InputRequest::InsertChar(ch));
+    }
+}
+
 pub fn handle_paste(app: &mut App, text: &str) {
     match app.popup {
         Popup::Login => {
@@ -259,10 +268,7 @@ pub fn handle_paste(app: &mut App, text: &str) {
                 app.url_input.handle(InputRequest::GoToEnd);
             }
             app.url_input_active = true;
-            let text = text.replace(['\n', '\r'], " ");
-            for c in text.chars() {
-                app.url_input.handle(InputRequest::InsertChar(c));
-            }
+            paste_single_line(&mut app.url_input, text);
         }
     }
 }

@@ -241,8 +241,8 @@ async fn resubmitted_deleted_download_uses_current_file_attempt_through_request_
         assert_eq!(batch.queued_items.len(), 1);
         let item = batch.queued_items[0].clone();
         let id = item.file_id.clone();
-        let batch = scheduler.register_resolved_batch(batch);
         batch.emit_events(&event_tx);
+        scheduler.register_resolved_batch(batch);
         app.drain_download_events(&mut event_rx);
         assert!(
             app.core_state.files().contains_key(&id),
@@ -771,13 +771,7 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
             .expect("API probe listener should have an address")
             .port();
         match app
-            .start_api_server(
-                "127.0.0.1".to_string(),
-                port,
-                Some("127.0.0.1".to_string()),
-                None,
-                false,
-            )
+            .start_api_server("127.0.0.1", port, Some("127.0.0.1"), None, false)
             .await
         {
             Ok(server) => {

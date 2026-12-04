@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -95,11 +96,15 @@ fn distinct_fallback_service_config_path(primary: &Path) -> Option<PathBuf> {
 }
 
 impl App {
+    fn credential_config_path(&self) -> Cow<'_, Path> {
+        self.persist_config_path.as_deref().map_or_else(
+            || Cow::Owned(state_dir_service_config_path()),
+            Cow::Borrowed,
+        )
+    }
+
     pub(crate) fn persisted_credential_key(&self) -> io::Result<CredentialKey> {
-        let config_path = self
-            .persist_config_path
-            .clone()
-            .unwrap_or_else(state_dir_service_config_path);
+        let config_path = self.credential_config_path();
         ServiceConfig::load_or_create_credential_key(&config_path)
     }
 
@@ -107,10 +112,7 @@ impl App {
         &self,
         credentials: &crate::core::SavedCredentials,
     ) -> io::Result<CredentialKey> {
-        let path = self
-            .persist_config_path
-            .as_deref()
-            .map_or_else(state_dir_service_config_path, Path::to_path_buf);
+        let path = self.credential_config_path();
         ServiceConfig::load_resume_key(credentials, &path)
     }
 
@@ -217,28 +219,24 @@ impl App {
         let mut app = Self::new(fallback_api_port, event_tx, quit_enabled);
         app.persist_config_path = Some(config_path.clone());
 
-        if config_path.exists() {
-            let (host, mut port) = app.apply_service_config(&config_path)?;
-            if !app.login.has_credentials()
-                && let Some(fallback) = fallback_config_path.as_deref()
-            {
-                app.load_missing_credentials_from_config(fallback)?;
-            }
-            if let Some(env_port) = env_api_port {
-                port = env_port;
-            }
-            app.api = ApiMode::from_configured_port(port);
-            return Ok((app, host, port));
-        }
-
-        if let Some(fallback) = fallback_config_path
+        let selected = if config_path.exists() {
+            Some((config_path, fallback_config_path))
+        } else if let Some(fallback) = fallback_config_path
             && fallback.exists()
         {
             app.persist_config_path = Some(fallback.clone());
-            let (host, mut port) = app.apply_service_config(&fallback)?;
-            if let Some(env_port) = env_api_port {
-                port = env_port;
+            Some((fallback, None))
+        } else {
+            None
+        };
+        if let Some((active_path, credential_fallback)) = selected {
+            let (host, configured_port) = app.apply_service_config(&active_path)?;
+            if !app.login.has_credentials()
+                && let Some(fallback) = credential_fallback.as_deref()
+            {
+                app.load_missing_credentials_from_config(fallback)?;
             }
+            let port = env_api_port.unwrap_or(configured_port);
             app.api = ApiMode::from_configured_port(port);
             return Ok((app, host, port));
         }
@@ -270,8 +268,8 @@ impl App {
         self.load_credentials_from_env();
         let config_path = self
             .persist_config_path
-            .clone()
-            .unwrap_or_else(default_service_config_path);
+            .as_deref()
+            .map_or_else(|| Cow::Owned(default_service_config_path()), Cow::Borrowed);
         self.require_credentials(&config_path)?;
         self.resume_latest_session();
         self.auto_login(NoCredentialsFallback::Silent);
@@ -365,23 +363,17 @@ impl App {
 
     pub(crate) async fn start_api_server(
         &self,
-        host: String,
+        host: &str,
         port: u16,
-        bookmarklet_host: Option<String>,
+        bookmarklet_host: Option<&str>,
         shared_state: Option<SharedAppState>,
         remote_tui_stream: bool,
     ) -> io::Result<super::super::api::ApiServerHandle> {
-        if super::super::api::api_host_requires_api_key(&host) && self.api_key.is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "an API key is required when binding the API outside loopback",
-            ));
-        }
         super::super::api::start_api_server(
             self.event_tx.clone(),
-            &host,
+            host,
             port,
-            bookmarklet_host.as_deref(),
+            bookmarklet_host,
             shared_state,
             remote_tui_stream,
             self.api_key.clone(),

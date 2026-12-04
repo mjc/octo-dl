@@ -188,7 +188,7 @@ impl DownloadEventSender {
             attempt_id,
         } = event
         {
-            return self.send_progress(&id, delta, attempt_id);
+            return self.send_progress(id, delta, attempt_id);
         }
         // URL submissions are API commands, not worker lifecycle state. They
         // must preserve the caller's immediate backpressure result instead of
@@ -340,23 +340,23 @@ impl DownloadEventSender {
     )]
     fn send_progress(
         &self,
-        id: &FileId,
+        id: FileId,
         delta: crate::core::ProgressDelta,
         attempt_id: DownloadAttemptId,
     ) -> Result<(), mpsc::error::TrySendError<DownloadEvent>> {
-        let event = || DownloadEvent::Progress {
-            id: id.clone(),
-            delta,
-            attempt_id,
-        };
         let mut progress = self
             .progress
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = (id.clone(), attempt_id);
+        let key = (id, attempt_id);
         if !progress.values.contains_key(&key) && progress.values.len() >= self.progress.capacity {
-            return Err(mpsc::error::TrySendError::Full(event()));
+            let (id, attempt_id) = key;
+            return Err(mpsc::error::TrySendError::Full(DownloadEvent::Progress {
+                id,
+                delta,
+                attempt_id,
+            }));
         }
 
         let lifecycle_pending = self.has_pending_lifecycle_events();
@@ -379,7 +379,12 @@ impl DownloadEventSender {
                 }
                 Err(mpsc::error::TrySendError::Closed(_)) => {
                     progress.values.clear();
-                    return Err(mpsc::error::TrySendError::Closed(event()));
+                    let (id, attempt_id) = key;
+                    return Err(mpsc::error::TrySendError::Closed(DownloadEvent::Progress {
+                        id,
+                        delta,
+                        attempt_id,
+                    }));
                 }
             }
         }

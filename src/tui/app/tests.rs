@@ -939,7 +939,7 @@ fn file_error_clears_verification_state() {
     let file_id = mark_verification_inflight(&mut app, "file.bin");
     let token = CancellationToken::new();
     app.set_cancellation_token(file_id.clone(), token.clone());
-    app.track_shutdown_pending_file(&file_id);
+    app.set_shutdown_pending(&file_id, true);
 
     app.handle_file_error_event(
         file_id.clone(),
@@ -984,7 +984,7 @@ fn file_complete_clears_verification_state() {
     let file_id = mark_verification_inflight(&mut app, "file.bin");
     let token = CancellationToken::new();
     app.set_cancellation_token(file_id.clone(), token.clone());
-    app.track_shutdown_pending_file(&file_id);
+    app.set_shutdown_pending(&file_id, true);
 
     app.handle_file_complete_event(
         file_id.clone(),
@@ -1135,8 +1135,8 @@ fn delete_package_clears_shutdown_pending_state_for_all_files() {
     );
     let one = crate::core::FileId::from("one.bin");
     let two = crate::core::FileId::from("two.bin");
-    app.track_shutdown_pending_file(&one);
-    app.track_shutdown_pending_file(&two);
+    app.set_shutdown_pending(&one, true);
+    app.set_shutdown_pending(&two, true);
 
     app.perform_delete_package_action(package_id);
 
@@ -2299,7 +2299,7 @@ fn ensure_core_file_in_package_collapses_visible_syncs() {
 
     app.ensure_core_file_in_package(
         &"episode-1.mkv".into(),
-        "pkg",
+        crate::test_support::package_id("pkg", "Package"),
         "Package",
         "https://mega.nz/folder/root",
         "episode-1.mkv",
