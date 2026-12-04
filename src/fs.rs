@@ -46,6 +46,38 @@ pub(crate) fn contextualize_io_error(
     )
 }
 
+async fn open_part_file_inner(
+    path: &Path,
+    size: Option<u64>,
+    preserve_existing: bool,
+) -> std::io::Result<tokio::fs::File> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(!preserve_existing);
+    #[cfg(unix)]
+    {
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(not(unix))]
+    if let Ok(metadata) = tokio::fs::symlink_metadata(path).await
+        && metadata.file_type().is_symlink()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("refusing to open symlink as part file: {}", path.display()),
+        ));
+    }
+
+    let file = options.open(path).await?;
+    if let Some(size) = size {
+        file.set_len(size).await?;
+    }
+    Ok(file)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DurableTempFileMode {
     CreateNew,
@@ -458,44 +490,12 @@ impl FileSystem for TokioFileSystem {
         preserve_existing: bool,
     ) -> std::io::Result<tokio::fs::File> {
         let path = self.resolve_part_file_path(path)?;
-        let mut options = tokio::fs::OpenOptions::new();
-        options
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(!preserve_existing);
-        #[cfg(unix)]
-        options.custom_flags(libc::O_NOFOLLOW);
-        #[cfg(not(unix))]
-        if let Ok(metadata) = tokio::fs::symlink_metadata(&path).await
-            && metadata.file_type().is_symlink()
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("refusing to open symlink as part file: {}", path.display()),
-            ));
-        }
-        let file = options.open(&path).await?;
-        file.set_len(size).await?;
-        Ok(file)
+        open_part_file_inner(&path, Some(size), preserve_existing).await
     }
 
     async fn open_part_file_for_resume(&self, path: &Path) -> std::io::Result<tokio::fs::File> {
         let path = self.resolve_part_file_path(path)?;
-        let mut options = tokio::fs::OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        options.custom_flags(libc::O_NOFOLLOW);
-        #[cfg(not(unix))]
-        if let Ok(metadata) = tokio::fs::symlink_metadata(&path).await
-            && metadata.file_type().is_symlink()
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("refusing to open symlink as part file: {}", path.display()),
-            ));
-        }
-        options.open(path).await
+        open_part_file_inner(&path, None, true).await
     }
 
     async fn read_exact_at(&self, path: &Path, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
