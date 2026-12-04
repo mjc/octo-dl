@@ -162,6 +162,7 @@ pub struct FileSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "UnvalidatedSessionSnapshot")]
 pub struct SessionSnapshot {
     pub version: u32,
     pub id: String,
@@ -172,6 +173,38 @@ pub struct SessionSnapshot {
     pub packages: Vec<PackageSnapshot>,
     pub config: DownloadConfig,
     pub credentials: SavedCredentials,
+}
+
+#[derive(Deserialize)]
+struct UnvalidatedSessionSnapshot {
+    version: u32,
+    id: String,
+    created: DateTime<Utc>,
+    status: SessionRunStatus,
+    #[serde(default)]
+    urls: Vec<SessionUrlSnapshot>,
+    packages: Vec<PackageSnapshot>,
+    config: DownloadConfig,
+    credentials: SavedCredentials,
+}
+
+impl TryFrom<UnvalidatedSessionSnapshot> for SessionSnapshot {
+    type Error = String;
+
+    fn try_from(snapshot: UnvalidatedSessionSnapshot) -> Result<Self, Self::Error> {
+        let snapshot = Self {
+            version: snapshot.version,
+            id: snapshot.id,
+            created: snapshot.created,
+            status: snapshot.status,
+            urls: snapshot.urls,
+            packages: snapshot.packages,
+            config: snapshot.config,
+            credentials: snapshot.credentials,
+        };
+        validate_snapshot(&snapshot)?;
+        Ok(snapshot)
+    }
 }
 
 impl SessionSnapshot {
@@ -248,10 +281,7 @@ impl SessionSnapshot {
     ///
     /// Returns an error if the snapshot cannot be read, decoded, or validated.
     pub fn load(path: &Path) -> std::io::Result<Self> {
-        let snapshot = decode_snapshot(path)?;
-        validate_snapshot(&snapshot)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        Ok(snapshot)
+        decode_snapshot(path)
     }
 
     pub fn latest() -> Option<Self> {
@@ -676,6 +706,23 @@ mod tests {
         let loaded = SessionSnapshot::load(&legacy_path).unwrap();
         assert_eq!(loaded.id, session.id);
         assert_eq!(loaded.urls, session.urls);
+    }
+
+    #[test]
+    fn deserialization_rejects_invalid_session_snapshots() {
+        let directory = tempfile::tempdir().unwrap();
+        let invalid = SessionSnapshot::new(DownloadConfig::default(), test_credentials());
+
+        let toml_path = directory.path().join("invalid.toml");
+        std::fs::write(&toml_path, toml::to_string(&invalid).unwrap()).unwrap();
+        let error = SessionSnapshot::load(&toml_path).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+
+        let postcard_path = directory.path().join("invalid.postcard");
+        let bytes = encode_snapshot(&postcard_path, &invalid).unwrap();
+        std::fs::write(&postcard_path, bytes).unwrap();
+        let error = SessionSnapshot::load(&postcard_path).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     }
 
     #[test]

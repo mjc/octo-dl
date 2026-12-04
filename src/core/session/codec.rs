@@ -199,9 +199,12 @@ pub(super) fn decode_snapshot(path: &Path) -> std::io::Result<SessionSnapshot> {
     match session_encoding_for_path(path) {
         SessionEncoding::Postcard => {
             let contents = std::fs::read(path)?;
-            postcard::from_bytes::<PostcardSessionSnapshot>(&contents)
+            let snapshot = postcard::from_bytes::<PostcardSessionSnapshot>(&contents)
                 .map(SessionSnapshot::from)
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+            super::validate_snapshot(&snapshot)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+            Ok(snapshot)
         }
         SessionEncoding::Toml => {
             let contents = std::fs::read_to_string(path)?;
