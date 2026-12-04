@@ -21,6 +21,23 @@ const MIN_DLC_SIZE: usize = 100;
 const DLC_KEY_LENGTH: usize = 88;
 const MAX_RETRY_COUNT: u32 = 3;
 
+/// Expands a leading tilde in a DLC path using the current user's home directory.
+///
+/// # Errors
+///
+/// Returns an error when a leading tilde is present and the home directory cannot be found.
+pub fn expand_dlc_path(path: &str) -> std::result::Result<String, String> {
+    if !path.starts_with('~') {
+        return Ok(path.to_string());
+    }
+
+    let Some(home) = dirs::home_dir() else {
+        return Err("Could not determine home directory".to_string());
+    };
+
+    Ok(path.replacen('~', home.to_string_lossy().as_ref(), 1))
+}
+
 /// Shared cache for decryption keys to avoid duplicate service calls
 pub struct DlcKeyCache {
     cache: Arc<Mutex<HashMap<String, String>>>,

@@ -9,7 +9,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use dirs;
 use futures::{StreamExt, stream};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 
@@ -950,17 +949,12 @@ pub async fn run() -> crate::Result<()> {
         let dlc_cache = DlcKeyCache::new();
         for dlc_path in &config.dlc_files {
             print!("  {dlc_path} ... ");
-            // Expand ~ to home directory for local DLC files
-            #[allow(clippy::option_if_let_else)]
-            let expanded_path = if dlc_path.starts_with('~') {
-                if let Some(home) = dirs::home_dir() {
-                    dlc_path.replacen('~', home.to_string_lossy().as_ref(), 1)
-                } else {
-                    eprintln!("Error: Could not determine home directory");
+            let expanded_path = match crate::expand_dlc_path(dlc_path) {
+                Ok(path) => path,
+                Err(error) => {
+                    eprintln!("Error: {error}");
                     std::process::exit(1);
                 }
-            } else {
-                dlc_path.clone()
             };
             match crate::parse_dlc_file(&expanded_path, &http, &dlc_cache).await {
                 Ok(urls) => {

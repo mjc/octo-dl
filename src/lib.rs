@@ -59,7 +59,7 @@ pub use config::{
 pub use core::{
     FileSnapshot, PackageSnapshot, SavedCredentials, SavedMegaSession, SessionSnapshot,
 };
-pub use dlc::{DlcKeyCache, parse_dlc_data, parse_dlc_file};
+pub use dlc::{DlcKeyCache, expand_dlc_path, parse_dlc_data, parse_dlc_file};
 pub use download::{
     CollectedFiles, CompletedFileVerify, DownloadItem, DownloadProgress, Downloader, FileStatus,
     NoProgress, OwnedDownloadItem, ResumeReuse, ResumeReuseSource, ResumeReverify,

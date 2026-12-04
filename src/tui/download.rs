@@ -24,15 +24,13 @@ use futures_util::{FutureExt, StreamExt, stream};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::core::{FileAccounting, FileId, PackageId};
-use crate::{
-    DlcKeyCache, DownloadConfig, DownloadProgress, core::ProgressDelta, format_bytes, is_dlc_path,
-};
-use dirs;
-
 use super::event::{
     DownloadAttemptId, DownloadChannels, DownloadEvent, DownloadEventSender, DownloadRequest,
     FileOrigin, QueuedFile, TokenMessage, TuiProgress, VerificationOperationId,
+};
+use crate::core::{FileAccounting, FileId, PackageId};
+use crate::{
+    DlcKeyCache, DownloadConfig, DownloadProgress, core::ProgressDelta, format_bytes, is_dlc_path,
 };
 
 const PACKAGE_REVERIFY_CONCURRENCY: usize = 4;
@@ -1004,7 +1002,7 @@ async fn resolve_dlc_urls(
         "Processing DLC: {url}"
     )));
 
-    let dlc_path = match expand_dlc_path(url) {
+    let dlc_path = match crate::expand_dlc_path(url) {
         Ok(path) => path,
         Err(error) => {
             let _ = tx.send(DownloadEvent::ScopeError {
@@ -1034,18 +1032,6 @@ async fn resolve_dlc_urls(
             Vec::new()
         }
     }
-}
-
-fn expand_dlc_path(url: &str) -> Result<String, String> {
-    if !url.starts_with('~') {
-        return Ok(url.to_string());
-    }
-
-    let Some(home) = dirs::home_dir() else {
-        return Err("Could not determine home directory".to_string());
-    };
-
-    Ok(url.replacen('~', home.to_string_lossy().as_ref(), 1))
 }
 
 #[derive(Clone, Copy)]

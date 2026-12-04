@@ -735,7 +735,7 @@ async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
 #[test]
 fn expand_dlc_path_expands_tilde_prefix() {
     let home = dirs::home_dir().expect("home dir should exist for test");
-    let expanded = expand_dlc_path("~/Downloads/example.dlc").unwrap();
+    let expanded = crate::expand_dlc_path("~/Downloads/example.dlc").unwrap();
 
     assert_eq!(
         expanded,
@@ -747,7 +747,7 @@ fn expand_dlc_path_expands_tilde_prefix() {
 fn expand_dlc_path_leaves_absolute_paths_unchanged() {
     let path = "/tmp/example.dlc";
 
-    assert_eq!(expand_dlc_path(path).unwrap(), path);
+    assert_eq!(crate::expand_dlc_path(path).unwrap(), path);
 }
 
 mod property_tests {
@@ -1649,11 +1649,11 @@ fn resolved_url_direct_uses_same_source_and_submission() {
 #[test]
 fn expand_dlc_path_leaves_non_filesystem_inputs_unchanged() {
     assert_eq!(
-        expand_dlc_path("bundle.dlc").unwrap(),
+        crate::expand_dlc_path("bundle.dlc").unwrap(),
         "bundle.dlc".to_string()
     );
     assert_eq!(
-        expand_dlc_path("/tmp/archive.dlc").unwrap(),
+        crate::expand_dlc_path("/tmp/archive.dlc").unwrap(),
         "/tmp/archive.dlc".to_string()
     );
 }
