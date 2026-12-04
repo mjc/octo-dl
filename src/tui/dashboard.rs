@@ -936,13 +936,9 @@ fn core_package_rows(app: &App) -> Vec<CorePackageRowRef<'_>> {
         .collect::<Vec<_>>();
     let mut remaining_files = app.core_state.files.values().peekable();
     for package_row in &mut package_rows {
-        while remaining_files
-            .peek()
-            .is_some_and(|file| file.package_id == package_row.package.id)
+        while let Some(file) =
+            remaining_files.next_if(|file| file.package_id == package_row.package.id)
         {
-            let Some(file) = remaining_files.next() else {
-                break;
-            };
             package_row.file_ids.push(&file.id);
             package_row.stats.record_file(app, file);
         }

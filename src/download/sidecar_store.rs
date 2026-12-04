@@ -1,5 +1,3 @@
-#![allow(clippy::option_option)]
-
 use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(test)]

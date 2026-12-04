@@ -1,5 +1,3 @@
-#![allow(clippy::redundant_pub_crate)]
-
 #[cfg(test)]
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -23,6 +21,10 @@ thread_local! {
     static SNAPSHOT_FROM_STATE_CALLS: Cell<usize> = const { Cell::new(0) };
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "Re-exported by core::reducer for crate-wide callers"
+)]
 pub(crate) const fn should_persist_session(event: &CoreEvent) -> bool {
     match event {
         CoreEvent::FileProgress { .. }
@@ -53,11 +55,19 @@ pub(crate) const fn should_persist_session(event: &CoreEvent) -> bool {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "Re-exported for TUI regression tests"
+)]
 pub(crate) fn reset_snapshot_from_state_call_count() {
     SNAPSHOT_FROM_STATE_CALLS.with(|count| count.set(0));
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "Re-exported for TUI regression tests"
+)]
 pub(crate) fn snapshot_from_state_call_count() -> usize {
     SNAPSHOT_FROM_STATE_CALLS.with(Cell::get)
 }
@@ -86,13 +96,7 @@ pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
     let mut packages = Vec::with_capacity(state.packages.len());
     for package in state.packages.values() {
         let mut files = Vec::with_capacity(package.progress.file_count());
-        while remaining_files
-            .peek()
-            .is_some_and(|file| file.package_id == package.id)
-        {
-            let file = remaining_files
-                .next()
-                .expect("peeked file should remain available");
+        while let Some(file) = remaining_files.next_if(|file| file.package_id == package.id) {
             if let Some(error) = package.error.as_ref()
                 && !url_errors.contains_key(&file.source_url)
             {

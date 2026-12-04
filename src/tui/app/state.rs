@@ -779,7 +779,6 @@ impl App {
     }
 
     #[cfg(test)]
-    #[cfg(test)]
     pub(crate) fn install_session(&mut self, session: &SessionSnapshot) {
         self.core_state = state_from_snapshot(session);
         self.core_state

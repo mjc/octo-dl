@@ -1,8 +1,6 @@
 //! Download event types and TUI progress adapter.
 
 #![allow(
-    clippy::result_large_err,
-    clippy::match_same_arms,
     clippy::needless_pass_by_value,
     clippy::significant_drop_tightening,
     clippy::unused_self
@@ -205,6 +203,10 @@ impl DownloadEventSender {
     /// a full or closed queue is reported to the caller. Progress is
     /// coalesced by file and attempt, but the number of distinct pending
     /// identities is bounded by the event queue capacity.
+    #[expect(
+        clippy::result_large_err,
+        reason = "The caller needs the unsent event and full-versus-closed distinction"
+    )]
     pub fn send(
         &self,
         event: DownloadEvent,
@@ -235,6 +237,10 @@ impl DownloadEventSender {
         self.send_lifecycle(event)
     }
 
+    #[expect(
+        clippy::result_large_err,
+        reason = "Propagates the original event with the channel backpressure result"
+    )]
     fn send_lifecycle(
         &self,
         event: DownloadEvent,
@@ -265,6 +271,10 @@ impl DownloadEventSender {
         self.send_ordered_event_locked(event, &mut lifecycle)
     }
 
+    #[expect(
+        clippy::result_large_err,
+        reason = "Retains the unsent event while reporting full-versus-closed state"
+    )]
     fn send_ordered_event_locked(
         &self,
         event: DownloadEvent,
@@ -353,6 +363,10 @@ impl DownloadEventSender {
             .take()
     }
 
+    #[expect(
+        clippy::result_large_err,
+        reason = "Returns progress payload when bounded ingress cannot accept it"
+    )]
     fn send_progress(
         &self,
         id: FileId,

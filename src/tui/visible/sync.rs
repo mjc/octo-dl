@@ -1,13 +1,3 @@
-#![allow(
-    clippy::assigning_clones,
-    clippy::debug_assert_with_mut_call,
-    clippy::needless_pass_by_ref_mut,
-    clippy::reserve_after_initialization,
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    clippy::unnecessary_wraps
-)]
-
 use indexmap::IndexMap;
 use ratatui::widgets::ListState;
 
@@ -20,6 +10,10 @@ use super::rows::{
 };
 use crate::tui::app::{ExpandedPackages, FileIdSet, FileUiMap, SortState, TransientRow};
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keeps visible-row reconciliation in one ordered pass"
+)]
 pub(super) fn sync_visible_files(
     overlay_files: &mut IndexMap<FileId, TransientRow>,
     file_ui: &mut FileUiMap,
@@ -37,13 +31,7 @@ pub(super) fn sync_visible_files(
     );
     let mut remaining_files = core_state.files.values().peekable();
     for (package_order, package) in core_state.packages.values().enumerate() {
-        while remaining_files
-            .peek()
-            .is_some_and(|file| file.package_id == package.id)
-        {
-            let file = remaining_files
-                .next()
-                .expect("peeked file should remain available");
+        while let Some(file) = remaining_files.next_if(|file| file.package_id == package.id) {
             let status_rank = file_lifecycle_rank(&file.lifecycle);
             let reuse_cached_sort_key = file_ui
                 .get(&file.id)
@@ -73,8 +61,9 @@ pub(super) fn sync_visible_files(
             visible_ids.insert(file.id.clone());
         }
     }
+    let no_remaining_files = remaining_files.next().is_none();
     debug_assert!(
-        remaining_files.next().is_none(),
+        no_remaining_files,
         "visible sync expects files grouped in package order"
     );
 

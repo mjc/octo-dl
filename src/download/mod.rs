@@ -1,5 +1,6 @@
 //! Core download logic and abstractions.
 
+#[cfg(any(feature = "cli", feature = "tui", test))]
 use std::time::Duration;
 
 mod callbacks;
@@ -25,7 +26,7 @@ mod verify;
 
 pub(crate) use path::resolve_output_path_under_root;
 
-#[allow(dead_code)]
+#[cfg(any(feature = "cli", feature = "tui", test))]
 pub(crate) fn build_http_client() -> mega::Result<reqwest::Client> {
     Ok(mega::http_client_builder()?
         .pool_idle_timeout(Duration::from_secs(60))

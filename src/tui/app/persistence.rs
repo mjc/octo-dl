@@ -1,6 +1,4 @@
 #![allow(
-    clippy::large_enum_variant,
-    clippy::match_same_arms,
     clippy::needless_pass_by_value,
     clippy::trivially_copy_pass_by_ref,
     clippy::unchecked_time_subtraction,
@@ -52,7 +50,7 @@ struct SaveWorkerContext<'a> {
 
 enum SessionPersistenceRequest {
     Save {
-        session: SessionSnapshot,
+        session: Box<SessionSnapshot>,
         path: PathBuf,
     },
     Remove(PathBuf),
@@ -163,9 +161,10 @@ impl SessionPersistence {
     }
 
     pub(crate) fn save(&self, session: SessionSnapshot, path: PathBuf) {
-        let _ = self
-            .request_tx
-            .send(SessionPersistenceRequest::Save { session, path });
+        let _ = self.request_tx.send(SessionPersistenceRequest::Save {
+            session: Box::new(session),
+            path,
+        });
     }
 
     pub(crate) fn remove(&self, path: PathBuf) {
@@ -250,7 +249,7 @@ fn session_persistence_worker(
                     save_event_tx: &save_event_tx,
                     last_save_result: &mut last_save_result,
                 };
-                next_request = persist_latest_save(session, path, &mut context);
+                next_request = persist_latest_save(*session, path, &mut context);
             }
             SessionPersistenceRequest::Remove(path) => {
                 remove_snapshot(path.clone(), &error_tx);
@@ -307,7 +306,7 @@ fn persist_latest_save_from(
                 session: next_session,
                 path: next_path,
             }) if next_path == path => {
-                session = next_session;
+                session = *next_session;
             }
             Ok(SessionPersistenceRequest::Remove(remove_path)) if remove_path == path => {
                 return Some(SessionPersistenceRequest::Remove(remove_path));
@@ -337,17 +336,7 @@ fn persist_latest_save_from(
                 ));
                 return Some(request);
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                *context.last_save_result = Some(save_snapshot(
-                    session,
-                    path,
-                    context.error_tx,
-                    context.save_call_count,
-                    context.save_event_tx,
-                ));
-                return None;
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
                 *context.last_save_result = Some(save_snapshot(
                     session,
                     path,
@@ -670,7 +659,7 @@ mod tests {
             session.id = format!("session-{index}");
             request_tx
                 .send(SessionPersistenceRequest::Save {
-                    session,
+                    session: Box::new(session),
                     path: path.clone(),
                 })
                 .unwrap();

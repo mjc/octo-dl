@@ -1,7 +1,7 @@
 //! DLC file parsing for `JDownloader2` encrypted containers.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 #[cfg(test)]
 use std::sync::Arc;
@@ -23,6 +23,8 @@ const DLC_SERVICE: &str = "https://service.jdownloader.org/dlcrypt/service.php";
 const MIN_DLC_SIZE: usize = 100;
 const DLC_KEY_LENGTH: usize = 88;
 const MAX_RETRY_COUNT: u32 = 3;
+static URL_TAG_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"<url>([^<]+)</url>").expect("valid regex"));
 
 /// Expands a leading tilde in a DLC path using the current user's home directory.
 ///
@@ -297,7 +299,7 @@ fn decrypt_service_key(encrypted_key: &str) -> std::result::Result<String, DlcEr
     let mut decrypted = encrypted_bytes;
     let block_size = 16;
 
-    if decrypted.len() % block_size != 0 {
+    if !decrypted.len().is_multiple_of(block_size) {
         return Err(DlcError::InvalidServiceKeyLength);
     }
 
@@ -387,9 +389,8 @@ fn decrypt_aes_cbc(encrypted: &[u8], key_str: &str) -> std::result::Result<Strin
 
 /// Extract all MEGA links from decrypted DLC XML
 fn extract_mega_links_from_xml(xml: &str) -> Vec<String> {
-    let tag_re = Regex::new(r"<url>([^<]+)</url>").expect("valid regex");
     let mut seen = HashSet::new();
-    tag_re
+    URL_TAG_REGEX
         .captures_iter(xml)
         .filter_map(|cap| {
             let encoded = cap.get(1)?.as_str();

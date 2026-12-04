@@ -1,5 +1,4 @@
 #![allow(
-    clippy::iter_on_single_items,
     clippy::needless_pass_by_value,
     clippy::option_if_let_else,
     clippy::too_many_lines
@@ -984,13 +983,13 @@ impl App {
             crate::tui::event::DownloadRequest::VerifyCompletedFileIdsWithOperations {
                 source_url,
                 file_ids: vec![id.clone()],
-                operation_ids: [(id.clone(), operation_id)].into_iter().collect(),
+                operation_ids: std::iter::once((id.clone(), operation_id)).collect(),
             }
         } else {
             crate::tui::event::DownloadRequest::ReverifyFileIdsWithOperations {
                 source_url,
                 file_ids: vec![id.clone()],
-                operation_ids: [(id.clone(), operation_id)].into_iter().collect(),
+                operation_ids: std::iter::once((id.clone(), operation_id)).collect(),
             }
         };
         let outcome = self.try_dispatch_request(request);
@@ -1097,7 +1096,7 @@ impl App {
                 grouped.push((
                     source_url,
                     vec![file_id.clone()],
-                    [(file_id, operation_id)].into_iter().collect(),
+                    std::iter::once((file_id, operation_id)).collect(),
                 ));
             }
         }
