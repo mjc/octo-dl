@@ -70,21 +70,32 @@ pub(super) struct SessionFlushError {
     id: String,
     path: PathBuf,
     message: String,
+    source: Option<std::io::Error>,
 }
 
 impl std::fmt::Display for SessionFlushError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "failed to durably save session {} to {}: {}",
+            "failed to durably save session {} to {}: ",
             self.id,
-            self.path.display(),
-            self.message
-        )
+            self.path.display()
+        )?;
+        if let Some(source) = &self.source {
+            write!(formatter, "{source}")
+        } else {
+            formatter.write_str(&self.message)
+        }
     }
 }
 
-impl std::error::Error for SessionFlushError {}
+impl std::error::Error for SessionFlushError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source
+            .as_ref()
+            .map(|source| source as &(dyn std::error::Error + 'static))
+    }
+}
 
 pub enum SessionPersistenceError {
     WorkerStart(std::io::Error),
@@ -176,6 +187,7 @@ impl SessionPersistence {
                     path: PathBuf::new(),
                     message: "session persistence worker stopped before acknowledging flush"
                         .to_string(),
+                    source: None,
                 })
             })
         } else {
@@ -183,6 +195,7 @@ impl SessionPersistence {
                 id: "unknown".to_string(),
                 path: PathBuf::new(),
                 message: "session persistence worker is unavailable".to_string(),
+                source: None,
             })
         }
     }
@@ -395,12 +408,17 @@ fn save_snapshot(
             })
         }
         Err(error) => {
+            let reported_error = std::io::Error::other(error.to_string());
             let failure = SessionFlushError {
                 id: id.clone(),
                 path: path.clone(),
-                message: error.to_string(),
+                message: String::new(),
+                source: Some(error),
             };
-            let _ = error_tx.send(SessionPersistenceError::Save { id, error });
+            let _ = error_tx.send(SessionPersistenceError::Save {
+                id,
+                error: reported_error,
+            });
             Err(failure)
         }
     }
@@ -474,6 +492,16 @@ mod tests {
             .flush()
             .expect_err("flush must report save failure");
         assert!(error.to_string().contains("not-a-directory"));
+        let mut source = std::error::Error::source(&error);
+        let mut found_io_error = false;
+        while let Some(current) = source {
+            if current.downcast_ref::<std::io::Error>().is_some() {
+                found_io_error = true;
+                break;
+            }
+            source = current.source();
+        }
+        assert!(found_io_error, "flush must preserve the filesystem cause");
     }
 
     #[test]

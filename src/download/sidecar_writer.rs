@@ -121,7 +121,7 @@ struct SidecarWriterWorker {
     #[cfg(test)]
     failure_injection: Option<SidecarFailureInjection>,
     abort_requested: Arc<AtomicBool>,
-    failure: Arc<Mutex<Option<String>>>,
+    failure: Arc<Mutex<Option<io::Error>>>,
 }
 
 impl SidecarWriterWorker {
@@ -131,7 +131,7 @@ impl SidecarWriterWorker {
         #[cfg(test)] persist_event_tx: PersistEventTx,
         #[cfg(test)] failure_injection: Option<SidecarFailureInjection>,
         abort_requested: Arc<AtomicBool>,
-        failure: Arc<Mutex<Option<String>>>,
+        failure: Arc<Mutex<Option<io::Error>>>,
     ) -> Self {
         Self {
             path,
@@ -169,20 +169,22 @@ impl SidecarWriterWorker {
             #[cfg(test)]
             self.failure_injection.as_ref(),
         ) {
+            log::warn!(
+                "Failed to persist resume sidecar {} after verified chunk sync: {err}",
+                self.path.display()
+            );
             let mut failure = self
                 .failure
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if failure.is_none() {
-                *failure = Some(format!(
-                    "persist resume sidecar {}: {err}",
-                    self.path.display()
+                *failure = Some(crate::fs::contextualize_io_error(
+                    "persist resume sidecar",
+                    &self.path,
+                    err,
                 ));
             }
-            log::warn!(
-                "Failed to persist resume sidecar {} after verified chunk sync: {err}",
-                self.path.display()
-            );
+            drop(failure);
             return false;
         }
         self.last_persisted_generation = Some(generation);
@@ -208,8 +210,9 @@ impl SidecarWriterWorker {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         if failure.is_none() {
-                            *failure = Some(format!("sidecar writer worker disconnected: {error}"));
+                            *failure = Some(error);
                         }
+                        drop(failure);
                         return;
                     }
                     if !self.persist_snapshot(
@@ -230,7 +233,7 @@ pub(super) struct LazySidecarWriter {
     tx: Mutex<Option<Sender<SidecarWriterCommand>>>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     abort_requested: Arc<AtomicBool>,
-    failure: Arc<Mutex<Option<String>>>,
+    failure: Arc<Mutex<Option<io::Error>>>,
     #[cfg(test)]
     persist_event_rx: PersistEventRx,
 }
@@ -369,7 +372,10 @@ impl LazySidecarWriter {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if failure.is_none() {
-                *failure = Some("queue sidecar writer finish command".to_string());
+                *failure = Some(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "queue sidecar writer finish command",
+                ));
             }
         }
         let worker = self
@@ -385,15 +391,11 @@ impl LazySidecarWriter {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if failure.is_none() {
-                    *failure = Some("join sidecar writer worker".to_string());
+                    *failure = Some(io::Error::other("sidecar writer worker panicked"));
                 }
             }
         }
-        self.failure
-            .lock()
-            .unwrap()
-            .take()
-            .map_or(Ok(()), |error| Err(io::Error::other(error)))
+        self.failure.lock().unwrap().take().map_or(Ok(()), Err)
     }
 }
 
