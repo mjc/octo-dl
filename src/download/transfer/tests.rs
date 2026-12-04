@@ -58,7 +58,7 @@ async fn download_file_creates_missing_parent_dirs_and_writes_plaintext() {
     let output_path = harness.output_path(
         std::path::Path::new("nested")
             .join("leaf")
-            .join(harness.fixture.file_name()),
+            .join(harness.fixture().file_name()),
     );
     let output_path_string = output_path.to_string_lossy().into_owned();
     let total_bytes;
@@ -74,7 +74,7 @@ async fn download_file_creates_missing_parent_dirs_and_writes_plaintext() {
 
     let actual = tokio::fs::read(&output_path).await.unwrap();
     let mut expected = vec![0u8; actual.len()];
-    harness.fixture.fill_plaintext(0, &mut expected);
+    harness.fixture().fill_plaintext(0, &mut expected);
     assert_eq!(actual, expected);
     assert_eq!(stats.size, total_bytes);
     assert_eq!(stats.network_bytes, total_bytes);
@@ -125,14 +125,14 @@ async fn download_file_short_circuits_for_verified_existing_output() {
     tokio::fs::create_dir_all(&harness.output_dir)
         .await
         .unwrap();
-    let output_path = harness.output_path(harness.fixture.file_name());
+    let output_path = harness.output_path(harness.fixture().file_name());
     let output_path_string = output_path.to_string_lossy().into_owned();
     let total_bytes = {
         let node = harness.node();
         node.size()
     };
     let mut expected = vec![0u8; usize_from_u64(total_bytes)];
-    harness.fixture.fill_plaintext(0, &mut expected);
+    harness.fixture().fill_plaintext(0, &mut expected);
     tokio::fs::write(&output_path, &expected).await.unwrap();
 
     let stats = {
@@ -169,7 +169,7 @@ async fn download_file_reuses_verified_part_and_sidecar_without_session_tracking
     tokio::fs::create_dir_all(&harness.output_dir)
         .await
         .unwrap();
-    let output_path = harness.output_path(harness.fixture.file_name());
+    let output_path = harness.output_path(harness.fixture().file_name());
     let output_path_string = output_path.to_string_lossy().into_owned();
     let part = part_path(&output_path_string);
     let sidecar = sidecar_path(&output_path_string);
@@ -196,7 +196,7 @@ async fn download_file_reuses_verified_part_and_sidecar_without_session_tracking
     assert_eq!(stats.network_bytes, total_bytes - seeded.boundary.length);
     let actual = tokio::fs::read(&output_path).await.unwrap();
     let mut expected = vec![0u8; actual.len()];
-    harness.fixture.fill_plaintext(0, &mut expected);
+    harness.fixture().fill_plaintext(0, &mut expected);
     assert_eq!(actual, expected);
 
     harness.shutdown().await;

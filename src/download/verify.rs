@@ -36,6 +36,15 @@ pub(super) enum ChunkMacError {
     Io(std::io::Error),
 }
 
+impl From<ChunkMacError> for Error {
+    fn from(error: ChunkMacError) -> Self {
+        match error {
+            ChunkMacError::Cancelled => Self::Cancelled,
+            ChunkMacError::Io(io_error) => Self::Io(io_error),
+        }
+    }
+}
+
 pub(super) fn read_exact_at_std_file(
     file: &std::fs::File,
     offset: u64,
@@ -101,12 +110,9 @@ async fn compute_completed_file_mac_from_file(
     let final_path = final_path.to_path_buf();
     let aes_key = *aes_key;
     let aes_iv = *aes_iv;
-    let (progress_tx, progress_rx) = if progress.is_some() {
-        let (tx, rx) = tokio::sync::mpsc::channel::<u64>(256);
-        (Some(tx), Some(rx))
-    } else {
-        (None, None)
-    };
+    let (progress_tx, progress_rx) = progress
+        .map(|_| tokio::sync::mpsc::channel::<u64>(256))
+        .unzip();
     let handle = tokio::task::spawn_blocking(move || -> Result<[u8; 8]> {
         let mut condensed_mac = mega::MegaCondensedMac::new(&aes_key);
         let file = std::fs::File::open(&final_path)?;
@@ -125,11 +131,7 @@ async fn compute_completed_file_mac_from_file(
                     }
                     Ok(())
                 },
-            )
-            .map_err(|error| match error {
-                ChunkMacError::Cancelled => Error::Cancelled,
-                ChunkMacError::Io(io_error) => Error::Io(io_error),
-            })?;
+            )?;
             condensed_mac.update_chunk_mac(&chunk_mac);
         }
         Ok(condensed_mac.finalize())
@@ -150,11 +152,9 @@ impl<F: FileSystem> Downloader<F> {
     pub(super) async fn complete_existing_file(
         &self,
         node: &mega::Node,
-        target: &ResolvedOutputTarget,
+        target: &ResolvedOutputTarget<'_>,
         progress: &dyn DownloadProgress,
-    ) -> Result<Option<FileStats>> {
-        self.validate_config()?;
-        let logical_path = target.logical_path();
+    ) -> Option<FileStats> {
         if self.config.force_overwrite
             || self
                 .fs
@@ -162,8 +162,17 @@ impl<F: FileSystem> Downloader<F> {
                 .await
                 .is_none_or(|size| size != node.size())
         {
-            return Ok(None);
+            return None;
         }
+        Self::verify_existing_complete_target(node, target, progress).await
+    }
+
+    pub(super) async fn verify_existing_complete_target(
+        node: &mega::Node,
+        target: &ResolvedOutputTarget<'_>,
+        progress: &dyn DownloadProgress,
+    ) -> Option<FileStats> {
+        let logical_path = target.logical_path();
         match Self::verify_completed_file_mac(node, target, None).await {
             Ok(verified) => {
                 let stats = FileStats {
@@ -176,13 +185,13 @@ impl<F: FileSystem> Downloader<F> {
                     ramp_up_time: None,
                 };
                 progress.on_file_complete(logical_path, &stats);
-                Ok(Some(stats))
+                Some(stats)
             }
             Err(error) => {
                 log::warn!(
                     "Existing completed file {logical_path} failed verification; keeping it and redownloading: {error}"
                 );
-                Ok(None)
+                None
             }
         }
     }
@@ -223,7 +232,7 @@ impl<F: FileSystem> Downloader<F> {
     async fn verify_completed_file_target(
         &self,
         node: &mega::Node,
-        target: &ResolvedOutputTarget,
+        target: &ResolvedOutputTarget<'_>,
         progress: Option<&dyn DownloadProgress>,
     ) -> Result<CompletedFileVerify> {
         let logical_path = target.logical_path();
@@ -243,7 +252,7 @@ impl<F: FileSystem> Downloader<F> {
 
     async fn verify_completed_file_mac(
         node: &mega::Node,
-        target: &ResolvedOutputTarget,
+        target: &ResolvedOutputTarget<'_>,
         progress: Option<&dyn DownloadProgress>,
     ) -> Result<CompletedFileVerify> {
         let logical_path = target.logical_path();

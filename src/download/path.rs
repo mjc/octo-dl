@@ -90,20 +90,19 @@ impl<'a> RelativeOutputPath<'a> {
 /// Validated output path paired with its resolved direct filesystem target and
 /// derived `.part` and resume sidecar artifact paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ResolvedOutputTarget {
-    logical: String,
-    direct: PathBuf,
+pub(super) struct ResolvedOutputTarget<'a> {
+    logical: &'a str,
+    direct: Cow<'a, Path>,
     part: PathBuf,
     sidecar: PathBuf,
 }
 
-impl ResolvedOutputTarget {
-    pub(super) fn from_direct_path(logical_path: impl Into<String>, direct_path: PathBuf) -> Self {
-        let logical = logical_path.into();
+impl<'a> ResolvedOutputTarget<'a> {
+    pub(super) fn from_direct_path(logical_path: &'a str, direct_path: Cow<'a, Path>) -> Self {
         let part = super::sidecar::part_path_for_path(&direct_path);
         let sidecar = super::sidecar::sidecar_path_from_part(&part);
         Self {
-            logical,
+            logical: logical_path,
             direct: direct_path,
             part,
             sidecar,
@@ -111,14 +110,12 @@ impl ResolvedOutputTarget {
     }
 
     #[cfg(test)]
-    pub(super) fn direct(logical_path: impl Into<String>) -> Self {
-        let logical_path = logical_path.into();
-        let direct_path = PathBuf::from(&logical_path);
-        Self::from_direct_path(logical_path, direct_path)
+    pub(super) fn direct(logical_path: &'a str) -> Self {
+        Self::from_direct_path(logical_path, Cow::Borrowed(Path::new(logical_path)))
     }
 
-    pub(super) fn logical_path(&self) -> &str {
-        &self.logical
+    pub(super) const fn logical_path(&self) -> &'a str {
+        self.logical
     }
 
     pub(super) fn direct_path(&self) -> &Path {
@@ -142,13 +139,14 @@ pub fn resolve_output_path_under_root(root: &Path, path: &str) -> std::io::Resul
     root.resolve_absolute(&output)
 }
 
-pub(super) fn artifact_path_for_path(path: &Path) -> PathBuf {
+pub(super) fn artifact_path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let digest = sha2::Sha256::digest(path.as_os_str().as_encoded_bytes());
-    let mut name = String::with_capacity(ARTIFACT_PREFIX.len() + digest.len() * 2);
+    let mut name = String::with_capacity(ARTIFACT_PREFIX.len() + digest.len() * 2 + suffix.len());
     name.push_str(ARTIFACT_PREFIX);
     for byte in digest {
         let _ = write!(name, "{byte:02x}");
     }
+    name.push_str(suffix);
     path.parent().unwrap_or_else(|| Path::new("")).join(name)
 }
 

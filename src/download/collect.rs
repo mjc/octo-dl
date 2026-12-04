@@ -5,7 +5,6 @@ use std::collections::HashSet;
 #[cfg(any(feature = "cli", feature = "tui", test))]
 use std::collections::hash_map::Entry;
 use std::path::Path;
-use std::sync::Arc;
 
 use crate::core::{PackageId, PackageKey};
 use crate::fs::FileSystem;
@@ -99,20 +98,25 @@ pub struct OwnedDownloadItem {
 }
 
 pub fn collect_download_items(nodes: &mega::Nodes) -> Vec<DownloadItem<'_>> {
-    let roots = nodes.roots().collect::<Vec<_>>();
-    let single_root_file = roots.len() == 1 && roots[0].kind().is_file();
+    let mut roots = nodes.roots();
+    let Some(first) = roots.next() else {
+        return Vec::new();
+    };
+    let second = roots.next();
+    let single_root_file = second.is_none() && first.kind().is_file();
     let mut visited_folders = HashSet::new();
-    roots
-        .into_iter()
-        .flat_map(|root| {
-            if root.kind().is_folder() {
-                collect_files_recursive_with_visited(nodes, root, &mut visited_folders)
-            } else {
-                let path = root_file_output_path(single_root_file, root.name());
-                vec![DownloadItem { path, node: root }]
-            }
-        })
-        .collect()
+    let mut items = Vec::new();
+    for root in std::iter::once(first).chain(second).chain(roots) {
+        if root.kind().is_folder() {
+            collect_folder_items_with_visited(nodes, root, &mut visited_folders, &mut items);
+        } else {
+            items.push(DownloadItem {
+                path: root_file_output_path(single_root_file, root.name()),
+                node: root,
+            });
+        }
+    }
+    items
 }
 
 fn root_file_output_path(single_root_file: bool, name: &str) -> String {
@@ -159,7 +163,7 @@ pub struct PureCollectedCandidate<'a, M = ()> {
 pub struct PureCollectedSource<'a, M = ()> {
     pub package_id: PackageId,
     pub package_display_name: String,
-    pub unfiltered_owners: Vec<(String, String)>,
+    pub unfiltered_owners: Vec<(String, &'a str)>,
     pub candidates: Vec<PureCollectedCandidate<'a, M>>,
     pub filtered_out: usize,
 }
@@ -212,7 +216,7 @@ pub struct InspectedSource<'a, M = ()> {
             reason = "CLI records unfiltered owner pairs after inspection while TUI records them before collision resolution"
         )
     )]
-    pub unfiltered_owners: Vec<(String, String)>,
+    pub unfiltered_owners: Vec<(String, &'a str)>,
     #[cfg_attr(
         all(feature = "tui", not(feature = "cli"), not(test)),
         expect(
@@ -235,7 +239,7 @@ pub fn collect_pure_source<'a, M>(
     let (package_id, package_display_name) = infer_package_identity_from_items(nodes, &all_items);
     let unfiltered_owners = all_items
         .iter()
-        .map(|item| (item.path.clone(), item.node.handle().to_string()))
+        .map(|item| (item.path.clone(), item.node.handle()))
         .collect();
     let total_items = all_items.len();
     let candidates = all_items
@@ -271,29 +275,24 @@ fn case_insensitive_path_key(path: &str) -> String {
 }
 
 #[cfg(any(feature = "cli", feature = "tui", test))]
-pub fn validate_distinct_output_owners<I, P, H>(owners: I) -> Result<(), OutputPathCollision>
-where
-    I: IntoIterator<Item = (P, H)>,
-    P: AsRef<str>,
-    H: AsRef<str>,
-{
-    let mut paths = HashMap::<String, String>::new();
+pub fn validate_distinct_output_owners<'a>(
+    owners: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<(), OutputPathCollision> {
+    let mut paths = HashMap::<String, &'a str>::new();
     for (path, handle) in owners {
-        let path = path.as_ref();
         let path_key = case_insensitive_path_key(path);
-        let handle = handle.as_ref();
         match paths.entry(path_key) {
             Entry::Occupied(entry) => {
-                if entry.get() != handle {
+                if *entry.get() != handle {
                     return Err(OutputPathCollision {
                         path: path.to_owned(),
-                        existing_handle: entry.get().clone(),
+                        existing_handle: (*entry.get()).to_owned(),
                         conflicting_handle: handle.to_owned(),
                     });
                 }
             }
             Entry::Vacant(entry) => {
-                entry.insert(handle.to_owned());
+                entry.insert(handle);
             }
         }
     }
@@ -324,7 +323,7 @@ pub fn resolve_source_collisions<M>(
                 source
                     .unfiltered_owners
                     .iter()
-                    .map(|(path, handle)| (path.as_str(), handle.as_str()))
+                    .map(|(path, handle)| (path.as_str(), *handle))
             }))?;
             sources
         }
@@ -476,7 +475,7 @@ fn deduplicate_and_rename_with_metadata<M>(
 pub(super) async fn collect_files_with_downloader<'a, F: FileSystem>(
     downloader: &Downloader<F>,
     nodes: &'a mega::Nodes,
-    progress: &Arc<dyn DownloadProgress>,
+    progress: &dyn DownloadProgress,
 ) -> CollectedFiles<'a> {
     let candidates = collect_download_items(nodes)
         .into_iter()
@@ -496,7 +495,7 @@ pub(super) async fn collect_files_with_downloader<'a, F: FileSystem>(
 pub(super) async fn inspect_resolved_sources_with_downloader<'a, F: FileSystem, M>(
     downloader: &Downloader<F>,
     sources: Vec<ResolvedCollectedSource<'a, M>>,
-    progress: &Arc<dyn DownloadProgress>,
+    progress: &dyn DownloadProgress,
 ) -> Vec<InspectedSource<'a, M>> {
     let mut inspected = Vec::with_capacity(sources.len());
     for ResolvedCollectedSource(source) in sources {
@@ -519,7 +518,7 @@ pub(super) async fn inspect_resolved_sources_with_downloader<'a, F: FileSystem, 
 async fn inspect_candidates<'a, F: FileSystem, M>(
     downloader: &Downloader<F>,
     candidates: impl IntoIterator<Item = PureCollectedCandidate<'a, M>>,
-    progress: &Arc<dyn DownloadProgress>,
+    progress: &dyn DownloadProgress,
 ) -> (
     Vec<InspectedCandidate<'a, M>>,
     Vec<InspectedCandidate<'a, M>>,
@@ -542,22 +541,14 @@ async fn inspect_candidates<'a, F: FileSystem, M>(
             .await;
         match local {
             InspectedLocalFile::Complete => {
-                match downloader
-                    .complete_existing_file(item.node, &target, progress.as_ref())
+                if Downloader::<F>::verify_existing_complete_target(item.node, &target, progress)
                     .await
+                    .is_some()
                 {
-                    Ok(Some(_)) => {
-                        skipped += 1;
-                        completed.push(InspectedCandidate { item, meta });
-                    }
-                    Ok(None) => to_download.push(InspectedCandidate { item, meta }),
-                    Err(error) => {
-                        log::warn!(
-                            "Existing completed file {} could not be verified; redownloading: {error}",
-                            item.path
-                        );
-                        to_download.push(InspectedCandidate { item, meta });
-                    }
+                    skipped += 1;
+                    completed.push(InspectedCandidate { item, meta });
+                } else {
+                    to_download.push(InspectedCandidate { item, meta });
                 }
             }
             InspectedLocalFile::Partial {
@@ -634,20 +625,21 @@ fn collect_folder_file_nodes<'a, N: FolderTreeNode, G: FolderTreeGraph<N>>(
 }
 
 /// Recursively collects files from a folder node while breaking folder cycles.
-fn collect_files_recursive_with_visited<'a>(
+fn collect_folder_items_with_visited<'a>(
     nodes: &'a mega::Nodes,
     node: &'a mega::Node,
     visited: &mut HashSet<&'a str>,
-) -> Vec<DownloadItem<'a>> {
+    out: &mut Vec<DownloadItem<'a>>,
+) {
     let mut file_nodes = Vec::new();
     collect_folder_file_nodes(nodes, node, visited, &mut file_nodes);
-    file_nodes
-        .into_iter()
-        .map(|file| DownloadItem {
+    out.reserve(file_nodes.len());
+    for file in file_nodes {
+        out.push(DownloadItem {
             path: build_path(nodes, file),
             node: file,
-        })
-        .collect()
+        });
+    }
 }
 
 /// Builds the full path for a file within a folder structure.
@@ -720,14 +712,18 @@ fn infer_package_display_name_for_paths<'a>(
     nodes: &mega::Nodes,
     paths: impl Iterator<Item = &'a str>,
 ) -> String {
-    let roots = nodes.roots().collect::<Vec<_>>();
-    roots
-        .iter()
+    let mut roots = nodes.roots();
+    let first = roots.next();
+    let second = roots.next();
+    std::iter::once(first)
+        .flatten()
+        .chain(second)
+        .chain(roots)
         .find(|root| root.kind().is_folder())
         .map(|root| root.name().to_string())
         .or_else(|| {
-            (roots.len() == 1 && roots[0].kind().is_file())
-                .then(|| stemmed_package_name(roots[0].name()).to_string())
+            let single_file = first.filter(|root| second.is_none() && root.kind().is_file())?;
+            Some(stemmed_package_name(single_file.name()).to_string())
         })
         .or_else(|| common_collected_root_from_paths(paths).map(str::to_string))
         .unwrap_or_else(|| "root".to_string())
@@ -791,13 +787,13 @@ fn stemmed_package_name(file_name: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     use super::super::callbacks::NoProgress;
     use super::super::sidecar::part_path;
     use super::super::test_support::*;
     use super::*;
-    use crate::fake_mega::{FakeMegaFixture, FakeMegaServer, create_fake_mega_fixture};
+    use crate::fake_mega::{FakeMegaServer, create_fake_mega_fixture};
     use crate::test_support::CurrentDirGuard;
 
     #[test]
@@ -862,46 +858,34 @@ mod tests {
         }
     }
 
-    async fn single_file_nodes(
-        seed: u64,
-    ) -> (
-        tempfile::TempDir,
-        FakeMegaFixture,
-        FakeMegaServer,
-        mega::Nodes,
-    ) {
+    async fn single_file_nodes(seed: u64) -> (tempfile::TempDir, FakeMegaServer, mega::Nodes) {
         single_file_nodes_sized(seed, 262_219).await
     }
 
     async fn single_file_nodes_sized(
         seed: u64,
         size: u64,
-    ) -> (
-        tempfile::TempDir,
-        FakeMegaFixture,
-        FakeMegaServer,
-        mega::Nodes,
-    ) {
+    ) -> (tempfile::TempDir, FakeMegaServer, mega::Nodes) {
         let temp = tempfile::tempdir().unwrap();
         let fixture_dir = temp.path().join("fixture");
         let fixture = create_fake_mega_fixture(&fixture_dir, "payload.bin", size, seed)
             .await
             .unwrap();
-        let server = FakeMegaServer::spawn(fixture.clone(), 1).unwrap();
+        let server = FakeMegaServer::spawn(fixture, 1).unwrap();
         let client = mega::Client::builder()
             .origin(server.origin().clone())
             .build(mega::http_client_builder().unwrap().build().unwrap())
             .unwrap();
         let nodes = client
-            .fetch_public_nodes(&fixture.public_url())
+            .fetch_public_nodes(&server.fixture().public_url())
             .await
             .unwrap();
-        (temp, fixture, server, nodes)
+        (temp, server, nodes)
     }
 
     #[tokio::test]
     async fn collect_files_marks_existing_output_complete() {
-        let (temp, fixture, server, nodes) = single_file_nodes(51).await;
+        let (temp, server, nodes) = single_file_nodes(51).await;
         let _cwd = CurrentDirGuard::set(temp.path());
         let items = collect_download_items(&nodes);
         let path = items[0].path.clone();
@@ -911,14 +895,13 @@ mod tests {
             .await
             .unwrap();
         let mut bytes = vec![0u8; usize::try_from(size).unwrap()];
-        fixture.fill_plaintext(0, &mut bytes);
+        server.fixture().fill_plaintext(0, &mut bytes);
         tokio::fs::write(output_path, bytes.clone()).await.unwrap();
         let fs = MockFileSystem::new();
         fs.add_bytes(&path, bytes);
         let downloader = mock_downloader(fs);
-        let progress: Arc<dyn DownloadProgress> = Arc::new(NoProgress);
 
-        let collected = collect_files_with_downloader(&downloader, &nodes, &progress).await;
+        let collected = collect_files_with_downloader(&downloader, &nodes, &NoProgress).await;
 
         assert_eq!(collected.skipped, 1);
         assert_eq!(collected.partial, 0);
@@ -934,7 +917,7 @@ mod tests {
 
     #[tokio::test]
     async fn collect_files_redownloads_same_size_corrupt_output() {
-        let (temp, fixture, server, nodes) = single_file_nodes(57).await;
+        let (temp, server, nodes) = single_file_nodes(57).await;
         let _cwd = CurrentDirGuard::set(temp.path());
         let items = collect_download_items(&nodes);
         let path = items[0].path.clone();
@@ -944,15 +927,14 @@ mod tests {
             .await
             .unwrap();
         let mut bytes = vec![0u8; usize::try_from(size).unwrap()];
-        fixture.fill_plaintext(0, &mut bytes);
+        server.fixture().fill_plaintext(0, &mut bytes);
         bytes[0] ^= 0xff;
         tokio::fs::write(output_path, bytes.clone()).await.unwrap();
         let fs = MockFileSystem::new();
         fs.add_bytes(&path, bytes);
         let downloader = mock_downloader(fs);
-        let progress: Arc<dyn DownloadProgress> = Arc::new(NoProgress);
 
-        let collected = collect_files_with_downloader(&downloader, &nodes, &progress).await;
+        let collected = collect_files_with_downloader(&downloader, &nodes, &NoProgress).await;
 
         assert_eq!(collected.skipped, 0);
         assert_eq!(collected.partial, 0);
@@ -967,7 +949,7 @@ mod tests {
 
     #[tokio::test]
     async fn collect_files_marks_existing_partials_and_reports_detected_bytes() {
-        let (_temp, _fixture, server, nodes) = single_file_nodes(53).await;
+        let (_temp, server, nodes) = single_file_nodes(53).await;
         let items = collect_download_items(&nodes);
         let path = items[0].path.clone();
         let size = items[0].node.size();
@@ -975,8 +957,7 @@ mod tests {
         let fs = MockFileSystem::new();
         fs.add_file(part_path(&path), partial_bytes);
         let downloader = mock_downloader(fs);
-        let progress_impl = Arc::new(PartialRecordingProgress::default());
-        let progress: Arc<dyn DownloadProgress> = progress_impl.clone();
+        let progress = PartialRecordingProgress::default();
 
         let collected = collect_files_with_downloader(&downloader, &nodes, &progress).await;
 
@@ -986,7 +967,7 @@ mod tests {
         assert_eq!(collected.to_download[0].path, path);
         assert!(collected.completed.is_empty());
         assert_eq!(
-            progress_impl.detected.lock().unwrap().as_slice(),
+            progress.detected.lock().unwrap().as_slice(),
             &[(path, partial_bytes, size)]
         );
 
@@ -995,16 +976,15 @@ mod tests {
 
     #[tokio::test]
     async fn collect_files_force_overwrite_treats_existing_output_as_missing() {
-        let (_temp, _fixture, server, nodes) = single_file_nodes(59).await;
+        let (_temp, server, nodes) = single_file_nodes(59).await;
         let items = collect_download_items(&nodes);
         let path = items[0].path.clone();
         let size = items[0].node.size();
         let fs = MockFileSystem::new();
         fs.add_file(&path, size);
         let downloader = mock_downloader_force(fs);
-        let progress: Arc<dyn DownloadProgress> = Arc::new(NoProgress);
 
-        let collected = collect_files_with_downloader(&downloader, &nodes, &progress).await;
+        let collected = collect_files_with_downloader(&downloader, &nodes, &NoProgress).await;
 
         assert_eq!(collected.skipped, 0);
         assert_eq!(collected.partial, 0);
@@ -1015,89 +995,16 @@ mod tests {
         server.shutdown().await.unwrap();
     }
 
-    struct ProbeCountingFs {
-        inner: MockFileSystem,
-        probed_paths: Mutex<Vec<std::path::PathBuf>>,
-    }
-
-    impl FileSystem for ProbeCountingFs {
-        async fn file_exists(&self, path: &Path) -> bool {
-            self.probed_paths.lock().unwrap().push(path.to_path_buf());
-            self.inner.file_exists(path).await
-        }
-
-        async fn file_size(&self, path: &Path) -> Option<u64> {
-            self.probed_paths.lock().unwrap().push(path.to_path_buf());
-            self.inner.file_size(path).await
-        }
-
-        async fn file_fingerprint(&self, path: &Path) -> Option<crate::fs::FileFingerprint> {
-            self.probed_paths.lock().unwrap().push(path.to_path_buf());
-            self.inner.file_fingerprint(path).await
-        }
-
-        async fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
-            self.inner.create_dir_all(path).await
-        }
-
-        async fn create_file(&self, path: &Path, size: u64) -> std::io::Result<tokio::fs::File> {
-            self.inner.create_file(path, size).await
-        }
-
-        async fn open_part_file(
-            &self,
-            path: &Path,
-            size: u64,
-            preserve_existing: bool,
-        ) -> std::io::Result<tokio::fs::File> {
-            self.inner
-                .open_part_file(path, size, preserve_existing)
-                .await
-        }
-
-        async fn read_exact_at(
-            &self,
-            path: &Path,
-            offset: u64,
-            buf: &mut [u8],
-        ) -> std::io::Result<()> {
-            self.inner.read_exact_at(path, offset, buf).await
-        }
-
-        async fn rename_file(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-            self.inner.rename_file(from, to).await
-        }
-
-        async fn sync_file(&self, path: &Path) -> std::io::Result<()> {
-            self.inner.sync_file(path).await
-        }
-
-        async fn remove_file(&self, path: &Path) -> std::io::Result<()> {
-            self.inner.remove_file(path).await
-        }
-    }
-
     #[tokio::test]
     async fn collect_package_files_skips_disk_inspection_for_filtered_out_items() {
-        let (_temp, _fixture, server, nodes) = single_file_nodes(67).await;
+        let (_temp, server, nodes) = single_file_nodes(67).await;
         let items = collect_download_items(&nodes);
         let path = items[0].path.clone();
         let size = items[0].node.size();
-        let inner = MockFileSystem::new();
-        inner.add_file(part_path(&path), size / 2);
-        let fs = ProbeCountingFs {
-            inner,
-            probed_paths: Mutex::new(Vec::new()),
-        };
-        let downloader = Downloader::with_fs(
-            mega::Client::builder()
-                .build(mega::http_client_builder().unwrap().build().unwrap())
-                .unwrap(),
-            crate::config::DownloadConfig::default(),
-            fs,
-        );
-        let progress_impl = Arc::new(PartialRecordingProgress::default());
-        let progress: Arc<dyn DownloadProgress> = progress_impl.clone();
+        let fs = MockFileSystem::new();
+        fs.add_file(part_path(&path), size / 2);
+        let downloader = mock_downloader(fs);
+        let progress = PartialRecordingProgress::default();
 
         let pure = collect_pure_source(&nodes, |_| None::<()>);
         let resolved =
@@ -1117,8 +1024,8 @@ mod tests {
         assert_eq!(package.unfiltered_owners.len(), 1);
         assert!(package.to_download.is_empty());
         assert!(package.completed.is_empty());
-        assert!(progress_impl.detected.lock().unwrap().is_empty());
-        assert!(downloader.fs.probed_paths.lock().unwrap().is_empty());
+        assert!(progress.detected.lock().unwrap().is_empty());
+        assert_eq!(downloader.fs.total_probe_count(), 0);
 
         server.shutdown().await.unwrap();
     }
@@ -1175,26 +1082,13 @@ mod tests {
 
     #[tokio::test]
     async fn collect_and_inspect_batch_resolves_collisions_before_disk_inspection() {
-        let (_small_temp, _small_fixture, small_server, small_nodes) =
-            single_file_nodes_sized(67, 128).await;
-        let (_large_temp, _large_fixture, large_server, large_nodes) =
-            single_file_nodes_sized(130, 262_219).await;
+        let (_small_temp, small_server, small_nodes) = single_file_nodes_sized(67, 128).await;
+        let (_large_temp, large_server, large_nodes) = single_file_nodes_sized(130, 262_219).await;
 
-        let inner = MockFileSystem::new();
-        inner.add_file(part_path("payload/payload (2).bin"), 32);
-        let fs = ProbeCountingFs {
-            inner,
-            probed_paths: Mutex::new(Vec::new()),
-        };
-        let downloader = Downloader::with_fs(
-            mega::Client::builder()
-                .build(mega::http_client_builder().unwrap().build().unwrap())
-                .unwrap(),
-            crate::config::DownloadConfig::default(),
-            fs,
-        );
-        let progress_impl = Arc::new(PartialRecordingProgress::default());
-        let progress: Arc<dyn DownloadProgress> = progress_impl.clone();
+        let fs = MockFileSystem::new();
+        fs.add_file(part_path("payload/payload (2).bin"), 32);
+        let downloader = mock_downloader(fs);
+        let progress = PartialRecordingProgress::default();
 
         // FailOnDistinctHandles rejects before any filesystem probes happen.
         let rejected = downloader
@@ -1208,7 +1102,7 @@ mod tests {
             )
             .await;
         assert!(rejected.is_err());
-        assert!(downloader.fs.probed_paths.lock().unwrap().is_empty());
+        assert_eq!(downloader.fs.total_probe_count(), 0);
 
         // DeduplicateAndRename renames the smaller file to `payload (2).bin` BEFORE inspecting disk.
         let inspected = downloader
@@ -1232,17 +1126,15 @@ mod tests {
         assert_eq!(inspected[1].partial, 0);
         assert_eq!(inspected[1].to_download[0].item.path, "payload/payload.bin");
 
-        let detected = progress_impl.detected.lock().unwrap().clone();
+        let detected = progress.detected.lock().unwrap().clone();
         assert_eq!(
             detected,
             vec![("payload/payload (2).bin".to_string(), 32, 128)]
         );
-        let probed = downloader.fs.probed_paths.lock().unwrap().clone();
         assert!(
-            probed
-                .iter()
-                .any(|path| path == Path::new("payload/payload (2).bin")
-                    || path == Path::new("payload/payload (2).bin.mega.part"))
+            downloader
+                .fs
+                .has_size_probe(Path::new("payload/payload (2).bin"))
         );
 
         small_server.shutdown().await.unwrap();
@@ -1296,10 +1188,8 @@ mod tests {
             }
         }
 
-        let (_small_temp, _small_fixture, small_server, small_nodes) =
-            single_file_nodes_sized(67, 128).await;
-        let (_large_temp, _large_fixture, large_server, large_nodes) =
-            single_file_nodes_sized(130, 262_219).await;
+        let (_small_temp, small_server, small_nodes) = single_file_nodes_sized(67, 128).await;
+        let (_large_temp, large_server, large_nodes) = single_file_nodes_sized(130, 262_219).await;
 
         let resolved = deduplicate_and_rename_with_metadata(
             vec![
@@ -1445,10 +1335,8 @@ mod tests {
         assert!(error.to_string().contains("handle-1"));
         assert!(error.to_string().contains("handle-2"));
 
-        let (_small_temp, _small_fixture, small_server, small_nodes) =
-            single_file_nodes_sized(67, 128).await;
-        let (_large_temp, _large_fixture, large_server, large_nodes) =
-            single_file_nodes_sized(130, 262_219).await;
+        let (_small_temp, small_server, small_nodes) = single_file_nodes_sized(67, 128).await;
+        let (_large_temp, large_server, large_nodes) = single_file_nodes_sized(130, 262_219).await;
 
         let mut first_source = collect_pure_source(&small_nodes, |_| Some("small"));
         first_source.candidates[0].item.path = "Docs/Readme.txt".to_string();

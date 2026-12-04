@@ -1,38 +1,15 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 use super::super::sidecar_store::load_sidecar;
 use super::super::sidecar_writer::wait_for_persist_event;
+use super::super::test_support::RecordingProgress;
 use super::{
     ChunkVerifiedState, DownloadCallbackState, DownloadProgress, LazySidecarWriter, NoProgress,
     ProgressCallbackState, ResumeTracker, ResumeValidationStatusProgress, SidecarWriterShutdown,
 };
 use crate::core::ProgressDelta;
 use crate::download::{part_path, sidecar_path};
-
-#[derive(Default)]
-struct RecordingProgress {
-    calls: AtomicUsize,
-    validation_started: AtomicUsize,
-    validation_calls: AtomicUsize,
-    validation_checked: AtomicU64,
-}
-
-impl DownloadProgress for RecordingProgress {
-    fn on_resume_validation_start(&self, _name: &str) {
-        self.validation_started.fetch_add(1, Ordering::SeqCst);
-    }
-
-    fn on_resume_validation_progress(&self, _name: &str, checked_bytes: u64, _total_bytes: u64) {
-        self.validation_calls.fetch_add(1, Ordering::SeqCst);
-        self.validation_checked
-            .store(checked_bytes, Ordering::SeqCst);
-    }
-
-    fn on_progress(&self, _name: &str, _delta: ProgressDelta) {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-    }
-}
 
 #[test]
 fn no_progress_is_send_sync() {
@@ -66,7 +43,7 @@ fn resume_validation_status_progress_suppresses_regular_progress() {
     wrapper.on_resume_validation_progress("file.bin", 25, 100);
 
     assert_eq!(progress.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(progress.validation_started.load(Ordering::SeqCst), 1);
+    assert_eq!(progress.validation_starts.load(Ordering::SeqCst), 1);
     assert_eq!(progress.validation_calls.load(Ordering::SeqCst), 1);
     assert_eq!(progress.validation_checked.load(Ordering::SeqCst), 25);
 }

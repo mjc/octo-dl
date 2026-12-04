@@ -18,23 +18,13 @@ pub(in crate::download) struct VerifiedChunkRecord {
     pub(in crate::download) mac: [u8; 16],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(in crate::download) enum VerifiedChunksError {
+    #[error(
+        "verified chunks must have strictly increasing indices ({previous} followed by {current})"
+    )]
     NotStrictlySorted { previous: u32, current: u32 },
 }
-
-impl std::fmt::Display for VerifiedChunksError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotStrictlySorted { previous, current } => write!(
-                formatter,
-                "verified chunks must have strictly increasing indices ({previous} followed by {current})"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for VerifiedChunksError {}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<VerifiedChunkRecord>")]
@@ -198,9 +188,7 @@ pub(super) fn inject_failure(
     point: SidecarFailurePoint,
 ) -> io::Result<()> {
     if let Some(injection) = injection {
-        let mut configured = injection
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut configured = super::sidecar_writer::lock_unpoisoned(injection);
         if *configured == Some(point) {
             *configured = None;
             drop(configured);

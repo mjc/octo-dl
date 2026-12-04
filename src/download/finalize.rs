@@ -13,14 +13,24 @@ use super::path::ResolvedOutputTarget;
 use super::sidecar::delete_sidecar;
 use super::sidecar_writer::SidecarWriterShutdown;
 
-pub(super) struct DownloadFinishContext<'a> {
+pub(super) struct DownloadFinishContext<'a, 'b> {
     pub(super) node: &'a mega::Node,
-    pub(super) target: &'a ResolvedOutputTarget,
+    pub(super) target: &'a ResolvedOutputTarget<'b>,
     pub(super) part_file: &'a tokio::fs::File,
     pub(super) reused_bytes: u64,
     pub(super) stats: &'a DownloadStatsTracker,
     pub(super) chunk_verified: &'a ChunkVerifiedState,
     pub(super) progress: &'a dyn DownloadProgress,
+}
+
+async fn finish_sidecar_writer_warn(
+    chunk_verified: &ChunkVerifiedState,
+    shutdown: SidecarWriterShutdown,
+    context: &str,
+) {
+    if let Err(error) = chunk_verified.finish_sidecar_writer(shutdown).await {
+        log::warn!("{context}: {error}");
+    }
 }
 
 const fn is_condensed_mac_mismatch(error: &Error) -> bool {
@@ -61,7 +71,7 @@ impl<F: FileSystem> Downloader<F> {
         }
     }
 
-    async fn publish_verified_download(&self, ctx: &DownloadFinishContext<'_>) -> Result<()> {
+    async fn publish_verified_download(&self, ctx: &DownloadFinishContext<'_, '_>) -> Result<()> {
         let logical_path = ctx.target.logical_path();
         let direct_path = ctx.target.direct_path();
         let part_path = ctx.target.part_path();
@@ -104,15 +114,17 @@ impl<F: FileSystem> Downloader<F> {
         Ok(())
     }
 
-    async fn finish_verified_download(&self, ctx: DownloadFinishContext<'_>) -> Result<FileStats> {
+    async fn finish_verified_download(
+        &self,
+        ctx: DownloadFinishContext<'_, '_>,
+    ) -> Result<FileStats> {
         let logical_path = ctx.target.logical_path();
-        if let Err(error) = ctx
-            .chunk_verified
-            .finish_sidecar_writer(SidecarWriterShutdown::Abort)
-            .await
-        {
-            log::warn!("Resume sidecar writer reported an earlier failure: {error}");
-        }
+        finish_sidecar_writer_warn(
+            ctx.chunk_verified,
+            SidecarWriterShutdown::Abort,
+            "Resume sidecar writer reported an earlier failure",
+        )
+        .await;
         self.publish_verified_download(&ctx)
             .await
             .inspect_err(|error| ctx.progress.on_error(logical_path, &error.to_string()))?;
@@ -132,7 +144,7 @@ impl<F: FileSystem> Downloader<F> {
 
     pub(super) async fn finish_download_result(
         &self,
-        ctx: DownloadFinishContext<'_>,
+        ctx: DownloadFinishContext<'_, '_>,
         download_result: Result<()>,
     ) -> Result<FileStats> {
         let part_path = ctx.target.part_path();
@@ -142,13 +154,12 @@ impl<F: FileSystem> Downloader<F> {
             Ok(()) => self.finish_verified_download(ctx).await,
             Err(e) => {
                 if should_delete_resume_state_on_error(&self.config, &e) {
-                    if let Err(error) = ctx
-                        .chunk_verified
-                        .finish_sidecar_writer(SidecarWriterShutdown::Abort)
-                        .await
-                    {
-                        log::warn!("Failed to stop resume sidecar writer: {error}");
-                    }
+                    finish_sidecar_writer_warn(
+                        ctx.chunk_verified,
+                        SidecarWriterShutdown::Abort,
+                        "Failed to stop resume sidecar writer",
+                    )
+                    .await;
                     let _ = self.fs.remove_file(part_path).await;
                     if let Err(error) = delete_sidecar(sidecar_path).await {
                         log::warn!(
@@ -158,23 +169,20 @@ impl<F: FileSystem> Downloader<F> {
                 } else {
                     match self.fs.sync_open_file(ctx.part_file).await {
                         Ok(()) => {
-                            if let Err(error) = ctx
-                                .chunk_verified
-                                .finish_sidecar_writer(SidecarWriterShutdown::Flush)
-                                .await
-                            {
-                                log::warn!(
-                                    "Failed to flush resume sidecar after download failure: {error}"
-                                );
-                            }
+                            finish_sidecar_writer_warn(
+                                ctx.chunk_verified,
+                                SidecarWriterShutdown::Flush,
+                                "Failed to flush resume sidecar after download failure",
+                            )
+                            .await;
                         }
                         Err(sync_err) => {
-                            ctx.chunk_verified
-                                .finish_sidecar_writer(SidecarWriterShutdown::Abort)
-                                .await
-                                .unwrap_or_else(|error| {
-                                    log::warn!("Failed to stop resume sidecar writer: {error}");
-                                });
+                            finish_sidecar_writer_warn(
+                                ctx.chunk_verified,
+                                SidecarWriterShutdown::Abort,
+                                "Failed to stop resume sidecar writer",
+                            )
+                            .await;
                             log::warn!(
                                 "Failed to sync partial file {} before saving resume sidecar: {sync_err}",
                                 part_path.display()
@@ -193,8 +201,6 @@ impl<F: FileSystem> Downloader<F> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use crate::config::DownloadConfig;
     use crate::error::Error;
     use crate::stats::DownloadStatsTracker;
@@ -236,6 +242,22 @@ mod tests {
         ));
     }
 
+    fn make_chunk_verified(
+        node: &mega::Node,
+        part_path: std::path::PathBuf,
+        sidecar_path: std::path::PathBuf,
+    ) -> super::super::callbacks::ChunkVerifiedState {
+        super::super::callbacks::ChunkVerifiedState::new(
+            super::super::resume_tracker::ResumeTracker::new(
+                node.size(),
+                *node.condensed_mac().unwrap(),
+                &vec![None; mega::mega_chunk_boundaries(node.size()).len()],
+            ),
+            super::super::sidecar_writer::LazySidecarWriter::new(sidecar_path, part_path)
+                .expect("sidecar writer should start"),
+        )
+    }
+
     #[test]
     fn force_overwrite_keeps_destination_when_replacement_fails() {
         super::super::test_support::run_with_large_stack_current_thread_runtime(
@@ -253,7 +275,7 @@ mod tests {
                 tokio::fs::create_dir_all(&harness.output_dir)
                     .await
                     .unwrap();
-                let output_path = harness.output_path(harness.fixture.file_name());
+                let output_path = harness.output_path(harness.fixture().file_name());
                 let output_path_string = output_path.to_string_lossy().into_owned();
                 let part_path = super::super::sidecar::part_path(&output_path_string);
                 let sidecar_path = super::super::sidecar::sidecar_path(&output_path_string);
@@ -261,20 +283,8 @@ mod tests {
                 tokio::fs::write(&output_path, old_contents).await.unwrap();
                 let part_file = tokio::fs::File::open(&output_path).await.unwrap();
                 let node = harness.node();
-                let chunk_verified = super::super::callbacks::ChunkVerifiedState::new(
-                    super::super::resume_tracker::ResumeTracker::new(
-                        node.size(),
-                        *node.condensed_mac().unwrap(),
-                        &vec![None; mega::mega_chunk_boundaries(node.size()).len()],
-                    ),
-                    super::super::sidecar_writer::LazySidecarWriter::new(
-                        sidecar_path.clone(),
-                        part_path.clone(),
-                    )
-                    .expect("sidecar writer should start"),
-                );
-                let progress: Arc<dyn super::super::callbacks::DownloadProgress> =
-                    Arc::new(super::super::callbacks::NoProgress);
+                let chunk_verified = make_chunk_verified(node, part_path, sidecar_path);
+                let progress = super::super::callbacks::NoProgress;
                 let stats = DownloadStatsTracker::new(node.size());
 
                 let target = super::super::path::ResolvedOutputTarget::direct(&output_path_string);
@@ -288,7 +298,7 @@ mod tests {
                             reused_bytes: 0,
                             stats: &stats,
                             chunk_verified: &chunk_verified,
-                            progress: progress.as_ref(),
+                            progress: &progress,
                         },
                         Ok(()),
                     )
@@ -326,20 +336,8 @@ mod tests {
             .unwrap();
 
         let node = harness.node();
-        let chunk_verified = super::super::callbacks::ChunkVerifiedState::new(
-            super::super::resume_tracker::ResumeTracker::new(
-                node.size(),
-                *node.condensed_mac().unwrap(),
-                &vec![None; mega::mega_chunk_boundaries(node.size()).len()],
-            ),
-            super::super::sidecar_writer::LazySidecarWriter::new(
-                sidecar_path.clone(),
-                part_path.clone(),
-            )
-            .expect("sidecar writer should start"),
-        );
-        let progress: Arc<dyn super::super::callbacks::DownloadProgress> =
-            Arc::new(super::super::callbacks::NoProgress);
+        let chunk_verified = make_chunk_verified(node, part_path.clone(), sidecar_path);
+        let progress = super::super::callbacks::NoProgress;
         let stats = DownloadStatsTracker::new(node.size());
 
         let target = super::super::path::ResolvedOutputTarget::direct(&output);
@@ -353,7 +351,7 @@ mod tests {
                     reused_bytes: 0,
                     stats: &stats,
                     chunk_verified: &chunk_verified,
-                    progress: progress.as_ref(),
+                    progress: &progress,
                 },
                 Ok(()),
             )
@@ -391,21 +389,8 @@ mod tests {
         let fs = super::super::test_support::MockFileSystem::new();
         fs.fail_directory_sync("injected output directory sync failure");
         let downloader = super::super::test_support::mock_downloader(fs);
-        let chunk_verified = super::super::callbacks::ChunkVerifiedState::new(
-            super::super::resume_tracker::ResumeTracker::new(
-                node.size(),
-                *node.condensed_mac().unwrap(),
-                &vec![None; mega::mega_chunk_boundaries(node.size()).len()],
-            ),
-            super::super::sidecar_writer::LazySidecarWriter::new(
-                sidecar_path.clone(),
-                part_path.clone(),
-            )
-            .expect("sidecar writer should start"),
-        );
-        let progress = Arc::new(super::super::test_support::RecordingProgress::default());
-        let progress_callback: Arc<dyn super::super::callbacks::DownloadProgress> =
-            progress.clone();
+        let chunk_verified = make_chunk_verified(node, part_path, sidecar_path);
+        let progress = super::super::test_support::RecordingProgress::default();
         let stats = DownloadStatsTracker::new(node.size());
 
         let target = super::super::path::ResolvedOutputTarget::direct(&output);
@@ -418,7 +403,7 @@ mod tests {
                     reused_bytes: 0,
                     stats: &stats,
                     chunk_verified: &chunk_verified,
-                    progress: progress_callback.as_ref(),
+                    progress: &progress,
                 },
                 Ok(()),
             )
@@ -457,21 +442,8 @@ mod tests {
             .expect("directory at sidecar path should force cleanup failure");
         let fs = super::super::test_support::MockFileSystem::new();
         let downloader = super::super::test_support::mock_downloader(fs);
-        let chunk_verified = super::super::callbacks::ChunkVerifiedState::new(
-            super::super::resume_tracker::ResumeTracker::new(
-                node.size(),
-                *node.condensed_mac().unwrap(),
-                &vec![None; mega::mega_chunk_boundaries(node.size()).len()],
-            ),
-            super::super::sidecar_writer::LazySidecarWriter::new(
-                sidecar_path.clone(),
-                part_path.clone(),
-            )
-            .expect("sidecar writer should start"),
-        );
-        let progress = Arc::new(super::super::test_support::RecordingProgress::default());
-        let progress_callback: Arc<dyn super::super::callbacks::DownloadProgress> =
-            progress.clone();
+        let chunk_verified = make_chunk_verified(node, part_path, sidecar_path);
+        let progress = super::super::test_support::RecordingProgress::default();
         let stats = DownloadStatsTracker::new(node.size());
 
         let target = super::super::path::ResolvedOutputTarget::direct(&output);
@@ -484,7 +456,7 @@ mod tests {
                     reused_bytes: 0,
                     stats: &stats,
                     chunk_verified: &chunk_verified,
-                    progress: progress_callback.as_ref(),
+                    progress: &progress,
                 },
                 Ok(()),
             )
@@ -535,22 +507,9 @@ mod tests {
 
         let fs = super::super::test_support::MockFileSystem::new();
         let downloader = super::super::test_support::mock_downloader(fs);
-        let tracker = super::super::resume_tracker::ResumeTracker::new(
-            node.size(),
-            *node.condensed_mac().unwrap(),
-            &vec![None; mega::mega_chunk_boundaries(node.size()).len()],
-        );
-        let sidecar_writer = super::super::sidecar_writer::LazySidecarWriter::new(
-            sidecar_path.clone(),
-            part_path.clone(),
-        )
-        .unwrap();
-        let chunk_verified =
-            super::super::callbacks::ChunkVerifiedState::new(tracker, sidecar_writer);
+        let chunk_verified = make_chunk_verified(node, part_path, sidecar_path);
         chunk_verified.mark_verified(0, [1u8; 16]);
-        let progress = Arc::new(ErrorRecordingProgress::default());
-        let progress_callback: Arc<dyn super::super::callbacks::DownloadProgress> =
-            progress.clone();
+        let progress = ErrorRecordingProgress::default();
         let stats = DownloadStatsTracker::new(node.size());
         let target = super::super::path::ResolvedOutputTarget::direct(&output);
 
@@ -563,7 +522,7 @@ mod tests {
                     reused_bytes: 0,
                     stats: &stats,
                     chunk_verified: &chunk_verified,
-                    progress: progress_callback.as_ref(),
+                    progress: &progress,
                 },
                 Err(Error::Download("original network failure".to_string())),
             )
@@ -603,21 +562,8 @@ mod tests {
         let fs = super::super::test_support::MockFileSystem::new();
         fs.fail_open_file_sync("injected part sync failure");
         let downloader = super::super::test_support::mock_downloader(fs);
-        let chunk_verified = super::super::callbacks::ChunkVerifiedState::new(
-            super::super::resume_tracker::ResumeTracker::new(
-                node.size(),
-                *node.condensed_mac().unwrap(),
-                &vec![None; mega::mega_chunk_boundaries(node.size()).len()],
-            ),
-            super::super::sidecar_writer::LazySidecarWriter::new(
-                sidecar_path.clone(),
-                part_path.clone(),
-            )
-            .expect("sidecar writer should start"),
-        );
-        let progress = Arc::new(super::super::test_support::RecordingProgress::default());
-        let progress_callback: Arc<dyn super::super::callbacks::DownloadProgress> =
-            progress.clone();
+        let chunk_verified = make_chunk_verified(node, part_path, sidecar_path);
+        let progress = super::super::test_support::RecordingProgress::default();
         let stats = DownloadStatsTracker::new(node.size());
         let target = super::super::path::ResolvedOutputTarget::direct(&output);
 
@@ -630,7 +576,7 @@ mod tests {
                     reused_bytes: 0,
                     stats: &stats,
                     chunk_verified: &chunk_verified,
-                    progress: progress_callback.as_ref(),
+                    progress: &progress,
                 },
                 Ok(()),
             )
@@ -673,20 +619,8 @@ mod tests {
         let fs = super::super::test_support::MockFileSystem::new();
         fs.fail_open_file_sync("injected open fd sync failure");
         let downloader = super::super::test_support::mock_downloader(fs);
-        let tracker = super::super::resume_tracker::ResumeTracker::new(
-            node.size(),
-            *node.condensed_mac().unwrap(),
-            &vec![None; mega::mega_chunk_boundaries(node.size()).len()],
-        );
-        let sidecar_writer = super::super::sidecar_writer::LazySidecarWriter::new(
-            sidecar_path.clone(),
-            part_path.clone(),
-        )
-        .unwrap();
-        let chunk_verified =
-            super::super::callbacks::ChunkVerifiedState::new(tracker, sidecar_writer);
-        let progress: Arc<dyn super::super::callbacks::DownloadProgress> =
-            Arc::new(super::super::callbacks::NoProgress);
+        let chunk_verified = make_chunk_verified(node, part_path, sidecar_path.clone());
+        let progress = super::super::callbacks::NoProgress;
         let stats = DownloadStatsTracker::new(node.size());
         let target = super::super::path::ResolvedOutputTarget::direct(&output);
 
@@ -699,7 +633,7 @@ mod tests {
                     reused_bytes: 0,
                     stats: &stats,
                     chunk_verified: &chunk_verified,
-                    progress: progress.as_ref(),
+                    progress: &progress,
                 },
                 Err(Error::Download("temporary failure".to_string())),
             )

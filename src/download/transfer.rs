@@ -62,7 +62,7 @@ impl<F: FileSystem> Downloader<F> {
         let target = self.resolve_output_target(path)?;
         if let Some(stats) = self
             .complete_existing_file(node, &target, progress.as_ref())
-            .await?
+            .await
         {
             return Ok(stats);
         }

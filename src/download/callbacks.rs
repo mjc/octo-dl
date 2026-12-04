@@ -125,10 +125,7 @@ impl ChunkVerifiedState {
 
     pub(super) fn mark_verified(&self, index: u32, mac: [u8; 16]) {
         let snapshot = {
-            let mut guard = self
-                .tracker
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = super::sidecar_writer::lock_unpoisoned(&self.tracker);
             guard
                 .mark_verified(index, mac)
                 .then(|| (guard.next_generation(), guard.snapshot()))
@@ -143,19 +140,13 @@ impl ChunkVerifiedState {
         &self,
         shutdown: SidecarWriterShutdown,
     ) -> std::io::Result<()> {
-        match &shutdown {
-            SidecarWriterShutdown::Flush => {
-                let snapshot = {
-                    let guard = self
-                        .tracker
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    (guard.current_generation(), guard.snapshot())
-                };
-                self.sidecar_writer
-                    .persist_final_snapshot(snapshot.0, snapshot.1);
-            }
-            SidecarWriterShutdown::Abort => {}
+        if shutdown == SidecarWriterShutdown::Flush {
+            let snapshot = {
+                let guard = super::sidecar_writer::lock_unpoisoned(&self.tracker);
+                (guard.current_generation(), guard.snapshot())
+            };
+            self.sidecar_writer
+                .persist_final_snapshot(snapshot.0, snapshot.1);
         }
         self.sidecar_writer.finish(shutdown).await
     }

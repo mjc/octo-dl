@@ -10,7 +10,7 @@ use super::sidecar_store::{ResumeSidecar, save_sidecar_atomic_sync};
 #[cfg(test)]
 use super::sidecar_store::{SidecarFailureInjection, SidecarFailurePoint};
 
-fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -155,15 +155,12 @@ impl SidecarWriterWorker {
                         queue.pending.is_none() && !queue.finish_requested && !queue.abort_requested
                     })
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if guard.abort_requested {
-                    break;
-                }
-                if let Some(request) = guard.pending.take() {
-                    request
-                } else {
-                    // `finish_requested` is set and `pending` is empty.
-                    break;
-                }
+                (!guard.abort_requested)
+                    .then(|| guard.pending.take())
+                    .flatten()
+            };
+            let Some(request) = request else {
+                break;
             };
             #[cfg(test)]
             if let Err(error) = super::sidecar_store::inject_failure(
@@ -290,10 +287,7 @@ impl LazySidecarWriter {
     }
 
     pub(super) async fn finish(&self, shutdown: SidecarWriterShutdown) -> io::Result<()> {
-        let abort = match &shutdown {
-            SidecarWriterShutdown::Abort => true,
-            SidecarWriterShutdown::Flush => false,
-        };
+        let abort = shutdown == SidecarWriterShutdown::Abort;
         let exited_early = {
             let mut queue = lock_unpoisoned(&self.queue.0);
             let already_aborted = queue.abort_requested;
@@ -318,7 +312,7 @@ impl LazySidecarWriter {
         let worker = lock_unpoisoned(&self.worker).take();
         if let Some(worker) = worker {
             let joined = tokio::task::spawn_blocking(move || worker.join()).await;
-            if joined.is_err() || joined.is_ok_and(|result| result.is_err()) {
+            if !joined.is_ok_and(|result| result.is_ok()) {
                 record_first_failure(&self.failure, || {
                     io::Error::other("sidecar writer worker panicked")
                 });
@@ -355,6 +349,7 @@ pub(in crate::download) async fn wait_for_persist_event(events: PersistEventRx) 
     .expect("sidecar persist wait should not panic")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SidecarWriterShutdown {
     Flush,
     Abort,

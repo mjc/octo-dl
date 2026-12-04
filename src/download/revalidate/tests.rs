@@ -1,51 +1,13 @@
 use std::path::PathBuf;
 
-use super::super::resume_validation::{ResumeReuseSource, resume_validation_percent};
+use super::super::resume_validation::ResumeReuseSource;
 use super::super::sidecar_store::{
     ResumeSidecar, VerifiedChunkRecord, VerifiedChunks, save_sidecar_atomic,
 };
 use super::super::test_support::*;
 use super::super::verify::REVALIDATION_BUFFER_BYTES;
 use super::*;
-use crate::fs::{FileFingerprint, FileSystem, TokioFileSystem};
-
-fn fingerprint_with_allocated_bytes(len: u64, allocated_bytes: Option<u64>) -> FileFingerprint {
-    FileFingerprint {
-        len,
-        modified_ns: 123,
-        allocated_bytes,
-        dev: Some(7),
-        ino: Some(11),
-    }
-}
-
-mod property_tests {
-    use super::*;
-    use proptest::prelude::*;
-
-    proptest! {
-        #[test]
-        fn resume_validation_percent_clamps_checked_bytes(
-            checked_bytes in 0u64..2_000_000,
-            total_bytes in 1u64..1_000_001,
-        ) {
-            let expected = u64::try_from(
-                (u128::from(checked_bytes.min(total_bytes)) * 100) / u128::from(total_bytes),
-            )
-            .unwrap();
-            let actual = resume_validation_percent(checked_bytes, total_bytes);
-            prop_assert_eq!(actual, expected);
-            prop_assert!(actual <= 100);
-        }
-
-        #[test]
-        fn resume_validation_percent_is_zero_for_empty_total(
-            checked_bytes in any::<u64>(),
-        ) {
-            prop_assert_eq!(resume_validation_percent(checked_bytes, 0), 0);
-        }
-    }
-}
+use crate::fs::{FileSystem, TokioFileSystem};
 
 #[tokio::test]
 async fn revalidate_sidecar_without_part_fingerprint_recomputes_from_part() {

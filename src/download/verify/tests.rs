@@ -1,31 +1,10 @@
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 use super::super::NoProgress;
 use super::super::test_support::*;
 use super::*;
 use crate::config::DownloadConfig;
-
-#[derive(Default)]
-struct RecordingProgress {
-    total: AtomicU64,
-    network: AtomicU64,
-    max_delta: AtomicU64,
-    calls: AtomicUsize,
-}
-
-impl DownloadProgress for RecordingProgress {
-    fn on_progress(&self, _name: &str, delta: crate::core::ProgressDelta) {
-        self.total
-            .fetch_add(delta.total_bytes_delta(), Ordering::SeqCst);
-        self.network
-            .fetch_add(delta.network_bytes_delta, Ordering::SeqCst);
-        self.max_delta
-            .fetch_max(delta.total_bytes_delta(), Ordering::SeqCst);
-        self.calls.fetch_add(1, Ordering::SeqCst);
-    }
-}
 
 async fn expected_condensed_mac(data: &[u8]) -> [u8; 8] {
     mega::compute_condensed_mac(
@@ -161,11 +140,11 @@ async fn run_complete_existing_file_rejects_same_size_corrupt_final_file_test() 
     tokio::fs::create_dir_all(&harness.output_dir)
         .await
         .unwrap();
-    let output_path = harness.output_path(harness.fixture.file_name());
+    let output_path = harness.output_path(harness.fixture().file_name());
     let output_path_string = output_path.to_string_lossy().into_owned();
-    let progress: Arc<dyn DownloadProgress> = Arc::new(NoProgress);
+    let progress = NoProgress;
     let mut corrupt = vec![0u8; usize_from_u64(harness.node().size())];
-    harness.fixture.fill_plaintext(0, &mut corrupt);
+    harness.fixture().fill_plaintext(0, &mut corrupt);
     corrupt[0] ^= 0xff;
     tokio::fs::write(&output_path, &corrupt).await.unwrap();
 
@@ -174,9 +153,8 @@ async fn run_complete_existing_file_rejects_same_size_corrupt_final_file_test() 
         let target = ResolvedOutputTarget::direct(&output_path_string);
         harness
             .downloader
-            .complete_existing_file(node, &target, progress.as_ref())
+            .complete_existing_file(node, &target, &progress)
             .await
-            .unwrap()
     };
 
     assert!(
@@ -201,7 +179,7 @@ fn verify_completed_file_reads_under_download_root_not_cwd() {
         let harness = FakeMegaDownloadHarness::new(31, 300_000, config).await;
         let node = harness.node();
         let mut plaintext = vec![0u8; usize_from_u64(node.size())];
-        harness.fixture.fill_plaintext(0, &mut plaintext);
+        harness.fixture().fill_plaintext(0, &mut plaintext);
         let rooted_file = root_dir.path().join("nested").join("complete.bin");
         tokio::fs::create_dir_all(rooted_file.parent().unwrap())
             .await

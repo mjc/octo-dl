@@ -84,6 +84,11 @@ async fn revalidate_candidates_from_part_reports_start_and_trusts_matches() {
     let sidecar = sidecar_for_chunk(file_size, [9_u8; 8], first.index, mac);
     let progress = RecordingProgress::default();
 
+    let candidates = vec![TrustedResumeChunkCandidate {
+        index: usize_from_u32(first.index),
+        length: first.length,
+        expected_mac: mac,
+    }];
     let validation = revalidate_candidates_from_part(
         &fs,
         sidecar_validation_input(
@@ -92,11 +97,11 @@ async fn revalidate_candidates_from_part_reports_start_and_trusts_matches() {
             &sidecar,
             Some(("virtual.part", &progress)),
         ),
-        vec![TrustedResumeChunkCandidate {
-            index: usize_from_u32(first.index),
-            length: first.length,
-            expected_mac: mac,
-        }],
+        candidates,
+        ResumeValidation {
+            sidecar_loaded: true,
+            ..ResumeValidation::empty(boundaries.len())
+        },
         first.length,
         Some(first.length),
         None,
@@ -134,6 +139,10 @@ async fn revalidate_candidates_from_part_honors_pre_cancelled_token() {
             length: first.length,
             expected_mac: mac,
         }],
+        ResumeValidation {
+            sidecar_loaded: true,
+            ..ResumeValidation::empty(boundaries.len())
+        },
         first.length,
         Some(first.length),
         Some(&token),
@@ -164,6 +173,10 @@ async fn revalidate_candidates_from_part_ignores_out_of_range_candidate_indexes(
             length: first.length,
             expected_mac: mac,
         }],
+        ResumeValidation {
+            sidecar_loaded: true,
+            ..ResumeValidation::empty(boundaries.len())
+        },
         first.length,
         Some(first.length),
         None,
@@ -225,6 +238,10 @@ async fn revalidate_candidates_from_part_reads_open_file_and_emits_live_progress
                 expected_mac: wrong_second_mac,
             },
         ],
+        ResumeValidation {
+            sidecar_loaded: true,
+            ..ResumeValidation::empty(boundaries.len())
+        },
         file_size,
         Some(file_size),
         None,
@@ -302,6 +319,10 @@ async fn revalidate_candidates_from_part_cancels_mid_open_file_loop() {
         &fs,
         input,
         candidates,
+        ResumeValidation {
+            sidecar_loaded: true,
+            ..ResumeValidation::empty(boundaries.len())
+        },
         file_size,
         Some(file_size),
         Some(&token),

@@ -20,14 +20,15 @@ impl ResumeTracker {
         chunk_macs: &[Option<[u8; 16]>],
     ) -> Self {
         let chunk_count = chunk_macs.len();
-        let mut verified = BTreeMap::new();
-        for (position, mac) in chunk_macs.iter().enumerate() {
-            let Some(&mac) = mac.as_ref() else {
-                continue;
-            };
-            let index = u32::try_from(position).expect("verified chunk index fits in u32");
-            verified.insert(index, mac);
-        }
+        let verified = chunk_macs
+            .iter()
+            .enumerate()
+            .filter_map(|(position, mac)| {
+                let mac = (*mac)?;
+                let index = u32::try_from(position).expect("verified chunk index fits in u32");
+                Some((index, mac))
+            })
+            .collect();
         Self {
             file_size,
             expected_condensed_mac,
@@ -41,11 +42,7 @@ impl ResumeTracker {
         if (index as usize) >= self.chunk_count {
             return false;
         }
-        if self.verified.get(&index) == Some(&mac) {
-            return false;
-        }
-        self.verified.insert(index, mac);
-        true
+        self.verified.insert(index, mac) != Some(mac)
     }
 
     pub(super) const fn next_generation(&mut self) -> SidecarGeneration {

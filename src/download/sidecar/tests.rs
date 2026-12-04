@@ -1,3 +1,4 @@
+use super::super::resume_validation::CURRENT_RESUME_SIDECAR_VERSION;
 use super::super::sidecar_store::{
     ResumeSidecar, VerifiedChunkRecord, load_sidecar, save_sidecar_atomic,
 };

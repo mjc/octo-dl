@@ -27,7 +27,7 @@ impl ResumeReverifyHarness {
     async fn new(seed: u64, config: DownloadConfig) -> Self {
         let base = FakeMegaDownloadHarness::new(seed, 300_000, config).await;
         tokio::fs::create_dir_all(&base.output_dir).await.unwrap();
-        let output_path = base.output_path(base.fixture.file_name());
+        let output_path = base.output_path(base.fixture().file_name());
         let output_path_string = output_path.to_string_lossy().into_owned();
         let part_path = part_path(&output_path_string);
         let sidecar_path = sidecar_path(&output_path_string);

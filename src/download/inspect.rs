@@ -62,13 +62,10 @@ pub fn classify_observed_local_file(
 
     if let Some(part_size) = observed.part_size {
         let verified_resume_bytes = observed.resume_sidecar_bytes.unwrap_or(0);
-        let baseline_partial_bytes = observed.part_allocated_bytes.unwrap_or_else(|| {
-            if observed.resume_sidecar_bytes.is_some() {
-                verified_resume_bytes
-            } else {
-                part_size
-            }
-        });
+        let baseline_partial_bytes = observed
+            .part_allocated_bytes
+            .or(observed.resume_sidecar_bytes)
+            .unwrap_or(part_size);
         let existing_partial_bytes = baseline_partial_bytes
             .max(verified_resume_bytes)
             .min(part_size)
@@ -96,7 +93,7 @@ async fn probe_part_metadata<F: FileSystem>(
 
 pub(super) async fn inspect_local_file<F: FileSystem>(
     fs: &F,
-    target: &ResolvedOutputTarget,
+    target: &ResolvedOutputTarget<'_>,
     expected_size: u64,
     force_overwrite: bool,
 ) -> InspectedLocalFile {

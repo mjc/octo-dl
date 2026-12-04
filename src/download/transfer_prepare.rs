@@ -39,7 +39,7 @@ impl<F: FileSystem> Downloader<F> {
     pub(super) async fn prepare_transfer_resume(
         &self,
         node: &mega::Node,
-        target: &ResolvedOutputTarget,
+        target: &ResolvedOutputTarget<'_>,
         progress: &Arc<dyn DownloadProgress>,
         cancellation_token: Option<&CancellationToken>,
     ) -> Result<OwnedValidatedResume> {
@@ -154,7 +154,7 @@ mod tests {
             tokio::fs::create_dir_all(&harness.output_dir)
                 .await
                 .unwrap();
-            let output_path = harness.output_path(harness.fixture.file_name());
+            let output_path = harness.output_path(harness.fixture().file_name());
             let output_path_string = output_path.to_string_lossy().into_owned();
             let part_path = part_path(&output_path_string);
             let sidecar_path = sidecar_path(&output_path_string);
@@ -206,7 +206,7 @@ mod tests {
             tokio::fs::create_dir_all(&harness.output_dir)
                 .await
                 .unwrap();
-            let output_path = harness.output_path(harness.fixture.file_name());
+            let output_path = harness.output_path(harness.fixture().file_name());
             let output_path_string = output_path.to_string_lossy().into_owned();
             let part_path = part_path(&output_path_string);
             let sidecar_path = sidecar_path(&output_path_string);
@@ -263,7 +263,7 @@ mod tests {
             tokio::fs::create_dir_all(&harness.output_dir)
                 .await
                 .unwrap();
-            let output_path = harness.output_path(harness.fixture.file_name());
+            let output_path = harness.output_path(harness.fixture().file_name());
             let output_path_string = output_path.to_string_lossy().into_owned();
             let part_path = part_path(&output_path_string);
             let sidecar_path = sidecar_path(&output_path_string);
@@ -322,7 +322,7 @@ mod tests {
             tokio::fs::create_dir_all(&harness.output_dir)
                 .await
                 .unwrap();
-            let output_path = harness.output_path(harness.fixture.file_name());
+            let output_path = harness.output_path(harness.fixture().file_name());
             let output_path_string = output_path.to_string_lossy().into_owned();
             let part_path = part_path(&output_path_string);
             let sidecar_path = sidecar_path(&output_path_string);
@@ -459,7 +459,7 @@ mod tests {
             tokio::fs::create_dir_all(&harness.output_dir)
                 .await
                 .unwrap();
-            let output_path = harness.output_path(harness.fixture.file_name());
+            let output_path = harness.output_path(harness.fixture().file_name());
             let output_path_string = output_path.to_string_lossy().into_owned();
             let part_path = part_path(&output_path_string);
             let sidecar_path = sidecar_path(&output_path_string);

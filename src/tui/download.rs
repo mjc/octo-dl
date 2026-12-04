@@ -1247,7 +1247,7 @@ async fn collect_verification_items(
             .collect_and_inspect_batch(
                 vec![pure],
                 crate::download::CollisionPolicy::DeduplicateAndRename,
-                &progress,
+                progress.as_ref(),
             )
             .await
             .expect("deduplicate-and-rename collision policy never fails")
@@ -1707,7 +1707,7 @@ async fn collect_batch(
     .expect("deduplicate-and-rename collision policy never fails");
     let progress = collection_progress(event_tx, node_sets, &resolved_sources);
     let inspected_sources = downloader
-        .inspect_resolved_sources(resolved_sources, &progress)
+        .inspect_resolved_sources(resolved_sources, progress.as_ref())
         .await;
 
     let mut queued_items = Vec::new();

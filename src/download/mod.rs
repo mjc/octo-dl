@@ -52,13 +52,15 @@ pub(crate) fn trim_allocator() {
 pub(crate) const fn trim_allocator() {}
 
 pub use self::callbacks::{DownloadProgress, NoProgress};
-#[cfg(any(feature = "cli", test))]
+#[cfg(test)]
 pub(crate) use self::collect::validate_distinct_output_owners;
 pub use self::collect::{
     CollectedFiles, DownloadItem, OwnedDownloadItem, infer_package_display_name, infer_package_id,
 };
 #[cfg(any(feature = "cli", feature = "tui", test))]
-pub(crate) use self::collect::{CollisionPolicy, OutputPathCollision, collect_pure_source};
+pub(crate) use self::collect::{
+    CollisionPolicy, InspectedSource, OutputPathCollision, collect_pure_source,
+};
 #[cfg(any(feature = "tui", test))]
 pub(crate) use self::collect::{
     InspectedCandidate, PureCollectedCandidate, PureCollectedSource, ResolvedCollectedSource,

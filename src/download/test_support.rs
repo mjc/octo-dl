@@ -22,6 +22,9 @@ pub(super) struct MockFileSystem {
     files: Mutex<HashMap<PathBuf, u64>>,
     file_bytes: Mutex<HashMap<PathBuf, Vec<u8>>>,
     fingerprints: Mutex<HashMap<PathBuf, FileFingerprint>>,
+    exists_calls: Mutex<Vec<PathBuf>>,
+    size_calls: Mutex<Vec<PathBuf>>,
+    fingerprint_calls: Mutex<Vec<PathBuf>>,
     directory_sync_error: Mutex<Option<String>>,
     open_file_sync_error: Mutex<Option<String>>,
     open_file_sync_calls: std::sync::atomic::AtomicUsize,
@@ -35,6 +38,9 @@ impl MockFileSystem {
             files: Mutex::new(HashMap::new()),
             file_bytes: Mutex::new(HashMap::new()),
             fingerprints: Mutex::new(HashMap::new()),
+            exists_calls: Mutex::new(Vec::new()),
+            size_calls: Mutex::new(Vec::new()),
+            fingerprint_calls: Mutex::new(Vec::new()),
             directory_sync_error: Mutex::new(None),
             open_file_sync_error: Mutex::new(None),
             open_file_sync_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -71,6 +77,28 @@ impl MockFileSystem {
         *self.open_file_sync_error.lock().unwrap() = Some(message.into());
     }
 
+    pub(super) fn exists_calls(&self) -> Vec<PathBuf> {
+        self.exists_calls.lock().unwrap().clone()
+    }
+
+    pub(super) fn size_calls(&self) -> Vec<PathBuf> {
+        self.size_calls.lock().unwrap().clone()
+    }
+
+    pub(super) fn fingerprint_calls(&self) -> Vec<PathBuf> {
+        self.fingerprint_calls.lock().unwrap().clone()
+    }
+
+    pub(super) fn total_probe_count(&self) -> usize {
+        self.exists_calls.lock().unwrap().len()
+            + self.size_calls.lock().unwrap().len()
+            + self.fingerprint_calls.lock().unwrap().len()
+    }
+
+    pub(super) fn has_size_probe(&self, path: &Path) -> bool {
+        self.size_calls.lock().unwrap().iter().any(|p| p == path)
+    }
+
     pub(super) fn open_file_sync_call_count(&self) -> usize {
         self.open_file_sync_calls
             .load(std::sync::atomic::Ordering::SeqCst)
@@ -88,10 +116,12 @@ impl MockFileSystem {
 
 impl FileSystem for MockFileSystem {
     fn file_exists(&self, path: &Path) -> impl Future<Output = bool> + Send {
+        self.exists_calls.lock().unwrap().push(path.to_path_buf());
         std::future::ready(self.files.lock().unwrap().contains_key(path))
     }
 
     fn file_size(&self, path: &Path) -> impl Future<Output = Option<u64>> + Send {
+        self.size_calls.lock().unwrap().push(path.to_path_buf());
         std::future::ready(self.files.lock().unwrap().get(path).copied())
     }
 
@@ -99,6 +129,10 @@ impl FileSystem for MockFileSystem {
         &self,
         path: &Path,
     ) -> impl Future<Output = Option<FileFingerprint>> + Send {
+        self.fingerprint_calls
+            .lock()
+            .unwrap()
+            .push(path.to_path_buf());
         std::future::ready(self.fingerprints.lock().unwrap().get(path).copied())
     }
 
@@ -279,7 +313,6 @@ impl TestDownloadPaths {
 
 pub(super) struct FakeMegaDownloadHarness {
     _temp: tempfile::TempDir,
-    pub(super) fixture: FakeMegaFixture,
     pub(super) server: FakeMegaServer,
     pub(super) downloader: Downloader<TokioFileSystem>,
     pub(super) nodes: mega::Nodes,
@@ -314,19 +347,18 @@ impl FakeMegaDownloadHarness {
         let fixture = create_fake_mega_fixture(&fixture_dir, "payload.bin", file_size, seed)
             .await
             .unwrap();
-        let server = FakeMegaServer::spawn(fixture.clone(), 1).unwrap();
+        let server = FakeMegaServer::spawn(fixture, 1).unwrap();
         let client = mega::Client::builder()
             .origin(server.origin().clone())
             .build(mega::http_client_builder().unwrap().build().unwrap())
             .unwrap();
         let nodes = client
-            .fetch_public_nodes(&fixture.public_url())
+            .fetch_public_nodes(&server.fixture().public_url())
             .await
             .unwrap();
         let downloader = Downloader::new(client, config);
         Self {
             _temp: temp,
-            fixture,
             server,
             downloader,
             nodes,
@@ -334,9 +366,13 @@ impl FakeMegaDownloadHarness {
         }
     }
 
+    pub(super) fn fixture(&self) -> &FakeMegaFixture {
+        self.server.fixture()
+    }
+
     pub(super) fn node(&self) -> &mega::Node {
         self.nodes
-            .get_node_by_handle(self.fixture.handle())
+            .get_node_by_handle(self.fixture().handle())
             .unwrap()
     }
 
@@ -364,7 +400,7 @@ pub(super) async fn seed_first_verified_chunk(
     let boundary = mega::mega_chunk_boundaries(node.size())[0];
     let mut plaintext = vec![0u8; usize_from_u64(boundary.length)];
     harness
-        .fixture
+        .fixture()
         .fill_plaintext(boundary.offset, &mut plaintext);
     tokio::fs::write(part_path, &plaintext).await.unwrap();
 

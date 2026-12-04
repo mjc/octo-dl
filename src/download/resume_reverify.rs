@@ -83,10 +83,7 @@ async fn persist_revalidated_sidecar<F: FileSystem>(
     expected_condensed_mac: [u8; 8],
     validation: &ResumeValidation,
 ) -> Result<()> {
-    let part_fingerprint = match part_file {
-        Some(file) => fs.fingerprint_open_file(file).await,
-        None => fs.file_fingerprint(part_path).await,
-    };
+    let part_fingerprint = super::revalidate::fingerprint_part(fs, part_path, part_file).await;
     let snapshot = ResumeSidecar {
         version: CURRENT_RESUME_SIDECAR_VERSION,
         file_size,

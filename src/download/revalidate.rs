@@ -1,8 +1,10 @@
+use std::path::Path;
+
 use tokio_util::sync::CancellationToken;
 
 use crate::core::ProgressDelta;
 use crate::error::{Error, Result};
-use crate::fs::FileSystem;
+use crate::fs::{FileFingerprint, FileSystem};
 
 use super::callbacks::DownloadProgress;
 use super::downloader::Downloader;
@@ -24,7 +26,7 @@ impl<F: FileSystem> Downloader<F> {
         &self,
         node: &mega::Node,
         boundaries: &[mega::MegaChunk],
-        target: &ResolvedOutputTarget,
+        target: &ResolvedOutputTarget<'_>,
         part_file: Option<&tokio::fs::File>,
         expected_condensed_mac: [u8; 8],
         progress: Option<(&str, &dyn DownloadProgress)>,
@@ -121,11 +123,7 @@ impl<F: FileSystem> Downloader<F> {
             .part_fingerprint
             .filter(|fingerprint| resume_fingerprint_is_complete(*fingerprint));
         let fast_trusted = if let Some(expected_fingerprint) = expected_fingerprint {
-            let actual_fingerprint = match input.part_file {
-                Some(file) => self.fs.fingerprint_open_file(file).await,
-                None => self.fs.file_fingerprint(input.part_path).await,
-            };
-            match actual_fingerprint {
+            match fingerprint_part(&self.fs, input.part_path, input.part_file).await {
                 Some(actual_fingerprint)
                     if resume_fingerprint_matches(expected_fingerprint, actual_fingerprint) =>
                 {
@@ -178,11 +176,23 @@ impl<F: FileSystem> Downloader<F> {
             &self.fs,
             input,
             candidates,
+            validation,
             trusted_candidate_bytes,
             expected_fingerprint.and_then(|fingerprint| fingerprint.allocated_bytes),
             cancellation_token,
         )
         .await
+    }
+}
+
+pub(super) async fn fingerprint_part<F: FileSystem>(
+    fs: &F,
+    part_path: &Path,
+    part_file: Option<&tokio::fs::File>,
+) -> Option<FileFingerprint> {
+    match part_file {
+        Some(file) => fs.fingerprint_open_file(file).await,
+        None => fs.file_fingerprint(part_path).await,
     }
 }
 

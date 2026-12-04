@@ -238,11 +238,11 @@ pub(super) async fn revalidate_candidate_from_part<F: FileSystem>(
         }
         let read_len = revalidation_buffer_len(end - offset);
         let read_buffer = &mut buffer[..read_len];
-        let read_result = match input.part_file {
-            Some(file) => fs.read_exact_at_open_file(file, offset, read_buffer).await,
-            None => fs.read_exact_at(input.part_path, offset, read_buffer).await,
-        };
-        if read_result.is_err() {
+        if fs
+            .read_exact_at(input.part_path, offset, read_buffer)
+            .await
+            .is_err()
+        {
             return Ok(false);
         }
         mac.update(read_buffer);
@@ -293,14 +293,11 @@ pub(super) async fn revalidate_candidates_from_part<F: FileSystem>(
     fs: &F,
     input: SidecarValidationInput<'_>,
     candidates: Vec<TrustedResumeChunkCandidate>,
+    validation: ResumeValidation,
     trusted_candidate_bytes: u64,
     allocated_bytes: Option<u64>,
     cancellation_token: Option<&CancellationToken>,
 ) -> Result<ResumeValidation> {
-    let validation = ResumeValidation {
-        sidecar_loaded: true,
-        ..ResumeValidation::empty(input.boundaries.len())
-    };
     if cancellation_token.is_some_and(CancellationToken::is_cancelled) {
         return Err(Error::Cancelled);
     }

@@ -1,4 +1,6 @@
+use std::borrow::Cow;
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::config::DownloadConfig;
@@ -14,7 +16,7 @@ use super::collect::{
 };
 use super::inspect::{InspectedLocalFile, inspect_local_file as inspect_local_file_with_fs};
 use super::path::{
-    DownloadRoot, RelativeOutputPath, ResolvedOutputTarget, has_reserved_artifact_name,
+    ResolvedOutputTarget, has_reserved_artifact_name, resolve_output_path_under_root,
 };
 
 /// Fetches public-link metadata with a fresh anonymous MEGA client.
@@ -59,29 +61,31 @@ impl<F: FileSystem> Downloader<F> {
 
     /// Validates an output path and resolves its direct filesystem target in a
     /// single pass without allowing it to escape the configured download root.
-    pub(super) fn resolve_output_target(&self, path: &str) -> Result<ResolvedOutputTarget> {
-        let output_path = std::path::Path::new(path);
-        if has_reserved_artifact_name(output_path) {
-            return Err(Error::Download(
-                "output path uses a reserved download artifact name".into(),
-            ));
-        }
+    pub(super) fn resolve_output_target<'a>(
+        &self,
+        path: &'a str,
+    ) -> Result<ResolvedOutputTarget<'a>> {
+        let output_path = Path::new(path);
         let direct_path = match self.config.path.as_deref() {
-            None => output_path.to_path_buf(),
+            None => {
+                if has_reserved_artifact_name(output_path) {
+                    return Err(Error::Download(
+                        "output path uses a reserved download artifact name".into(),
+                    ));
+                }
+                Cow::Borrowed(output_path)
+            }
             Some(root) => {
-                let root = DownloadRoot::new(std::path::Path::new(root))
-                    .map_err(|message| Error::Download(message.into()))?;
-                let output = RelativeOutputPath::new(output_path)
-                    .map_err(|message| Error::Download(message.into()))?;
-                root.resolve_absolute(&output).map_err(|error| {
-                    if error.kind() == io::ErrorKind::PermissionDenied {
-                        Error::Download(
-                            "output path resolves outside the configured download root".into(),
-                        )
-                    } else {
-                        Error::Download(error.to_string())
-                    }
-                })?
+                let resolved =
+                    resolve_output_path_under_root(Path::new(root), path).map_err(|error| {
+                        let message = if error.kind() == io::ErrorKind::PermissionDenied {
+                            "output path resolves outside the configured download root".to_string()
+                        } else {
+                            error.to_string()
+                        };
+                        Error::Download(message)
+                    })?;
+                Cow::Owned(resolved)
             }
         };
         Ok(ResolvedOutputTarget::from_direct_path(path, direct_path))
@@ -113,7 +117,7 @@ impl<F: FileSystem> Downloader<F> {
     /// Classifies a file's current status on disk for an already-resolved target.
     pub(super) async fn inspect_local_file_target(
         &self,
-        target: &ResolvedOutputTarget,
+        target: &ResolvedOutputTarget<'_>,
         expected_size: u64,
     ) -> InspectedLocalFile {
         inspect_local_file_with_fs(&self.fs, target, expected_size, self.config.force_overwrite)
@@ -139,7 +143,7 @@ impl<F: FileSystem> Downloader<F> {
         nodes: &'a mega::Nodes,
         progress: &Arc<dyn DownloadProgress>,
     ) -> CollectedFiles<'a> {
-        collect_files_with_downloader(self, nodes, progress).await
+        collect_files_with_downloader(self, nodes, progress.as_ref()).await
     }
 
     /// Inspects post-collision package sources against the local filesystem.
@@ -147,7 +151,7 @@ impl<F: FileSystem> Downloader<F> {
     pub(crate) async fn inspect_resolved_sources<'a, M>(
         &self,
         sources: Vec<ResolvedCollectedSource<'a, M>>,
-        progress: &Arc<dyn DownloadProgress>,
+        progress: &dyn DownloadProgress,
     ) -> Vec<InspectedSource<'a, M>> {
         inspect_resolved_sources_with_downloader(self, sources, progress).await
     }
@@ -159,7 +163,7 @@ impl<F: FileSystem> Downloader<F> {
         &self,
         sources: Vec<PureCollectedSource<'a, M>>,
         policy: CollisionPolicy,
-        progress: &Arc<dyn DownloadProgress>,
+        progress: &dyn DownloadProgress,
     ) -> std::result::Result<Vec<InspectedSource<'a, M>>, super::OutputPathCollision> {
         let resolved = resolve_source_collisions(policy, sources)?;
         Ok(self.inspect_resolved_sources(resolved, progress).await)

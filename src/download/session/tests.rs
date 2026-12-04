@@ -31,7 +31,7 @@ async fn download_all_aggregates_successful_download_stats() {
     .await;
     let progress: Arc<dyn DownloadProgress> = Arc::new(NoProgress);
     let output_path =
-        harness.output_path(std::path::Path::new("nested").join(harness.fixture.file_name()));
+        harness.output_path(std::path::Path::new("nested").join(harness.fixture().file_name()));
     let output_path_string = output_path.to_string_lossy().into_owned();
     let total_bytes;
     let stats = {
@@ -70,7 +70,7 @@ async fn download_all_owned_aggregates_successful_download_stats() {
     .await;
     let progress: Arc<dyn DownloadProgress> = Arc::new(NoProgress);
     let output_path =
-        harness.output_path(std::path::Path::new("owned").join(harness.fixture.file_name()));
+        harness.output_path(std::path::Path::new("owned").join(harness.fixture().file_name()));
     let output_path_string = output_path.to_string_lossy().into_owned();
     let (node, total_bytes) = {
         let node = harness.node();
