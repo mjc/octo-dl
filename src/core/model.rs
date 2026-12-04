@@ -769,6 +769,23 @@ impl DownloadState {
         }
     }
 
+    /// Returns whether a tracked URL has files that still need work.
+    /// URLs without files remain eligible for discovery or resume.
+    #[must_use]
+    pub fn url_has_remaining_work(&self, url: &str) -> bool {
+        let mut saw_file_for_url = false;
+        for file in self.files.values() {
+            if file.source_url != url {
+                continue;
+            }
+            saw_file_for_url = true;
+            if !file.lifecycle.is_terminal() {
+                return true;
+            }
+        }
+        !saw_file_for_url
+    }
+
     pub fn remove_url<Q>(&mut self, url: &Q) -> Option<TrackedUrlState>
     where
         UrlId: std::borrow::Borrow<Q>,

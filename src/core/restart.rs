@@ -41,21 +41,7 @@ impl RestartSnapshot {
         self.state
             .urls
             .keys()
-            .filter(|url| {
-                let mut saw_file_for_url = false;
-                let mut has_remaining = false;
-                for file in self.state.files.values() {
-                    if file.source_url != **url {
-                        continue;
-                    }
-                    saw_file_for_url = true;
-                    if !file.lifecycle.is_terminal() {
-                        has_remaining = true;
-                        break;
-                    }
-                }
-                !saw_file_for_url || has_remaining
-            })
+            .filter(|url| self.state.url_has_remaining_work(url))
             .cloned()
             .collect()
     }

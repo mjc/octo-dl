@@ -513,17 +513,7 @@ impl App {
     }
 
     fn url_has_remaining_work(&self, url: &str) -> bool {
-        let mut saw_file_for_url = false;
-        for file in self.core_state.files.values() {
-            if file.source_url != url {
-                continue;
-            }
-            saw_file_for_url = true;
-            if !file.lifecycle.is_terminal() {
-                return true;
-            }
-        }
-        !saw_file_for_url
+        self.core_state.url_has_remaining_work(url)
     }
 
     pub(crate) fn has_tracked_url(&self, url: &str) -> bool {
