@@ -6,7 +6,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::widgets::{Block, Borders, ListState};
+use ratatui::widgets::ListState;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
@@ -21,13 +21,18 @@ pub(in crate::tui) use snapshot::record_package_stats_call;
 #[cfg(test)]
 use snapshot::{core_package_stats_call_count, reset_core_package_stats_call_count};
 
+pub(in crate::tui) const NARROW_WIDTH_THRESHOLD: u16 = 80;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct DashboardLayout {
+    pub(super) header: Rect,
+    pub(super) header_rule: Rect,
     pub(super) progress: Rect,
     pub(super) list: Rect,
-    pub(super) list_inner: Rect,
+    pub(super) footer_rule: Rect,
     pub(super) status: Rect,
     pub(super) controls: Rect,
+    pub(super) narrow: bool,
 }
 
 impl DashboardLayout {
@@ -39,35 +44,90 @@ impl DashboardLayout {
         row_count: usize,
     ) -> Option<usize> {
         if row_count == 0
-            || column < self.list_inner.x
-            || column >= self.list_inner.x.saturating_add(self.list_inner.width)
-            || row < self.list_inner.y
-            || row >= self.list_inner.y.saturating_add(self.list_inner.height)
+            || column < self.list.x
+            || column >= self.list.x.saturating_add(self.list.width)
+            || row < self.list.y
+            || row >= self.list.y.saturating_add(self.list.height)
         {
             return None;
         }
-        let index = offset.saturating_add(usize::from(row - self.list_inner.y));
+        let index = offset.saturating_add(usize::from(row - self.list.y));
         (index < row_count).then_some(index)
     }
 }
 
 pub(super) fn dashboard_layout(area: Rect) -> DashboardLayout {
-    let inner = Block::default().borders(Borders::ALL).inner(area);
+    dashboard_layout_with_prompt(area, false)
+}
+
+pub(super) fn dashboard_layout_with_prompt(area: Rect, url_prompt_active: bool) -> DashboardLayout {
+    if area.width == 0 || area.height == 0 {
+        return DashboardLayout {
+            header: Rect::default(),
+            header_rule: Rect::default(),
+            progress: Rect::default(),
+            list: Rect::default(),
+            footer_rule: Rect::default(),
+            status: Rect::default(),
+            controls: Rect::default(),
+            narrow: area.width <= NARROW_WIDTH_THRESHOLD,
+        };
+    }
+
+    let progress_height = if url_prompt_active {
+        3
+    } else {
+        u16::from(area.height >= 4)
+    };
+    let header_rule_height = u16::from(area.height >= 7);
+    let footer_rule_height = u16::from(area.height >= 8);
+    let status_height = u16::from(area.height >= 5);
     let panels = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3),
-            Constraint::Min(5),
             Constraint::Length(1),
+            Constraint::Length(header_rule_height),
+            Constraint::Length(progress_height),
+            Constraint::Min(1),
+            Constraint::Length(footer_rule_height),
+            Constraint::Length(status_height),
             Constraint::Length(1),
         ])
-        .split(inner);
+        .split(area);
     DashboardLayout {
-        progress: panels[0],
-        list: panels[1],
-        list_inner: Block::default().borders(Borders::ALL).inner(panels[1]),
-        status: panels[2],
-        controls: panels[3],
+        header: panels[0],
+        header_rule: panels[1],
+        progress: panels[2],
+        list: panels[3],
+        footer_rule: panels[4],
+        status: panels[5],
+        controls: panels[6],
+        narrow: area.width <= NARROW_WIDTH_THRESHOLD,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    #[default]
+    Mega,
+}
+
+impl SourceKind {
+    #[expect(dead_code, reason = "Rendered in queue table columns")]
+    #[must_use]
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Mega => "MEGA",
+        }
+    }
+
+    #[expect(dead_code, reason = "Rendered in compact narrow queue columns")]
+    #[must_use]
+    pub const fn compact_badge(self) -> &'static str {
+        match self {
+            Self::Mega => "M",
+        }
     }
 }
 
@@ -107,14 +167,17 @@ impl DashboardRow {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DashboardFileStatus {
+    #[default]
     Queued,
     Downloading,
     Verifying,
     Complete,
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 impl DashboardFileStatus {
@@ -127,7 +190,7 @@ impl DashboardFileStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DashboardPackageRow {
     pub id: String,
     pub source_url: String,
@@ -144,9 +207,11 @@ pub struct DashboardPackageRow {
     pub folder_label: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
+    pub source_kind: SourceKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DashboardFileRow {
     pub id: String,
     pub package_id: Option<String>,
@@ -157,6 +222,10 @@ pub struct DashboardFileRow {
     pub status: DashboardFileStatus,
     #[serde(default)]
     pub package_label: Option<String>,
+    #[serde(default)]
+    pub source_kind: SourceKind,
+    #[serde(default)]
+    pub destination: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +292,8 @@ pub struct DownloadDashboardState {
     pub totals: DashboardTotals,
     pub metrics: DashboardMetrics,
     pub config: DownloadConfig,
+    #[serde(default)]
+    pub download_dir: String,
 }
 
 impl DownloadDashboardState {
@@ -246,6 +317,7 @@ impl DownloadDashboardState {
             totals: DashboardTotals::empty(),
             metrics: DashboardMetrics::empty(api_port),
             config: DownloadConfig::default(),
+            download_dir: String::new(),
         }
     }
 }

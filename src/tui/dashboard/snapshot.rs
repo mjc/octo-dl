@@ -1,12 +1,13 @@
 use super::{
     DashboardFileRow, DashboardFileStatus, DashboardMetrics, DashboardPackageRow, DashboardRow,
-    DashboardTotals, DashboardUiMode, DownloadDashboardState, TargetIndex,
+    DashboardTotals, DashboardUiMode, DownloadDashboardState, SourceKind, TargetIndex,
 };
 use crate::core::PackageStatus;
 use crate::format::percent;
 use crate::tui::app::{App, VisibleFileRef, VisibleFileStatusRef};
 use crate::tui::package_stats::PackageDisplayStats;
 use crate::tui::visible::TuiRow;
+use crate::url::redact_mega_url_keys;
 
 #[cfg(test)]
 thread_local! {
@@ -62,7 +63,7 @@ fn build_package_rows(app: &App) -> Vec<DashboardPackageRow> {
             let expanded = app.is_package_expanded(&package.id, package.status().is_failed());
             Some(DashboardPackageRow {
                 id: package.id.to_string(),
-                source_url: stats.source_url.to_owned(),
+                source_url: redact_mega_url_keys(stats.source_url).into_owned(),
                 display_name: package.display_name.clone(),
                 status: package_status,
                 file_ids: files
@@ -77,6 +78,7 @@ fn build_package_rows(app: &App) -> Vec<DashboardPackageRow> {
                 expanded,
                 folder_label: stats.folder_label().map(str::to_owned),
                 error: package.error.clone(),
+                source_kind: SourceKind::Mega,
             })
         })
         .collect()
@@ -120,11 +122,23 @@ impl App {
         ui_mode: DashboardUiMode,
     ) -> DownloadDashboardState {
         let packages = build_package_rows(self);
+        let download_dir = self
+            .config
+            .config
+            .path
+            .as_ref()
+            .map_or_else(|| ".".to_string(), |path| path.as_str().to_owned());
         let mut files = Vec::with_capacity(self.visible_file_count());
         for file in self.iter_visible_files() {
-            let package_id = match file {
-                VisibleFileRef::Core(core_file) => Some(core_file.package_id.to_string()),
-                VisibleFileRef::Overlay(overlay) => overlay.source_url().map(str::to_owned),
+            let (package_id, destination) = match file {
+                VisibleFileRef::Core(core_file) => (
+                    Some(core_file.package_id.to_string()),
+                    Some(core_file.path.clone()),
+                ),
+                VisibleFileRef::Overlay(overlay) => (
+                    overlay.source_url().map(str::to_owned),
+                    Some(overlay.file().name.clone()),
+                ),
             };
             files.push(DashboardFileRow {
                 id: file.id().as_str().to_owned(),
@@ -135,6 +149,8 @@ impl App {
                 speed: self.file_speed(file.id()),
                 status: file_status(self, file),
                 package_label: package_label_for_file_ref(self, file).map(str::to_owned),
+                source_kind: SourceKind::Mega,
+                destination,
             });
         }
         let rows = self
@@ -172,6 +188,7 @@ impl App {
                 api_port: self.active_api_port(),
             },
             config: self.config.config.clone(),
+            download_dir,
         }
     }
 

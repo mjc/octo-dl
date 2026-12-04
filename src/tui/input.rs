@@ -84,14 +84,14 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent, terminal_area: Rect) -> bool {
     }
 
     let layout = dashboard_layout(terminal_area);
-    let list_inner = layout.list_inner;
+    let list_area = layout.list;
     let pointer = ratatui::layout::Position::new(mouse.column, mouse.row);
     match mouse.kind {
-        MouseEventKind::ScrollUp if list_inner.contains(pointer) => {
+        MouseEventKind::ScrollUp if list_area.contains(pointer) => {
             move_file_selection(app, -1);
             true
         }
-        MouseEventKind::ScrollDown if list_inner.contains(pointer) => {
+        MouseEventKind::ScrollDown if list_area.contains(pointer) => {
             move_file_selection(app, 1);
             true
         }
@@ -104,7 +104,7 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent, terminal_area: Rect) -> bool {
             ) {
                 app.file_list_state.select(Some(row));
                 let is_package =
-                    mouse.column == list_inner.x.saturating_add(1)
+                    mouse.column == list_area.x.saturating_add(1)
                         && app.visible_rows_snapshot().as_ref().get(row).is_some_and(
                             |row| match row {
                                 TuiRow::Package(_) => true,

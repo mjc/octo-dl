@@ -62,15 +62,12 @@ fn dashboard_status_line_fits_all_spans_inside_available_width() {
     state.status = "Processing a very long status message".to_string();
     state.files = vec![DashboardFileRow {
         id: "failed".to_string(),
-        package_id: None,
         name: "failed".to_string(),
         size: 1,
-        downloaded: 0,
-        speed: 0,
         status: DashboardFileStatus::Error {
             message: "connection reset by peer".to_string(),
         },
-        package_label: None,
+        ..Default::default()
     }];
     state.rows = vec![DashboardRow::File {
         package_id: None,
@@ -157,35 +154,26 @@ fn compact_dashboard_status_fits_width_and_keeps_failure_visible() {
     for index in 0..10 {
         state.files.push(DashboardFileRow {
             id: format!("downloading-{index}"),
-            package_id: None,
             name: format!("downloading-{index}"),
             size: 1,
-            downloaded: 0,
-            speed: 0,
             status: DashboardFileStatus::Downloading,
-            package_label: None,
+            ..Default::default()
         });
         state.files.push(DashboardFileRow {
             id: format!("queued-{index}"),
-            package_id: None,
             name: format!("queued-{index}"),
             size: 1,
-            downloaded: 0,
-            speed: 0,
             status: DashboardFileStatus::Queued,
-            package_label: None,
+            ..Default::default()
         });
         state.files.push(DashboardFileRow {
             id: format!("failed-{index}"),
-            package_id: None,
             name: format!("failed-{index}"),
             size: 1,
-            downloaded: 0,
-            speed: 0,
             status: DashboardFileStatus::Error {
                 message: "failure".to_string(),
             },
-            package_label: None,
+            ..Default::default()
         });
     }
 
@@ -212,13 +200,10 @@ fn compact_dashboard_status_fits_width_and_keeps_failure_visible() {
 fn narrow_dashboard_file_rows_preserve_the_right_border() {
     let file = DashboardFileRow {
         id: "file".to_string(),
-        package_id: None,
         name: "file".to_string(),
         size: 1,
-        downloaded: 0,
-        speed: 0,
         status: DashboardFileStatus::Queued,
-        package_label: None,
+        ..Default::default()
     };
 
     for content_width in 5..=8 {
@@ -251,13 +236,10 @@ fn narrow_dashboard_rows_preserve_the_right_border() {
         packages: vec![],
         files: vec![DashboardFileRow {
             id: "file".to_string(),
-            package_id: None,
             name: "file".to_string(),
             size: 1,
-            downloaded: 0,
-            speed: 0,
             status: DashboardFileStatus::Queued,
-            package_label: None,
+            ..Default::default()
         }],
         rows: vec![DashboardRow::File {
             package_id: None,
@@ -271,7 +253,10 @@ fn narrow_dashboard_rows_preserve_the_right_border() {
     list_state.select(Some(0));
     terminal
         .draw(|frame| {
-            draw_dashboard_file_list(frame, &state, &mut list_state, frame.area());
+            let block = Block::default().borders(Borders::ALL);
+            let inner = block.inner(frame.area());
+            frame.render_widget(block, frame.area());
+            draw_dashboard_file_list(frame, &state, &mut list_state, inner);
         })
         .expect("dashboard should draw");
 
@@ -291,13 +276,9 @@ fn verifying_package_rows_render_verify_instead_of_active() {
             status: PackageStatus::Downloading,
             file_ids: vec!["file".to_string()],
             present_files: 1,
-            completed_files: 0,
-            downloaded_bytes: 10,
             total_bytes: 100,
             percent: 10,
-            expanded: false,
-            folder_label: None,
-            error: None,
+            ..Default::default()
         }],
         files: vec![DashboardFileRow {
             id: "file".to_string(),
@@ -305,9 +286,8 @@ fn verifying_package_rows_render_verify_instead_of_active() {
             name: "file".to_string(),
             size: 100,
             downloaded: 10,
-            speed: 0,
             status: DashboardFileStatus::Verifying,
-            package_label: None,
+            ..Default::default()
         }],
         rows: vec![DashboardRow::Package {
             package_id: "pkg".to_string(),

@@ -127,13 +127,9 @@ fn state_with_file_rows(files: Vec<(String, String)>) -> (ApiState, mpsc::Receiv
             .into_iter()
             .map(|(id, name)| DashboardFileRow {
                 id,
-                package_id: None,
                 name,
-                size: 0,
-                downloaded: 0,
-                speed: 0,
                 status: DashboardFileStatus::Queued,
-                package_label: None,
+                ..Default::default()
             })
             .collect(),
         Vec::new(),
@@ -154,15 +150,7 @@ fn state_with_package_rows(
                 source_url,
                 display_name,
                 status: crate::core::PackageStatus::Pending,
-                file_ids: Vec::new(),
-                present_files: 0,
-                completed_files: 0,
-                downloaded_bytes: 0,
-                total_bytes: 0,
-                percent: 0,
-                expanded: false,
-                folder_label: None,
-                error: None,
+                ..Default::default()
             })
             .collect(),
         None,
@@ -202,13 +190,9 @@ fn shared_snapshot_from_json(snapshot: &str) -> SharedDashboardSnapshot {
         .into_iter()
         .map(|file| DashboardFileRow {
             id: file.id,
-            package_id: None,
             name: file.name,
-            size: 0,
-            downloaded: 0,
-            speed: 0,
             status: DashboardFileStatus::Queued,
-            package_label: None,
+            ..Default::default()
         })
         .collect();
     state.packages = snapshot
@@ -219,15 +203,7 @@ fn shared_snapshot_from_json(snapshot: &str) -> SharedDashboardSnapshot {
             source_url: package.source_url,
             display_name: package.display_name,
             status: crate::core::PackageStatus::Pending,
-            file_ids: Vec::new(),
-            present_files: 0,
-            completed_files: 0,
-            downloaded_bytes: 0,
-            total_bytes: 0,
-            percent: 0,
-            expanded: false,
-            folder_label: None,
-            error: None,
+            ..Default::default()
         })
         .collect();
     SharedDashboardSnapshot {
@@ -467,11 +443,8 @@ async fn target_action_dispatch_preserves_file_and_package_actions() {
             id: "file-id".to_string(),
             package_id: Some(package_id_str.clone()),
             name: "file.mkv".to_string(),
-            size: 0,
-            downloaded: 0,
-            speed: 0,
             status: DashboardFileStatus::Queued,
-            package_label: None,
+            ..Default::default()
         }],
         vec![DashboardPackageRow {
             id: package_id_str.clone(),
@@ -480,13 +453,7 @@ async fn target_action_dispatch_preserves_file_and_package_actions() {
             status: crate::core::PackageStatus::Pending,
             file_ids: vec!["file-id".to_string()],
             present_files: 1,
-            completed_files: 0,
-            downloaded_bytes: 0,
-            total_bytes: 0,
-            percent: 0,
-            expanded: false,
-            folder_label: None,
-            error: None,
+            ..Default::default()
         }],
         None,
         None,
@@ -630,10 +597,9 @@ async fn delete_rejects_a_name_shared_by_a_package_and_file() {
             package_id: Some(package_id_str.clone()),
             name: "same-name".to_string(),
             size: 1,
-            downloaded: 0,
-            speed: 0,
             status: DashboardFileStatus::Queued,
             package_label: Some("same-name".to_string()),
+            ..Default::default()
         }],
         vec![DashboardPackageRow {
             id: package_id_str,
@@ -642,13 +608,8 @@ async fn delete_rejects_a_name_shared_by_a_package_and_file() {
             status: crate::core::PackageStatus::Pending,
             file_ids: vec!["file-id".to_string()],
             present_files: 1,
-            completed_files: 0,
-            downloaded_bytes: 0,
             total_bytes: 1,
-            percent: 0,
-            expanded: false,
-            folder_label: None,
-            error: None,
+            ..Default::default()
         }],
         None,
         None,
@@ -878,13 +839,10 @@ fn transient_url_id_resolves_to_its_file_action_target() {
             id: url.to_string(),
             package_id: Some(url.to_string()),
             name: "transient".to_string(),
-            size: 0,
-            downloaded: 0,
-            speed: 0,
             status: DashboardFileStatus::Error {
                 message: "source unavailable".to_string(),
             },
-            package_label: None,
+            ..Default::default()
         }],
         Vec::new(),
         None,
@@ -906,13 +864,10 @@ fn transient_url_name_resolves_to_its_file_action_target() {
             id: url.to_string(),
             package_id: Some(url.to_string()),
             name: "transient".to_string(),
-            size: 0,
-            downloaded: 0,
-            speed: 0,
             status: DashboardFileStatus::Error {
                 message: "source unavailable".to_string(),
             },
-            package_label: None,
+            ..Default::default()
         }],
         Vec::new(),
         None,
@@ -934,11 +889,8 @@ fn resolve_action_target_rejects_package_file_name_collision() {
             id: "file-id".to_string(),
             package_id: Some(package_id_str.clone()),
             name: "same-name".to_string(),
-            size: 0,
-            downloaded: 0,
-            speed: 0,
             status: DashboardFileStatus::Queued,
-            package_label: None,
+            ..Default::default()
         }],
         vec![DashboardPackageRow {
             id: package_id_str,
@@ -947,13 +899,7 @@ fn resolve_action_target_rejects_package_file_name_collision() {
             status: crate::core::PackageStatus::Pending,
             file_ids: vec!["file-id".to_string()],
             present_files: 1,
-            completed_files: 0,
-            downloaded_bytes: 0,
-            total_bytes: 0,
-            percent: 0,
-            expanded: false,
-            folder_label: None,
-            error: None,
+            ..Default::default()
         }],
         None,
         None,
@@ -1153,13 +1099,9 @@ fn resolve_action_target_uses_target_index_without_decoding_postcard() {
     let mut dashboard = DownloadDashboardState::empty(DashboardUiMode::Tui, "", Some(9723));
     dashboard.files.push(DashboardFileRow {
         id: "file-id".to_string(),
-        package_id: None,
         name: "file.mkv".to_string(),
-        size: 0,
-        downloaded: 0,
-        speed: 0,
         status: DashboardFileStatus::Queued,
-        package_label: None,
+        ..Default::default()
     });
     let (_state_tx, state_rx) = watch::channel(SharedDashboardSnapshot {
         binary: bytes::Bytes::from_static(b"not postcard"),

@@ -3,14 +3,14 @@ use std::fmt::Write as _;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders, Gauge, ListState, Paragraph};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, ListState, Paragraph};
 
 use crate::format::{decimal_len, decimal_str};
 use crate::tui::app::{App, Popup};
 use crate::tui::dashboard::{
     DashboardChrome, DashboardLayout, DashboardUiMode, DownloadDashboardState, clamp_selection,
-    dashboard_layout,
+    dashboard_layout_with_prompt,
 };
 #[cfg(test)]
 use crate::tui::dashboard::{DashboardFileRow, package_label_for_file_ref};
@@ -38,12 +38,13 @@ use view::{
 
 pub(in crate::tui::draw) fn draw_interactive_dashboard(frame: &mut Frame, app: &mut App) {
     app.ensure_visible_rows_cache();
-    let layout = dashboard_layout(frame.area());
+    let url_input_active = app.popup == Popup::None && app.url_input_active;
+    let layout = dashboard_layout_with_prompt(frame.area(), url_input_active);
     let row_count = app.cached_visible_rows().len();
     let viewport = sync_list_viewport(
         &mut app.file_list_state,
         row_count,
-        usize::from(layout.list_inner.height),
+        usize::from(layout.list.height),
     );
     let chrome = DashboardChrome {
         url_input: app.url_input.value(),
@@ -60,11 +61,12 @@ pub fn draw_dashboard(
     chrome: &DashboardChrome<'_>,
     list_state: &mut ListState,
 ) {
-    let layout = dashboard_layout(frame.area());
+    let url_input_active = state.popup == Popup::None && chrome.url_input_active;
+    let layout = dashboard_layout_with_prompt(frame.area(), url_input_active);
     let viewport = sync_list_viewport(
         list_state,
         state.rows.len(),
-        usize::from(layout.list_inner.height),
+        usize::from(layout.list.height),
     );
     draw_dashboard_view(frame, state, chrome, &layout, viewport);
 }
@@ -95,11 +97,6 @@ fn sync_list_viewport(
     ListViewport { selected, offset }
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "CPU usage is a display-only percentage capped to the title range"
-)]
 fn draw_dashboard_view<V: DashboardView + ?Sized>(
     frame: &mut Frame,
     view: &V,
@@ -107,86 +104,220 @@ fn draw_dashboard_view<V: DashboardView + ?Sized>(
     layout: &DashboardLayout,
     viewport: ListViewport,
 ) {
-    let area = frame.area();
-    let title = match view.ui_mode() {
-        DashboardUiMode::Headless => " octo-dl headless ",
-        DashboardUiMode::Tui => " octo-dl ",
-        DashboardUiMode::Attached => " octo-dl attached ",
-    };
-    let metrics = view.metrics();
-    let paused = view.paused();
-    let mut title_right = String::with_capacity(64);
-    let _ = write!(
-        title_right,
-        " {}% CPU | ",
-        (metrics.cpu_usage as u16).min(999),
-    );
-    push_byte_label(&mut title_right, metrics.memory_rss);
-    title_right.push_str(" RAM");
-    if let Some(api_port) = metrics.api_port {
-        let _ = write!(title_right, " | API: {api_port}");
-    }
-    if paused {
-        title_right.push_str(" | PAUSED");
-    }
-
-    let border_color = if paused { Color::Yellow } else { Color::Cyan };
-    let outer = Block::default()
-        .title(title)
-        .title_alignment(Alignment::Left)
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(border_color));
-    frame.render_widget(outer, area);
-
-    let title_right_width = u16::try_from(text_width(&title_right))
-        .unwrap_or(u16::MAX)
-        .saturating_add(1);
-    let title_left_width = u16::try_from(text_width(title))
-        .unwrap_or(u16::MAX)
-        .saturating_add(1);
-    let right_x = area
-        .x
-        .saturating_add(area.width)
-        .saturating_sub(title_right_width);
-    if right_x > area.x.saturating_add(title_left_width) {
-        frame.render_widget(
-            Paragraph::new(title_right).style(Style::default().fg(border_color)),
-            Rect::new(
-                right_x,
-                area.y,
-                area.width.saturating_sub(right_x - area.x),
-                1,
-            ),
-        );
-    }
-
     let activity_counts = view.activity_counts();
+    render_header(frame, view, activity_counts, layout.header, layout.narrow);
+    render_hairline(frame, layout.header_rule);
+
     let show_url_input = *view.popup() == Popup::None && chrome.url_input_active;
     if show_url_input {
         render_dashboard_url_input(frame, chrome, layout.progress);
     } else {
-        render_aggregate_progress(frame, view, activity_counts, layout.progress);
+        render_aggregate_progress(frame, view, activity_counts, layout.progress, layout.narrow);
     }
 
     draw_dashboard_list_view(frame, view, viewport, layout.list);
+    render_hairline(frame, layout.footer_rule);
 
-    let status_line = Paragraph::new(Line::from(
-        dashboard_status_line_view_with_counts_and_override(
-            view,
-            activity_counts,
-            layout.status.width,
-            viewport.selected,
-            chrome.status_override,
-        ),
-    ))
-    .style(Style::default().fg(Color::White));
-    frame.render_widget(status_line, layout.status);
+    if layout.status.height > 0 {
+        let status_line = Paragraph::new(Line::from(
+            dashboard_status_line_view_with_counts_and_override(
+                view,
+                activity_counts,
+                layout.status.width,
+                viewport.selected,
+                chrome.status_override,
+            ),
+        ))
+        .style(Style::default().fg(Color::White));
+        frame.render_widget(status_line, layout.status);
+    }
 
-    let controls = controls_label_view(view, chrome, layout.controls.width);
-    let controls_bar = Paragraph::new(controls)
-        .style(Style::default().fg(Color::DarkGray))
-        .alignment(Alignment::Center);
-    frame.render_widget(controls_bar, layout.controls);
+    if layout.controls.height > 0 {
+        let controls = controls_label_view(view, chrome, layout.controls.width);
+        let controls_bar = Paragraph::new(controls)
+            .style(Style::default().fg(Color::DarkGray))
+            .alignment(Alignment::Center);
+        frame.render_widget(controls_bar, layout.controls);
+    }
+}
+
+fn render_hairline(frame: &mut Frame, area: Rect) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let rule = "\u{2500}".repeat(usize::from(area.width));
+    let style = Style::default().fg(Color::DarkGray);
+    frame.buffer_mut().set_string(area.x, area.y, rule, style);
+}
+
+fn header_left_spans<V: DashboardView + ?Sized>(
+    view: &V,
+    api_port: Option<u16>,
+    width: usize,
+    narrow: bool,
+) -> (Vec<Span<'static>>, usize) {
+    let accent = if view.paused() {
+        Color::Yellow
+    } else {
+        Color::Cyan
+    };
+    let title = match view.ui_mode() {
+        DashboardUiMode::Headless => " octo-dl headless",
+        DashboardUiMode::Tui => " octo-dl",
+        DashboardUiMode::Attached => " octo-dl attached",
+    };
+
+    let mut spans = vec![Span::styled(
+        title,
+        Style::default().fg(accent).add_modifier(Modifier::BOLD),
+    )];
+    let mut left_width = text_width(title);
+
+    if let Some(port) = api_port {
+        let api_label = format!("  api :{port}");
+        let label_width = text_width(&api_label);
+        if left_width + label_width + 4 <= width {
+            left_width += label_width;
+            spans.push(Span::styled(
+                api_label,
+                Style::default().fg(Color::DarkGray),
+            ));
+        }
+    }
+
+    if !narrow {
+        let (auth_text, auth_color) = if view.authenticated() {
+            (" · mega \u{2713}", Color::Green)
+        } else if view.logging_in() {
+            (" · mega ...", Color::Yellow)
+        } else {
+            (" · mega unauth", Color::DarkGray)
+        };
+        let auth_width = text_width(auth_text);
+        if left_width + auth_width + 12 <= width {
+            left_width += auth_width;
+            spans.push(Span::styled(auth_text, Style::default().fg(auth_color)));
+        }
+    }
+    (spans, left_width)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "CPU usage is a display-only percentage capped to the header range"
+)]
+fn header_right_parts<V: DashboardView + ?Sized>(
+    view: &V,
+    counts: DashboardActivityCounts,
+    width: usize,
+    narrow: bool,
+) -> Vec<(String, Color)> {
+    let totals = view.totals();
+    let metrics = view.metrics();
+    let mut parts = Vec::new();
+    if view.paused() {
+        parts.push(("PAUSED".to_string(), Color::Yellow));
+    }
+    if totals.current_speed > 0 {
+        let mut speed = String::with_capacity(20);
+        speed.push_str("\u{2193} ");
+        push_byte_label(&mut speed, totals.current_speed);
+        speed.push_str("/s");
+        parts.push((speed, Color::Cyan));
+    }
+
+    let active = counts.downloading + counts.verifying;
+    if active > 0 || counts.queued > 0 || counts.error_count > 0 {
+        let mut summary = Vec::new();
+        if active > 0 {
+            summary.push(format!("{active} active"));
+        }
+        if counts.queued > 0 {
+            summary.push(format!("{queued} queued", queued = counts.queued));
+        }
+        if counts.error_count > 0 {
+            summary.push(format!("{failed} failed", failed = counts.error_count));
+        }
+        let color = if counts.error_count > 0 {
+            Color::Red
+        } else {
+            Color::Gray
+        };
+        parts.push((summary.join(" · "), color));
+    } else if !narrow {
+        parts.push(("idle".to_string(), Color::DarkGray));
+    }
+
+    if let Some(sort_label) = view.sort_label()
+        && !narrow
+    {
+        parts.push((format!("sort: {sort_label}"), Color::DarkGray));
+    }
+
+    if !narrow && width >= 100 {
+        let mut sys_label = String::with_capacity(24);
+        let _ = write!(sys_label, "{}% cpu · ", (metrics.cpu_usage as u16).min(999));
+        push_byte_label(&mut sys_label, metrics.memory_rss);
+        parts.push((sys_label, Color::DarkGray));
+    }
+    parts
+}
+
+fn render_header<V: DashboardView + ?Sized>(
+    frame: &mut Frame,
+    view: &V,
+    counts: DashboardActivityCounts,
+    area: Rect,
+    narrow: bool,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let width = usize::from(area.width);
+    let metrics = view.metrics();
+    let (left_spans, left_width) = header_left_spans(view, metrics.api_port, width, narrow);
+    let right_parts = header_right_parts(view, counts, width, narrow);
+
+    let mut right_spans: Vec<Span<'_>> = Vec::new();
+    let mut right_width = 0usize;
+    let available_for_right = width.saturating_sub(left_width + 2);
+    for (text, color) in right_parts {
+        let sep_width = usize::from(!right_spans.is_empty()) * 3;
+        let part_width = text_width(&text);
+        if right_width + sep_width + part_width > available_for_right {
+            continue;
+        }
+        if !right_spans.is_empty() {
+            right_spans.push(Span::styled("   ", Style::default()));
+            right_width += 3;
+        }
+        right_width += part_width;
+        right_spans.push(Span::styled(text, Style::default().fg(color)));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(left_spans)), area);
+    if !right_spans.is_empty() {
+        let right_x = area
+            .x
+            .saturating_add(area.width)
+            .saturating_sub(u16::try_from(right_width + 1).unwrap_or(u16::MAX));
+        if right_x
+            > area
+                .x
+                .saturating_add(u16::try_from(left_width).unwrap_or(u16::MAX))
+        {
+            frame.render_widget(
+                Paragraph::new(Line::from(right_spans)),
+                Rect::new(
+                    right_x,
+                    area.y,
+                    u16::try_from(right_width).unwrap_or(u16::MAX),
+                    1,
+                ),
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -197,12 +328,16 @@ pub(super) fn draw_dashboard_file_list(
     area: Rect,
 ) {
     let block = Block::default().borders(Borders::ALL);
-    let visible_height = usize::from(block.inner(area).height);
+    let inner = block.inner(area);
+    let visible_height = usize::from(inner.height);
     let viewport = sync_list_viewport(list_state, state.rows.len(), visible_height);
     draw_dashboard_list_view(frame, state, viewport, area);
 }
 
 fn render_dashboard_url_input(frame: &mut Frame, chrome: &DashboardChrome<'_>, area: Rect) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
     let url_block = Block::default()
         .title(" Add URL(s): editing ")
         .borders(Borders::ALL)
@@ -229,53 +364,39 @@ fn draw_dashboard_list_view<V: DashboardView + ?Sized>(
     viewport: ListViewport,
     area: Rect,
 ) {
-    let rows_len = view.row_count();
-    let mut title = String::with_capacity(32);
-    let _ = write!(
-        title,
-        " {}/{}",
-        viewport.selected.map_or(0, |selected| selected + 1),
-        rows_len,
-    );
-    if let Some(key) = view.sort_label() {
-        title.push_str(" | ");
-        title.push_str(key);
+    if area.width == 0 || area.height == 0 {
+        return;
     }
-    title.push(' ');
-    let block = Block::default().title(title).borders(Borders::ALL);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.width == 0 || inner.height == 0 || rows_len == 0 {
-        if rows_len == 0 && inner.width > 0 && inner.height > 0 {
-            frame.render_widget(
-                Paragraph::new("No files queued. Press a to add download URLs.")
-                    .style(Style::default().fg(Color::DarkGray))
-                    .alignment(Alignment::Center),
-                inner,
-            );
-        }
+    let rows_len = view.row_count();
+    if rows_len == 0 {
+        frame.render_widget(
+            Paragraph::new("No files queued. Press a to add download URLs.")
+                .style(Style::default().fg(Color::DarkGray))
+                .alignment(Alignment::Center),
+            area,
+        );
         return;
     }
 
-    let visible_height = usize::from(inner.height);
-    let content_width = usize::from(inner.width);
+    let visible_height = usize::from(area.height);
+    let content_width = usize::from(area.width);
     view.render_rows(viewport.offset, visible_height, &mut |row_index, row| {
         let line = row_index.saturating_sub(viewport.offset);
-        let y = inner.y + u16::try_from(line).unwrap_or(0);
+        let y = area.y + u16::try_from(line).unwrap_or(0);
         let selected_row = viewport.selected == Some(row_index);
         let fill_style = highlight_fill_style(selected_row);
         let buf = frame.buffer_mut();
-        for col in inner.x..inner.x.saturating_add(inner.width) {
+        for col in area.x..area.x.saturating_add(area.width) {
             if let Some(cell) = buf.cell_mut((col, y)) {
                 cell.set_char(' ').set_style(fill_style);
             }
         }
         match row {
             Some(DashboardRowView::Package(package)) => {
-                render_package_row(frame, &package, inner.x, y, content_width, selected_row);
+                render_package_row(frame, &package, area.x, y, content_width, selected_row);
             }
             Some(DashboardRowView::File(file)) => {
-                render_file_row(frame, &file, inner.x, y, content_width, selected_row);
+                render_file_row(frame, &file, area.x, y, content_width, selected_row);
             }
             None => {}
         }
@@ -286,14 +407,18 @@ fn draw_dashboard_list_view<V: DashboardView + ?Sized>(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "A floating-point ratio keeps Ratatui's gauge and percent label consistent"
+    reason = "A floating-point ratio keeps the bar fill and percent label consistent"
 )]
 fn render_aggregate_progress<V: DashboardView + ?Sized>(
     frame: &mut Frame,
     view: &V,
     counts: DashboardActivityCounts,
     area: Rect,
+    narrow: bool,
 ) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
     let totals = view.totals();
     let ratio = if totals.total_size > 0 {
         (totals.total_downloaded as f64 / totals.total_size as f64).min(1.0)
@@ -301,12 +426,62 @@ fn render_aggregate_progress<V: DashboardView + ?Sized>(
         0.0
     };
     let pct = (ratio * 100.0) as u16;
-    let gauge = Gauge::default()
-        .block(Block::default().borders(Borders::ALL))
-        .gauge_style(Style::default().fg(Color::Green))
-        .ratio(ratio)
-        .label(aggregate_progress_label_view(view, counts, pct, area.width));
-    frame.render_widget(gauge, area);
+    let width = usize::from(area.width);
+    let label = aggregate_progress_label_view(view, counts, pct, area.width);
+    let label_width = text_width(&label);
+
+    let bar_width = if !narrow && width >= label_width + 16 {
+        12
+    } else if width >= label_width + 10 {
+        6
+    } else {
+        0
+    };
+
+    let mut cursor = area.x;
+    render_text(frame, &mut cursor, area.y, " ", Style::default());
+    let mut remaining = width.saturating_sub(2);
+    if bar_width > 0 && remaining > bar_width + 2 {
+        let filled = ((ratio * bar_width as f64) as usize).min(bar_width);
+        let fill_color = if view.paused() {
+            Color::Yellow
+        } else if pct == 100 && totals.files_total > 0 {
+            Color::Green
+        } else {
+            Color::Cyan
+        };
+        for idx in 0..bar_width {
+            let (glyph, color) = if idx < filled {
+                ("\u{2588}", fill_color)
+            } else {
+                ("\u{2591}", Color::DarkGray)
+            };
+            render_clipped_text(
+                frame,
+                &mut cursor,
+                area.y,
+                &mut remaining,
+                glyph,
+                Style::default().fg(color),
+            );
+        }
+        render_clipped_text(
+            frame,
+            &mut cursor,
+            area.y,
+            &mut remaining,
+            "  ",
+            Style::default(),
+        );
+    }
+    render_clipped_text(
+        frame,
+        &mut cursor,
+        area.y,
+        &mut remaining,
+        &label,
+        Style::default().fg(Color::White),
+    );
 }
 
 fn render_file_row(

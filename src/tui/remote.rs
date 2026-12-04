@@ -726,7 +726,7 @@ fn handle_attached_mouse(
     ) else {
         return;
     };
-    let is_package_disclosure = mouse.column == layout.list_inner.x.saturating_add(1)
+    let is_package_disclosure = mouse.column == layout.list.x.saturating_add(1)
         && state.rows.get(row).is_some_and(|entry| match entry {
             super::dashboard::DashboardRow::Package { .. } => true,
             super::dashboard::DashboardRow::File { .. } => false,
@@ -1045,8 +1045,7 @@ mod tests {
                 total_bytes: 30,
                 percent: 0,
                 expanded: false,
-                folder_label: None,
-                error: None,
+                ..Default::default()
             });
         state.files.push(super::super::dashboard::DashboardFileRow {
             id: "first.bin".to_string(),
@@ -1056,7 +1055,7 @@ mod tests {
             downloaded: 0,
             speed: 0,
             status: super::super::dashboard::DashboardFileStatus::Downloading,
-            package_label: None,
+            ..Default::default()
         });
         state.files.push(super::super::dashboard::DashboardFileRow {
             id: "second.bin".to_string(),
@@ -1066,7 +1065,7 @@ mod tests {
             downloaded: 0,
             speed: 0,
             status: super::super::dashboard::DashboardFileStatus::Queued,
-            package_label: None,
+            ..Default::default()
         });
         state
             .rows
@@ -1128,7 +1127,7 @@ mod tests {
     fn attached_navigation_scrolling_and_package_toggle() {
         let mut dashboard = collapsed_package_dashboard();
         dashboard.terminal_area = ratatui::layout::Rect::new(0, 0, 80, 24);
-        let list = super::super::dashboard::dashboard_layout(dashboard.terminal_area).list_inner;
+        let list = super::super::dashboard::dashboard_layout(dashboard.terminal_area).list;
 
         // Expand package with Enter.
         press(&mut dashboard, KeyCode::Enter);
@@ -1243,7 +1242,7 @@ mod tests {
         let mut dashboard = collapsed_package_dashboard();
         press(&mut dashboard, KeyCode::Enter);
         dashboard.terminal_area = ratatui::layout::Rect::new(0, 0, 80, 24);
-        let list = super::super::dashboard::dashboard_layout(dashboard.terminal_area).list_inner;
+        let list = super::super::dashboard::dashboard_layout(dashboard.terminal_area).list;
         let mouse = Event::Mouse(crossterm::event::MouseEvent {
             kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
             column: list.x,

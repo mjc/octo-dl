@@ -1409,7 +1409,7 @@ fn scenario_add_mode_keeps_cursor_visible_during_live_updates() {
             .text
             .contains("https://mega.nz/file/alpha/beta/gamma/tail-marker")
     );
-    assert_eq!(snapshot.cursor.y, 2);
+    assert_eq!(snapshot.cursor.y, 3);
     assert!(snapshot.cursor.x > 1);
 }
 

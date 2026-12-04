@@ -362,10 +362,15 @@ fn handle_main_input_navigation_keys_move_selection() {
 fn mouse_click_selects_the_row_under_the_pointer() {
     let mut app = app_with_files(3);
     let area = Rect::new(0, 0, 40, 20);
+    let list = dashboard_layout(area).list;
 
     handle_event(
         &mut app,
-        mouse(MouseEventKind::Down(MouseButton::Left), 8, 6),
+        mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            list.x + 8,
+            list.y + 1,
+        ),
         area,
     );
 
@@ -396,7 +401,7 @@ fn mouse_click_on_package_marker_toggles_expansion() {
         },
     });
     let area = Rect::new(0, 0, 40, 20);
-    let list = dashboard_layout(area).list_inner;
+    let list = dashboard_layout(area).list;
 
     assert_eq!(app.visible_rows().len(), 1);
     handle_event(

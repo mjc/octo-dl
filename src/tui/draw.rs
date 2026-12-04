@@ -1338,6 +1338,7 @@ mod tests {
                 api_port: Some(9723),
             },
             config: crate::DownloadConfig::default(),
+            download_dir: String::new(),
         }
     }
 
@@ -1349,10 +1350,9 @@ mod tests {
             package_id: Some("pkg-1".to_string()),
             name: "movie.mkv".to_string(),
             size: 100,
-            downloaded: 0,
-            speed: 0,
             status: DashboardFileStatus::Queued,
             package_label: Some("pkg".to_string()),
+            ..Default::default()
         });
         state.rows.push(DashboardRow::File {
             package_id: None,
@@ -1390,9 +1390,8 @@ mod tests {
             name: "verify.bin".to_string(),
             size: 100,
             downloaded: 40,
-            speed: 0,
             status: DashboardFileStatus::Verifying,
-            package_label: None,
+            ..Default::default()
         });
         state.rows.push(DashboardRow::File {
             package_id: Some("pkg-1".to_string()),
@@ -1417,10 +1416,8 @@ mod tests {
             package_id: Some("pkg-1".to_string()),
             name: "queued.bin".to_string(),
             size: 100,
-            downloaded: 0,
-            speed: 0,
             status: DashboardFileStatus::Queued,
-            package_label: None,
+            ..Default::default()
         });
         state.rows.push(DashboardRow::File {
             package_id: Some("pkg-1".to_string()),
@@ -1444,7 +1441,7 @@ mod tests {
 
         let rendered = render_dashboard_text_with_size(&state, 100, 16, None);
 
-        assert!(!rendered.contains("API:"));
+        assert!(!rendered.contains("api :"));
     }
 
     #[test]
