@@ -4455,3 +4455,76 @@ fn drain_download_events_collapses_visible_syncs_for_batched_files() {
     assert!(url_rx.try_recv().is_err());
     assert_eq!(app.core_state.files.len(), 3);
 }
+
+#[test]
+fn perform_reverify_package_action_leaves_zero_verifying_when_queue_blocks() {
+    let mut app = test_app();
+    let (url_tx, _url_rx) = mpsc::channel(1);
+    app.url_tx = url_tx;
+
+    let pkg_id = package_id("shared", "Shared");
+    for (url, name) in [
+        ("https://mega.nz/folder/one", "one.bin"),
+        ("https://mega.nz/folder/two", "two.bin"),
+    ] {
+        app.apply_core_event(CoreEvent::PackageResolved {
+            package: ResolvedPackage {
+                id: pkg_id,
+                source_url: url.to_string(),
+                key: crate::core::PackageKey::new("Shared".to_string()),
+                display_name: "Shared".to_string(),
+                files: vec![ResolvedFile {
+                    file_id: name.to_string().into(),
+                    path: name.to_string(),
+                    size: 128,
+                }],
+                collision: None,
+            },
+        });
+        app.apply_core_event(CoreEvent::FileCompleted {
+            file_id: name.to_string().into(),
+        });
+    }
+
+    app.perform_reverify_package_action(pkg_id);
+
+    assert!(!app.is_verifying("one.bin"));
+    assert!(!app.is_verifying("two.bin"));
+    assert_eq!(app.status, "Verification is waiting: request queue is full");
+}
+
+#[test]
+fn perform_delete_package_action_cancels_pending_requests_and_tombstones_urls() {
+    let mut app = test_app();
+    let (url_tx, mut url_rx) = mpsc::channel(1);
+    url_tx
+        .try_send(crate::tui::event::DownloadRequest::SyncPendingOrder {
+            file_ids: Vec::new(),
+        })
+        .expect("queue filler should be admitted");
+    app.url_tx = url_tx;
+
+    let source_url = "https://mega.nz/folder/pkg-delete";
+    let pkg_id = resolve_package(&mut app, source_url, &[("episode-1.mkv", 128)]);
+    let file_id = crate::core::FileId::from("episode-1.mkv");
+    app.apply_core_event(CoreEvent::FileResetRequested {
+        file_id: file_id.clone(),
+    });
+    assert!(
+        app.queued_file_effects
+            .values()
+            .any(|file_ids| file_ids.contains(&file_id))
+    );
+
+    app.perform_delete_package_action(pkg_id);
+
+    assert!(app.deleted_url_tombstones.contains(source_url));
+    assert!(
+        !app.queued_file_effects
+            .values()
+            .any(|file_ids| file_ids.contains(&file_id))
+    );
+    let _ = url_rx.try_recv().expect("queue filler should be removable");
+    app.retry_pending_requests();
+    assert!(url_rx.try_recv().is_err());
+}

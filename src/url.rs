@@ -291,12 +291,16 @@ fn canonicalize_legacy_link(
     rest: &str,
     kind: &str,
 ) -> Result<String, SourceParseError> {
+    let legacy_prefix = match kind {
+        "folder" => "#F!",
+        _ => "#!",
+    };
     let (node_id, key) = rest.split_once('!').ok_or_else(|| {
-        SourceParseError::UnsupportedMegaUrl(format!("{scheme}://mega.nz/#!{rest}"))
+        SourceParseError::UnsupportedMegaUrl(format!("{scheme}://mega.nz/{legacy_prefix}{rest}"))
     })?;
     if !valid_link_components(node_id, Some(key)) {
         return Err(SourceParseError::UnsupportedMegaUrl(format!(
-            "{scheme}://mega.nz/#{kind}!{rest}"
+            "{scheme}://mega.nz/{legacy_prefix}{rest}"
         )));
     }
 
@@ -309,9 +313,9 @@ fn valid_link_components(node_id: &str, key: Option<&str>) -> bool {
         && key.is_none_or(|key| !key.is_empty() && !key.contains(['?', ' ', '\t', '\r', '\n']))
 }
 
-fn normalize_extracted_url(raw_url: &str) -> String {
+fn normalize_extracted_url(raw_url: &str) -> Option<String> {
     let trimmed = raw_url.trim_end_matches(['.', ',', '!', '?', ';', ':']);
-    normalize_mega_url(trimmed).unwrap_or_else(|| trimmed.to_string())
+    normalize_mega_url(trimmed)
 }
 
 /// Extracts MEGA URLs and DLC file paths from raw input text.
@@ -332,16 +336,17 @@ pub fn extract_urls(input: &str) -> Vec<String> {
 
     // Pull MEGA URLs out of the entire input.
     for m in URL_RE.find_iter(input) {
-        let url = normalize_extracted_url(m.as_str());
-        if seen.insert(url.clone()) {
+        if let Some(url) = normalize_extracted_url(m.as_str())
+            && seen.insert(url.clone())
+        {
             result.push(url);
         }
     }
 
     // Then inspect each whitespace-separated token individually.
     for token in input.split_whitespace() {
-        if is_dlc_path(token) {
-            let s = token.to_string();
+        if let Ok(dlc_path) = DlcPath::parse(token) {
+            let s = dlc_path.into_string();
             if seen.insert(s.clone()) {
                 result.push(s);
             }
@@ -384,13 +389,17 @@ fn try_decode_base64(
 
         // Check for MEGA URLs in decoded result.
         for m in URL_RE.find_iter(&decoded) {
-            let url = normalize_extracted_url(m.as_str());
-            if seen.insert(url.clone()) {
+            if let Some(url) = normalize_extracted_url(m.as_str())
+                && seen.insert(url.clone())
+            {
                 result.push(url);
             }
         }
-        if is_dlc_path(&decoded) && seen.insert(decoded.clone()) {
-            result.push(decoded.clone());
+        if let Ok(dlc_path) = DlcPath::parse(&decoded) {
+            let s = dlc_path.into_string();
+            if seen.insert(s.clone()) {
+                result.push(s);
+            }
         }
     }
 }
@@ -735,6 +744,19 @@ mod tests {
         assert!(DlcPath::parse("https://example.com/links.dlc").is_err());
         assert!(DlcPath::parse("links.zip").is_err());
         assert!(DlcPath::parse("").is_err());
+    }
+
+    #[test]
+    fn unsupported_mega_url_preserves_canonical_legacy_folder_fragment() {
+        let error = MegaUrl::parse("https://mega.nz/#F!bad").unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("#F!bad"), "got: {message}");
+        assert!(!message.contains("#folder!bad"), "got: {message}");
+    }
+
+    #[test]
+    fn extract_urls_skips_invalid_mega_urls_and_remote_dlc_links() {
+        assert!(extract_urls("https://mega.nz/file/.. https://example.com/file.dlc").is_empty());
     }
 
     mod property_tests {

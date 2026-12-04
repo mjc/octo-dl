@@ -35,12 +35,20 @@ pub fn expand_dlc_path(path: &str) -> std::result::Result<String, String> {
     if !path.starts_with('~') {
         return Ok(path.to_string());
     }
+    let Some(rest) = path.strip_prefix('~') else {
+        return Ok(path.to_string());
+    };
+    if !rest.is_empty() && !rest.starts_with(['/', '\\']) {
+        return Err(format!(
+            "Unsupported home directory prefix in DLC path: {path}"
+        ));
+    }
 
     let Some(home) = dirs::home_dir() else {
         return Err("Could not determine home directory".to_string());
     };
 
-    Ok(path.replacen('~', home.to_string_lossy().as_ref(), 1))
+    Ok(format!("{}{rest}", home.to_string_lossy()))
 }
 
 /// Shared cache for decryption keys to avoid duplicate service calls
@@ -65,6 +73,9 @@ impl DlcKeyCache {
     }
 
     pub(crate) fn set(&self, key: String, value: String) {
+        if value.is_empty() {
+            return;
+        }
         self.cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -329,7 +340,11 @@ fn decrypt_service_key(encrypted_key: &str) -> std::result::Result<String, DlcEr
         component: "decrypted service key",
         source: Box::new(source),
     })?;
-    Ok(key_str.chars().take(16).collect())
+    let extracted: String = key_str.chars().take(16).collect();
+    if extracted.len() != 16 {
+        return Err(DlcError::DecryptionFailed);
+    }
+    Ok(extracted)
 }
 
 /// Decrypt AES-128 CBC encrypted data
@@ -689,10 +704,38 @@ mod tests {
     }
 
     #[test]
-    fn decrypt_service_key_handles_empty_input() {
-        // Empty base64 decodes to empty bytes, which produces empty key
-        let result = decrypt_service_key("");
-        assert_eq!(result.unwrap(), String::new());
+    fn decrypt_service_key_rejects_empty_and_short_keys() {
+        use aes::cipher::BlockEncrypt;
+        use aes::cipher::generic_array::GenericArray;
+
+        assert!(matches!(
+            decrypt_service_key(""),
+            Err(DlcError::DecryptionFailed)
+        ));
+
+        let short_b64 = base64::engine::general_purpose::STANDARD.encode(b"short-key");
+        let mut block = [0u8; 16];
+        block[..short_b64.len()].copy_from_slice(short_b64.as_bytes());
+        let cipher = Aes128::new(GenericArray::from_slice(JDOWNLOADER_KEY));
+        cipher.encrypt_block(GenericArray::from_mut_slice(&mut block));
+        let encrypted_key = base64::engine::general_purpose::STANDARD.encode(block);
+        assert!(matches!(
+            decrypt_service_key(&encrypted_key),
+            Err(DlcError::DecryptionFailed)
+        ));
+    }
+
+    #[test]
+    fn expand_dlc_path_rejects_named_user_tilde() {
+        let error = expand_dlc_path("~alice/foo.dlc").expect_err("named-user tilde must fail");
+        assert!(error.contains("Unsupported home directory prefix"));
+    }
+
+    #[test]
+    fn dlc_key_cache_ignores_empty_service_keys() {
+        let cache = DlcKeyCache::new();
+        cache.set("key-1".to_string(), String::new());
+        assert_eq!(cache.get("key-1"), None);
     }
 
     // =========================================================================

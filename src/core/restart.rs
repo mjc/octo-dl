@@ -224,7 +224,7 @@ pub fn reconcile_restart(
                 progress: file.progress.clone(),
                 accounting: file.accounting,
             };
-            if file.lifecycle.is_terminal() {
+            if file.lifecycle.is_complete() {
                 files.insert(file.id.clone(), file);
                 continue;
             }

@@ -205,7 +205,7 @@ fn recompute_session_status(state: &mut DownloadState) {
         state
             .files
             .values()
-            .map(|file| (file.source_url.as_str(), file.lifecycle.is_terminal())),
+            .map(|file| (file.source_url.as_str(), file.lifecycle.is_complete())),
         state
             .urls
             .iter()
@@ -607,9 +607,12 @@ fn reduce_impl(
         }
         CoreEvent::FileDeleted { file_id } => {
             if let Some(file) = state.files.shift_remove(&file_id) {
+                if state.selection.as_ref() == Some(&file_id) {
+                    state.selection = None;
+                }
                 let before = FileDerivedState::from(&file);
                 let source_url = file.source_url.clone();
-                let resume_path = (!file.lifecycle.is_terminal()).then(|| file.path.clone());
+                let resume_path = (!file.lifecycle.is_complete()).then(|| file.path.clone());
                 remove_totals_contribution(&mut state.totals, before);
                 remove_package_progress(state, before.package_id, before.lifecycle_bucket);
                 if !state.package_has_files(&before.package_id) {
@@ -629,9 +632,12 @@ fn reduce_impl(
                 let mut remaining_files = FileStateIndex::default();
                 for (file_id, file) in std::mem::take(&mut state.files) {
                     if file.package_id == package_id {
+                        if state.selection.as_ref() == Some(&file_id) {
+                            state.selection = None;
+                        }
                         let before = FileDerivedState::from(&file);
                         removed_source_urls.insert(file.source_url.clone());
-                        if !file.lifecycle.is_terminal() {
+                        if !file.lifecycle.is_complete() {
                             resume_paths.push(file.path.clone());
                         }
                         remove_totals_contribution(&mut state.totals, before);
@@ -729,9 +735,32 @@ fn handle_empty_package_resolution(
             collision.incoming_package_id, collision.file_id, collision.existing_package_id
         )));
     }
-    state
+    let removed_package_ids: Vec<_> = state
         .packages
-        .retain(|_, existing| existing.key != package.key);
+        .iter()
+        .filter_map(|(id, existing)| (existing.key == package.key).then_some(*id))
+        .collect();
+    if !removed_package_ids.is_empty() {
+        state
+            .packages
+            .retain(|_, existing| existing.key != package.key);
+        let mut removed_source_urls = std::collections::HashSet::new();
+        state.files.retain(|file_id, file| {
+            if removed_package_ids.contains(&file.package_id) {
+                if state.selection.as_ref() == Some(file_id) {
+                    state.selection = None;
+                }
+                removed_source_urls.insert(file.source_url.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for source_url in removed_source_urls {
+            remove_unreferenced_source_url(state, &source_url);
+        }
+        recompute_derived(state);
+    }
     remove_unreferenced_source_url(state, &package.source_url);
     recompute_session_status(state);
     if persist_session {
@@ -2588,5 +2617,89 @@ mod tests {
                 .iter()
                 .any(|effect| matches!(effect, CoreEffect::PersistSession(..)))
         );
+    }
+
+    #[test]
+    fn terminal_failed_file_ignores_late_queue_start_and_cancel_events() {
+        let mut state = sample_state();
+        let file_id = FileId::from("file.bin");
+        let _ = reduce(
+            &mut state,
+            CoreEvent::FileFailed {
+                file_id: file_id.clone(),
+                message: "boom".to_string(),
+            },
+        );
+        assert!(matches!(
+            state.files[&file_id].lifecycle,
+            FileLifecycle::Failed { .. }
+        ));
+
+        for event in [
+            CoreEvent::FileQueued {
+                file_id: file_id.clone(),
+            },
+            CoreEvent::FileStarted {
+                file_id: file_id.clone(),
+                size: 200,
+            },
+            CoreEvent::FileResumeStarted {
+                file_id: file_id.clone(),
+                size: 200,
+            },
+            CoreEvent::FileCancelled {
+                file_id: file_id.clone(),
+            },
+        ] {
+            let _ = reduce(&mut state, event);
+            assert!(matches!(
+                state.files[&file_id].lifecycle,
+                FileLifecycle::Failed { ref message } if message == "boom"
+            ));
+        }
+    }
+
+    #[test]
+    fn empty_package_resolution_removes_existing_files_totals_and_selection() {
+        let mut state = sample_state();
+        let file_id = FileId::from("file.bin");
+        let package_id = state.files[&file_id].package_id;
+        let source_url = state.files[&file_id].source_url.clone();
+        state.selection = Some(file_id.clone());
+
+        let _ = reduce(
+            &mut state,
+            CoreEvent::PackageResolved {
+                package: ResolvedPackage {
+                    id: package_id,
+                    source_url: source_url.clone(),
+                    key: crate::core::PackageKey::new(source_url.clone()),
+                    display_name: "Empty".to_string(),
+                    files: Vec::new(),
+                    collision: None,
+                },
+            },
+        );
+
+        assert!(state.files.is_empty());
+        assert!(state.selection.is_none());
+        assert!(!state.urls.contains_key(&source_url));
+        assert_eq!(state.totals.run_total_bytes, 0);
+    }
+
+    #[test]
+    fn delete_file_and_delete_package_clear_dangling_selection() {
+        let mut state = sample_state();
+        let file_id = FileId::from("file.bin");
+        state.selection = Some(file_id.clone());
+        let _ = reduce(&mut state, CoreEvent::FileDeleted { file_id });
+        assert!(state.selection.is_none());
+
+        let mut state = sample_state();
+        let file_id = FileId::from("file.bin");
+        let package_id = state.files[&file_id].package_id;
+        state.selection = Some(file_id);
+        let _ = reduce(&mut state, CoreEvent::PackageDeleted { package_id });
+        assert!(state.selection.is_none());
     }
 }

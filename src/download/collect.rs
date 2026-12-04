@@ -107,11 +107,7 @@ pub fn collect_download_items(nodes: &mega::Nodes) -> Vec<DownloadItem<'_>> {
             if root.kind().is_folder() {
                 collect_files_recursive(nodes, root)
             } else {
-                let path = if single_root_file {
-                    single_file_package_path(&safe_path_component(root.name()))
-                } else {
-                    root.name().to_string()
-                };
+                let path = root_file_output_path(single_root_file, root.name());
                 vec![DownloadItem {
                     path,
                     node: root,
@@ -120,6 +116,14 @@ pub fn collect_download_items(nodes: &mega::Nodes) -> Vec<DownloadItem<'_>> {
             }
         })
         .collect()
+}
+
+fn root_file_output_path(single_root_file: bool, name: &str) -> String {
+    if single_root_file {
+        single_file_package_path(&safe_path_component(name))
+    } else {
+        safe_path_component(name)
+    }
 }
 
 /// Policy for resolving colliding output paths across collected packages.
@@ -303,9 +307,17 @@ fn next_available_duplicate_path(path: &str, used_paths: &mut HashSet<String>) -
 fn deduplicate_and_rename_sources<M>(
     sources: Vec<PureCollectedSource<'_, M>>,
 ) -> Vec<PureCollectedSource<'_, M>> {
+    deduplicate_and_rename_with_metadata(sources, remote_file_metadata)
+}
+
+fn deduplicate_and_rename_with_metadata<M>(
+    sources: Vec<PureCollectedSource<'_, M>>,
+    metadata_for: fn(&mega::Node) -> RemoteFileMetadata,
+) -> Vec<PureCollectedSource<'_, M>> {
     let mut resolved = Vec::with_capacity(sources.len());
     let mut used_paths = HashSet::<String>::new();
     let mut locations = HashMap::<String, (usize, usize)>::new();
+    let mut seen_by_original_path = HashMap::<String, Vec<(usize, usize)>>::new();
 
     for (source_idx, source) in sources.into_iter().enumerate() {
         resolved.push(PureCollectedSource {
@@ -318,18 +330,23 @@ fn deduplicate_and_rename_sources<M>(
 
         for mut candidate in source.candidates {
             let original_path = candidate.item.path.clone();
-            let incoming_meta = remote_file_metadata(candidate.item.node);
+            let incoming_meta = metadata_for(candidate.item.node);
+
+            if let Some(existing_entries) = seen_by_original_path.get(&original_path)
+                && existing_entries.iter().any(|&(s_idx, c_idx)| {
+                    let existing_meta = metadata_for(resolved[s_idx].candidates[c_idx].item.node);
+                    remote_files_match(existing_meta, incoming_meta)
+                })
+            {
+                continue;
+            }
 
             if let Some(&(existing_source_idx, existing_cand_idx)) = locations.get(&original_path) {
-                let existing_meta = remote_file_metadata(
+                let existing_meta = metadata_for(
                     resolved[existing_source_idx].candidates[existing_cand_idx]
                         .item
                         .node,
                 );
-                if remote_files_match(existing_meta, incoming_meta) {
-                    continue;
-                }
-
                 if incoming_meta.size > existing_meta.size {
                     let renamed_existing =
                         next_available_duplicate_path(&original_path, &mut used_paths);
@@ -349,6 +366,10 @@ fn deduplicate_and_rename_sources<M>(
             resolved[source_idx].candidates.push(candidate);
             used_paths.insert(final_path.clone());
             locations.insert(final_path, (source_idx, cand_idx));
+            seen_by_original_path
+                .entry(original_path)
+                .or_default()
+                .push((source_idx, cand_idx));
         }
     }
 
@@ -1093,5 +1114,50 @@ mod tests {
             common_collected_root_from_paths(["alpha/one.bin", "beta/two.bin"].into_iter()),
             None
         );
+    }
+
+    #[test]
+    fn multi_root_collection_sanitizes_parent_traversal_names() {
+        assert_eq!(root_file_output_path(false, "../evil"), ".._evil");
+        assert_eq!(
+            root_file_output_path(true, "../evil.bin"),
+            ".._evil/.._evil.bin"
+        );
+    }
+
+    #[tokio::test]
+    async fn deduplicate_and_rename_sources_deduplicates_against_displaced_entry() {
+        fn dated_meta(node: &mega::Node) -> RemoteFileMetadata {
+            RemoteFileMetadata {
+                size: node.size(),
+                modified_at: Some(1_700_000_000),
+                sparse_checksum: None,
+            }
+        }
+
+        let (_small_temp, _small_fixture, small_server, small_nodes) =
+            single_file_nodes_sized(67, 128).await;
+        let (_large_temp, _large_fixture, large_server, large_nodes) =
+            single_file_nodes_sized(130, 262_219).await;
+
+        let resolved = deduplicate_and_rename_with_metadata(
+            vec![
+                collect_pure_source(&small_nodes, |_| Some(())),
+                collect_pure_source(&large_nodes, |_| Some(())),
+                collect_pure_source(&small_nodes, |_| Some(())),
+            ],
+            dated_meta,
+        );
+
+        assert_eq!(resolved.len(), 3);
+        assert_eq!(
+            resolved[0].candidates[0].item.path,
+            "payload/payload (2).bin"
+        );
+        assert_eq!(resolved[1].candidates[0].item.path, "payload/payload.bin");
+        assert!(resolved[2].candidates.is_empty());
+
+        small_server.shutdown().await.unwrap();
+        large_server.shutdown().await.unwrap();
     }
 }

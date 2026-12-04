@@ -70,6 +70,10 @@ impl<'a> ResumeValidationStatusProgress<'a> {
 }
 
 impl DownloadProgress for ResumeValidationStatusProgress<'_> {
+    fn on_resume_validation_start(&self, name: &str) {
+        self.inner.on_resume_validation_start(name);
+    }
+
     fn on_resume_validation_progress(&self, name: &str, checked_bytes: u64, total_bytes: u64) {
         self.inner
             .on_resume_validation_progress(name, checked_bytes, total_bytes);

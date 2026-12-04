@@ -617,8 +617,8 @@ impl FileLifecycle {
     #[must_use]
     pub const fn is_terminal(&self) -> bool {
         match self {
-            Self::Complete => true,
-            Self::Planned | Self::Queued | Self::Downloading | Self::Failed { .. } => false,
+            Self::Complete | Self::Failed { .. } => true,
+            Self::Planned | Self::Queued | Self::Downloading => false,
         }
     }
 
@@ -777,7 +777,7 @@ impl DownloadState {
             url,
             self.files
                 .values()
-                .map(|file| (file.source_url.as_str(), file.lifecycle.is_terminal())),
+                .map(|file| (file.source_url.as_str(), file.lifecycle.is_complete())),
         )
     }
 

@@ -610,6 +610,19 @@ where
         .collect()
 }
 
+fn should_collect_resumable_item(
+    url: &str,
+    handle: &str,
+    path: &str,
+    resumable_file_ids: &std::collections::HashSet<crate::core::FileId>,
+    ignored_paths: &std::collections::HashSet<String>,
+) -> bool {
+    let remote_id = crate::core::FileId::for_remote_file(url, handle);
+    resumable_file_ids.contains(&remote_id)
+        || resumable_file_ids.contains(path)
+        || !ignored_paths.contains(path)
+}
+
 async fn collect_and_register_cli_packages<'a>(
     downloader: &crate::Downloader,
     no_progress: &Arc<dyn DownloadProgress>,
@@ -623,16 +636,8 @@ async fn collect_and_register_cli_packages<'a>(
             "  {url} ... {} file(s)",
             package.files.len() + package.skipped
         );
-        let package_id = package.id;
+        register_cli_package_in_session(session, &url, &package).map_err(crate::Error::Download)?;
         append_cli_package_files(&mut package_files, package).map_err(crate::Error::Download)?;
-        let registered = package_files
-            .iter()
-            .find(|entry| entry.id == package_id)
-            .ok_or_else(|| {
-                crate::Error::Download(format!("Collected package {package_id} was not retained"))
-            })?;
-        register_cli_package_in_session(session, &url, registered)
-            .map_err(crate::Error::Download)?;
     }
     Ok(package_files)
 }
@@ -703,7 +708,7 @@ async fn download_all(
 
     let progress_trait: Arc<dyn DownloadProgress> = progress.clone();
 
-    let results: Vec<_> = stream::iter(files)
+    let mut downloads = stream::iter(files)
         .map(|item| {
             let progress = Arc::clone(&progress_trait);
             async move {
@@ -713,15 +718,10 @@ async fn download_all(
                 (item.path.clone(), result)
             }
         })
-        .buffer_unordered(downloader.config().concurrent_files.get())
-        .collect()
-        .await;
-
-    // Use aggregate peak, not per-file peak
-    builder.set_peak_speed(progress.peak_speed());
+        .buffer_unordered(downloader.config().concurrent_files.get());
 
     let mut had_failures = false;
-    for (path, result) in results {
+    while let Some((path, result)) = downloads.next().await {
         let file_id = session_state
             .as_deref()
             .and_then(|state| {
@@ -736,6 +736,9 @@ async fn download_all(
                 builder.add_download(&file_stats);
                 if let Some(ref mut state) = session_state.as_deref_mut() {
                     mark_session_file_complete(state, &file_id, &path);
+                    if let Err(error) = state.save() {
+                        log::warn!("Failed to persist CLI session progress: {error}");
+                    }
                 }
             }
             Err(e) => {
@@ -743,10 +746,16 @@ async fn download_all(
                 let _ = progress.progress.println(format!("Download error: {e:?}"));
                 if let Some(ref mut state) = session_state.as_deref_mut() {
                     mark_session_file_error(state, &file_id, &path, &e.to_string());
+                    if let Err(error) = state.save() {
+                        log::warn!("Failed to persist CLI session progress: {error}");
+                    }
                 }
             }
         }
     }
+
+    // Use aggregate peak, not per-file peak
+    builder.set_peak_speed(progress.peak_speed());
 
     Ok(had_failures)
 }
@@ -1145,11 +1154,13 @@ async fn resume_session(
         &all_nodes,
         &mut session,
         |url, item| {
-            let remote_id = crate::core::FileId::for_remote_file(url, item.node.handle());
-            resumable_file_ids.is_empty()
-                || resumable_file_ids.contains(&remote_id)
-                || resumable_file_ids.contains(item.path.as_str())
-                || !ignored_paths.contains(&item.path)
+            should_collect_resumable_item(
+                url,
+                item.node.handle(),
+                &item.path,
+                &resumable_file_ids,
+                &ignored_paths,
+            )
         },
     )
     .await?;
@@ -1716,5 +1727,159 @@ mod tests {
                 crate::core::FileId::from("episode-2.mkv")
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn collect_and_register_cli_packages_assigns_distinct_source_urls_per_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let _cwd = crate::test_support::CurrentDirGuard::set(dir.path());
+        let first = crate::fake_mega::create_fake_mega_fixture(
+            &dir.path().join("f1"),
+            "shared.bin",
+            128,
+            11,
+        )
+        .await
+        .unwrap();
+        let second =
+            crate::fake_mega::create_fake_mega_fixture(&dir.path().join("f2"), "shared", 128, 12)
+                .await
+                .unwrap();
+        let first_server = crate::fake_mega::FakeMegaServer::spawn(first.clone(), 1).unwrap();
+        let second_server = crate::fake_mega::FakeMegaServer::spawn(second.clone(), 1).unwrap();
+        let http = mega::http_client_builder().unwrap().build().unwrap();
+        let first_client = mega::Client::builder()
+            .origin(first_server.origin().clone())
+            .build(http.clone())
+            .unwrap();
+        let second_client = mega::Client::builder()
+            .origin(second_server.origin().clone())
+            .build(http)
+            .unwrap();
+        let first_nodes = first_client
+            .fetch_public_nodes(&first.public_url())
+            .await
+            .unwrap();
+        let second_nodes = second_client
+            .fetch_public_nodes(&second.public_url())
+            .await
+            .unwrap();
+        let downloader = crate::Downloader::new(first_client, DownloadConfig::default());
+        let no_progress: Arc<dyn DownloadProgress> = Arc::new(NoProgress);
+
+        let url1 = first.public_url();
+        let url2 = second.public_url();
+        let mut session = session_snapshot(vec![
+            (url1.as_str(), UrlFixtureStatus::Fetched),
+            (url2.as_str(), UrlFixtureStatus::Fetched),
+        ]);
+        let all_nodes = vec![
+            (0, url1.clone(), first_nodes),
+            (1, url2.clone(), second_nodes),
+        ];
+
+        let packages = collect_and_register_cli_packages(
+            &downloader,
+            &no_progress,
+            &all_nodes,
+            &mut session,
+            |_, _| true,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(packages.len(), 1);
+        assert_eq!(session.packages.len(), 1);
+        assert_eq!(session.packages[0].files.len(), 2);
+        assert_eq!(session.packages[0].files[0].path, "shared/shared.bin");
+        assert_eq!(session.packages[0].files[0].source_url, url1);
+        assert_eq!(session.packages[0].files[1].path, "shared/shared");
+        assert_eq!(session.packages[0].files[1].source_url, url2);
+
+        first_server.shutdown().await.unwrap();
+        second_server.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn resume_filter_skips_ignored_paths_when_resumable_file_ids_is_empty() {
+        let resumable_file_ids = std::collections::HashSet::new();
+        let ignored_paths = std::collections::HashSet::from(["done.bin".to_string()]);
+        assert!(!should_collect_resumable_item(
+            "https://mega.nz/file/root",
+            "node-1",
+            "done.bin",
+            &resumable_file_ids,
+            &ignored_paths
+        ));
+        assert!(should_collect_resumable_item(
+            "https://mega.nz/file/root",
+            "node-2",
+            "pending.bin",
+            &resumable_file_ids,
+            &ignored_paths
+        ));
+    }
+
+    #[tokio::test]
+    async fn download_all_persists_completed_file_incrementally() {
+        let dir = tempfile::tempdir().unwrap();
+        let _state_guard = crate::test_support::StateDirectoryGuard::set(&dir.path().join("state"));
+        std::fs::create_dir_all(dir.path().join("out")).unwrap();
+        let _cwd = crate::test_support::CurrentDirGuard::set(&dir.path().join("out"));
+
+        let good = crate::fake_mega::create_fake_mega_fixture(
+            &dir.path().join("good"),
+            "good.bin",
+            1024,
+            21,
+        )
+        .await
+        .unwrap();
+        let good_server = crate::fake_mega::FakeMegaServer::spawn(good.clone(), 1).unwrap();
+        let http = mega::http_client_builder().unwrap().build().unwrap();
+        let good_client = mega::Client::builder()
+            .origin(good_server.origin().clone())
+            .build(http)
+            .unwrap();
+        let good_nodes = good_client
+            .fetch_public_nodes(&good.public_url())
+            .await
+            .unwrap();
+        let downloader = crate::Downloader::new(good_client, DownloadConfig::default());
+        let no_progress: Arc<dyn DownloadProgress> = Arc::new(NoProgress);
+        let packages =
+            vec![collect_cli_package_files(&downloader, &no_progress, &good_nodes, |_| true).await];
+
+        let mut session = session_snapshot(vec![(
+            good.public_url().as_str(),
+            UrlFixtureStatus::Fetched,
+        )]);
+        register_cli_package_in_session(&mut session, &good.public_url(), &packages[0]).unwrap();
+        persist_session(&mut session).unwrap();
+
+        let items: Vec<DownloadItem> = packages.into_iter().flat_map(|p| p.files).collect();
+        let multi = MultiProgress::new();
+        let bar = multi.add(ProgressBar::hidden());
+        let cli_progress = Arc::new(CliDownloadProgress::new(multi, bar));
+        let mut builder = SessionStatsBuilder::new();
+        let had_failures = download_all(
+            &downloader,
+            &items,
+            &cli_progress,
+            &mut builder,
+            Some(&mut session),
+        )
+        .await
+        .unwrap();
+
+        assert!(!had_failures);
+        let reloaded = SessionSnapshot::load(&session.state_path()).unwrap();
+        assert!(
+            reloaded
+                .iter_files()
+                .all(|file| file.lifecycle.is_complete())
+        );
+
+        good_server.shutdown().await.unwrap();
     }
 }

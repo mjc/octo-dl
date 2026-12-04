@@ -81,10 +81,7 @@ impl<F: FileSystem> Downloader<F> {
             resume_validation.source
         );
         let preserve_existing = resume_validation.trusted_count > 0;
-        let preserve_sidecar_after_stat_failure = resume_validation.sidecar_loaded
-            && self.fs.file_exists(part_path).await
-            && self.fs.file_fingerprint(part_path).await.is_none();
-        if !preserve_existing && !preserve_sidecar_after_stat_failure {
+        if !preserve_existing {
             let _ = delete_sidecar(sidecar_path).await;
         }
         if resume_validation.sidecar_loaded && resume_validation.trusted_count == 0 {
@@ -347,6 +344,156 @@ mod tests {
             assert_eq!(prepared.trusted_bytes, 0);
             assert!(prepared.trusted_for_download.iter().all(Option::is_none));
             assert_eq!(progress.calls.load(Ordering::SeqCst), 0);
+            assert!(!tokio::fs::try_exists(&sidecar_path).await.unwrap());
+
+            harness.shutdown().await;
+        });
+    }
+
+    struct StatFailingFs(crate::fs::TokioFileSystem);
+
+    impl crate::fs::FileSystem for StatFailingFs {
+        fn file_exists(
+            &self,
+            path: &std::path::Path,
+        ) -> impl std::future::Future<Output = bool> + Send {
+            self.0.file_exists(path)
+        }
+
+        fn file_size(
+            &self,
+            path: &std::path::Path,
+        ) -> impl std::future::Future<Output = Option<u64>> + Send {
+            self.0.file_size(path)
+        }
+
+        fn file_fingerprint(
+            &self,
+            path: &std::path::Path,
+        ) -> impl std::future::Future<Output = Option<crate::fs::FileFingerprint>> + Send {
+            self.0.file_fingerprint(path)
+        }
+
+        fn create_dir_all(
+            &self,
+            path: &std::path::Path,
+        ) -> impl std::future::Future<Output = std::io::Result<()>> + Send {
+            self.0.create_dir_all(path)
+        }
+
+        fn create_file(
+            &self,
+            path: &std::path::Path,
+            size: u64,
+        ) -> impl std::future::Future<Output = std::io::Result<tokio::fs::File>> + Send {
+            self.0.create_file(path, size)
+        }
+
+        fn open_part_file(
+            &self,
+            path: &std::path::Path,
+            size: u64,
+            preserve_existing: bool,
+        ) -> impl std::future::Future<Output = std::io::Result<tokio::fs::File>> + Send {
+            self.0.open_part_file(path, size, preserve_existing)
+        }
+
+        fn open_part_file_for_resume(
+            &self,
+            path: &std::path::Path,
+        ) -> impl std::future::Future<Output = std::io::Result<tokio::fs::File>> + Send {
+            self.0.open_part_file_for_resume(path)
+        }
+
+        fn fingerprint_open_file(
+            &self,
+            _file: &tokio::fs::File,
+        ) -> impl std::future::Future<Output = Option<crate::fs::FileFingerprint>> + Send {
+            std::future::ready(None)
+        }
+
+        fn read_exact_at(
+            &self,
+            path: &std::path::Path,
+            offset: u64,
+            buf: &mut [u8],
+        ) -> impl std::future::Future<Output = std::io::Result<()>> + Send {
+            self.0.read_exact_at(path, offset, buf)
+        }
+
+        fn rename_file(
+            &self,
+            from: &std::path::Path,
+            to: &std::path::Path,
+        ) -> impl std::future::Future<Output = std::io::Result<()>> + Send {
+            self.0.rename_file(from, to)
+        }
+
+        fn sync_directory(
+            &self,
+            path: &std::path::Path,
+        ) -> impl std::future::Future<Output = std::io::Result<()>> + Send {
+            self.0.sync_directory(path)
+        }
+
+        fn sync_file(
+            &self,
+            path: &std::path::Path,
+        ) -> impl std::future::Future<Output = std::io::Result<()>> + Send {
+            self.0.sync_file(path)
+        }
+
+        fn remove_file(
+            &self,
+            path: &std::path::Path,
+        ) -> impl std::future::Future<Output = std::io::Result<()>> + Send {
+            self.0.remove_file(path)
+        }
+    }
+
+    #[test]
+    fn prepare_transfer_resume_deletes_sidecar_when_open_file_fingerprint_fails() {
+        run_with_large_stack_current_thread_runtime("prepare-transfer-stat-failure", || async {
+            let harness =
+                FakeMegaDownloadHarness::new(62, 300_000, DownloadConfig::default()).await;
+            tokio::fs::create_dir_all(&harness.output_dir)
+                .await
+                .unwrap();
+            let output_path = harness.output_path(harness.fixture.file_name());
+            let output_path_string = output_path.to_string_lossy().into_owned();
+            let part_path = part_path(&output_path_string);
+            let sidecar_path = sidecar_path(&output_path_string);
+            let node = harness.node();
+            let first = mega::mega_chunk_boundaries(node.size())[0];
+            tokio::fs::write(&part_path, vec![0xa5; usize_from_u64(node.size())])
+                .await
+                .unwrap();
+            let sidecar = sidecar_for_chunk(
+                node.size(),
+                *node.condensed_mac().unwrap(),
+                first.index,
+                [5u8; 16],
+            );
+            save_sidecar_atomic(&sidecar_path, &sidecar).await.unwrap();
+
+            let http = mega::http_client_builder().unwrap().build().unwrap();
+            let client = mega::Client::builder()
+                .origin(harness.server.origin().clone())
+                .build(http)
+                .unwrap();
+            let stat_failing_downloader = Downloader::with_fs(
+                client,
+                DownloadConfig::default(),
+                StatFailingFs(crate::fs::TokioFileSystem::default()),
+            );
+            let progress: Arc<dyn DownloadProgress> = Arc::new(super::super::callbacks::NoProgress);
+            let target = super::super::path::ResolvedOutputTarget::direct(&output_path_string);
+            let prepared = stat_failing_downloader
+                .prepare_transfer_resume(node, &target, &progress, None)
+                .await
+                .unwrap();
+
+            assert_eq!(prepared.trusted_bytes, 0);
             assert!(!tokio::fs::try_exists(&sidecar_path).await.unwrap());
 
             harness.shutdown().await;

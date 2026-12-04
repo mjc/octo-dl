@@ -267,7 +267,7 @@ impl SessionSnapshot {
         super::model::url_has_remaining_work(
             url,
             self.iter_files()
-                .map(|file| (file.source_url.as_str(), file.lifecycle.is_terminal())),
+                .map(|file| (file.source_url.as_str(), file.lifecycle.is_complete())),
         )
     }
 
@@ -400,7 +400,7 @@ impl SessionSnapshot {
     #[must_use]
     pub fn remaining_count(&self) -> usize {
         self.iter_files()
-            .filter(|file| !file.lifecycle.is_terminal())
+            .filter(|file| !file.lifecycle.is_complete())
             .count()
     }
 
@@ -531,6 +531,8 @@ const fn session_resume_priority(snapshot: &SessionSnapshot) -> u8 {
 /// relationships are invalid.
 #[derive(Debug, thiserror::Error)]
 pub enum SnapshotValidationError {
+    #[error("invalid session id {0:?}")]
+    InvalidSessionId(String),
     #[error("unsupported session version {0}")]
     UnsupportedVersion(u32),
     #[error("empty sessions cannot be persisted")]
@@ -558,11 +560,25 @@ pub enum SnapshotValidationError {
     },
 }
 
+#[must_use]
+pub fn is_valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && !id.contains(['/', '\\', '\0'])
+        && !id.contains("..")
+}
+
 /// Checks that a persisted session snapshot satisfies its invariants.
 ///
 /// # Errors
 /// Returns the first invariant violation found in the snapshot.
 pub fn validate_snapshot(snapshot: &SessionSnapshot) -> Result<(), SnapshotValidationError> {
+    if !is_valid_session_id(&snapshot.id) {
+        return Err(SnapshotValidationError::InvalidSessionId(
+            snapshot.id.clone(),
+        ));
+    }
     if snapshot.version != SESSION_VERSION {
         return Err(SnapshotValidationError::UnsupportedVersion(
             snapshot.version,
@@ -1001,5 +1017,21 @@ packages = []
                 .lifecycle
                 .is_complete()
         );
+    }
+
+    #[test]
+    fn validate_snapshot_rejects_unsafe_session_ids() {
+        for bad_id in ["", ".", "..", "../escape", "a/b", "a\\b", "bad\0id"] {
+            let mut snapshot = SessionSnapshot::new(DownloadConfig::default(), test_credentials());
+            snapshot.id = bad_id.to_string();
+            snapshot.urls.push(SessionUrlSnapshot {
+                url: "https://mega.nz/file/abc#key".to_string(),
+                error: None,
+            });
+            assert!(matches!(
+                validate_snapshot(&snapshot),
+                Err(SnapshotValidationError::InvalidSessionId(ref id)) if id == bad_id
+            ));
+        }
     }
 }

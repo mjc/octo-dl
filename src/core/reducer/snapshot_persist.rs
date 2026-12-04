@@ -148,7 +148,7 @@ pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
         packages
             .iter()
             .flat_map(|package| &package.files)
-            .map(|file| (file.source_url.as_str(), file.lifecycle.is_terminal())),
+            .map(|file| (file.source_url.as_str(), file.lifecycle.is_complete())),
         urls.iter()
             .map(|tracked_url| (tracked_url.url.as_str(), tracked_url.error.is_some())),
     )

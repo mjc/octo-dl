@@ -126,7 +126,7 @@ impl SessionAdapter {
         } else if SessionCompletionFacts::from_parts(
             session
                 .iter_files()
-                .map(|file| (file.source_url.as_str(), file.lifecycle.is_terminal())),
+                .map(|file| (file.source_url.as_str(), file.lifecycle.is_complete())),
             session
                 .urls
                 .iter()

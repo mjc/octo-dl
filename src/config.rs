@@ -454,7 +454,7 @@ impl ServiceCredentials {
 
     /// Encrypts plaintext credentials with the service config's random key.
     pub fn encrypt_in_place_with_key(&mut self, key: &CredentialKey) {
-        if !self.encrypted {
+        if !self.encrypted && self.has_credentials() {
             self.email = encrypt_credential_with_key(&self.email, key);
             self.password = encrypt_credential_with_key(&self.password, key);
             if !self.mfa.is_empty() {
@@ -1239,6 +1239,21 @@ path = "/tmp/downloads"
     }
 
     #[test]
+    fn encrypt_in_place_with_key_ignores_empty_credentials() {
+        let mut creds = ServiceCredentials {
+            encrypted: false,
+            email: String::new(),
+            password: String::new(),
+            mfa: String::new(),
+            saved_session: None,
+        };
+        let key = CredentialKey::generate();
+        creds.encrypt_in_place_with_key(&key);
+        assert!(!creds.encrypted);
+        assert!(!creds.has_credentials());
+    }
+
+    #[test]
     fn service_config_load_reports_path_in_io_errors() {
         let path = Path::new("/definitely/missing/octo-dl-config.toml");
         let error = ServiceConfig::load(path).expect_err("missing config should fail");
@@ -1272,13 +1287,13 @@ path = "/tmp/downloads"
 
             creds.encrypt_in_place_with_key(&key);
 
-            prop_assert!(creds.encrypted);
+            prop_assert_eq!(creds.encrypted, creds.has_credentials());
             prop_assert_eq!(
                 creds.decrypt_if_needed_with_key(&key),
                 Some((email, password, mfa.clone()))
             );
-            if mfa.is_empty() {
-                prop_assert!(creds.mfa.is_empty());
+            if mfa.is_empty() || !creds.has_credentials() {
+                prop_assert_eq!(creds.mfa, mfa);
             } else {
                 prop_assert_ne!(creds.mfa, mfa);
             }
