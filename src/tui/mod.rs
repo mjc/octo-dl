@@ -94,7 +94,9 @@ pub async fn run(
         mut action_rx,
         state_tx,
         shared_state,
-    } = app.shared_state_channels(api_enabled, DashboardUiMode::Tui);
+    } = app
+        .shared_state_channels(api_enabled, DashboardUiMode::Tui)
+        .map_err(io::Error::other)?;
 
     // Start the API server (if enabled)
     let api_server = if let Some(listen) = tui_listen {
@@ -158,7 +160,9 @@ pub async fn run_api_only(
         mut action_rx,
         state_tx,
         shared_state,
-    } = app.shared_state_channels(true, DashboardUiMode::Headless);
+    } = app
+        .shared_state_channels(true, DashboardUiMode::Headless)
+        .map_err(io::Error::other)?;
 
     // Start the API server (with optional remote TUI publishing)
     let api_server = if let Some(listen) = tui_listen {

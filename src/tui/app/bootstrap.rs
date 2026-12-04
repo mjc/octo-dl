@@ -357,11 +357,11 @@ impl App {
         &self,
         enabled: bool,
         ui_mode: DashboardUiMode,
-    ) -> SharedStateChannels {
+    ) -> Result<SharedStateChannels, postcard::Error> {
         let (action_tx, action_rx) = mpsc::channel::<UiAction>(64);
         let initial_state = if enabled {
             SharedDashboardSnapshot {
-                binary: bytes::Bytes::from(self.borrowed_dashboard_postcard(ui_mode, false)),
+                binary: bytes::Bytes::from(self.borrowed_dashboard_postcard(ui_mode, false)?),
                 targets: std::sync::Arc::new(self.target_index()),
             }
         } else {
@@ -372,11 +372,11 @@ impl App {
             action_tx,
             state_rx,
         });
-        SharedStateChannels {
+        Ok(SharedStateChannels {
             action_rx,
             state_tx,
             shared_state,
-        }
+        })
     }
 
     pub(crate) async fn start_api_server(

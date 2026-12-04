@@ -1114,9 +1114,8 @@ impl App {
         &self,
         ui_mode: DashboardUiMode,
         read_only: bool,
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>, postcard::Error> {
         postcard::to_stdvec(&DashboardStateRef::new(self, ui_mode, read_only))
-            .expect("dashboard state should serialize")
     }
 
     pub(crate) fn target_index(&self) -> TargetIndex {
@@ -1276,9 +1275,10 @@ mod tests {
         ui_mode: DashboardUiMode,
         read_only: bool,
     ) {
-        let borrowed: DownloadDashboardState =
-            dashboard_state_from_postcard(&app.borrowed_dashboard_postcard(ui_mode, read_only))
-                .unwrap();
+        let borrowed: DownloadDashboardState = dashboard_state_from_postcard(
+            &app.borrowed_dashboard_postcard(ui_mode, read_only).unwrap(),
+        )
+        .unwrap();
         let owned = app.dashboard_state(ui_mode, read_only);
         assert_eq!(borrowed, owned);
     }
@@ -1298,7 +1298,8 @@ mod tests {
         reset_core_package_stats_call_count();
 
         let _: DownloadDashboardState = dashboard_state_from_postcard(
-            &app.borrowed_dashboard_postcard(DashboardUiMode::Tui, false),
+            &app.borrowed_dashboard_postcard(DashboardUiMode::Tui, false)
+                .unwrap(),
         )
         .unwrap();
 
@@ -1325,7 +1326,8 @@ mod tests {
         });
 
         let state = dashboard_state_from_postcard(
-            &app.borrowed_dashboard_postcard(DashboardUiMode::Tui, false),
+            &app.borrowed_dashboard_postcard(DashboardUiMode::Tui, false)
+                .unwrap(),
         )
         .unwrap();
 
@@ -1367,7 +1369,8 @@ mod tests {
         );
 
         let state = dashboard_state_from_postcard(
-            &app.borrowed_dashboard_postcard(DashboardUiMode::Tui, false),
+            &app.borrowed_dashboard_postcard(DashboardUiMode::Tui, false)
+                .unwrap(),
         )
         .unwrap();
 

@@ -693,7 +693,7 @@ impl App {
     pub(crate) fn publish_snapshot_if_observed(
         &mut self,
         state_tx: &watch::Sender<SharedDashboardSnapshot>,
-    ) -> bool {
+    ) -> Result<bool, postcard::Error> {
         self.publish_dashboard_snapshot_if_observed(state_tx, DashboardUiMode::Tui, false)
     }
 
@@ -702,16 +702,16 @@ impl App {
         state_tx: &watch::Sender<SharedDashboardSnapshot>,
         ui_mode: DashboardUiMode,
         read_only: bool,
-    ) -> bool {
+    ) -> Result<bool, postcard::Error> {
         let observed = match ui_mode {
             DashboardUiMode::Tui => state_tx.receiver_count() > 1,
             DashboardUiMode::Headless | DashboardUiMode::Attached => state_tx.receiver_count() > 0,
         };
         if observed {
-            state_tx.send_replace(self.cached_dashboard_snapshot(ui_mode, read_only));
-            return true;
+            state_tx.send_replace(self.cached_dashboard_snapshot(ui_mode, read_only)?);
+            return Ok(true);
         }
-        false
+        Ok(false)
     }
 
     pub(crate) fn has_active_dashboard_transfer(&self) -> bool {
@@ -838,11 +838,13 @@ impl App {
                         self.handle_download_event(evt);
                         if let Some(state_tx) = state_tx {
                             self.mark_dashboard_dirty();
-                            let _ = self.publish_dashboard_snapshot_if_observed(
+                            if let Err(error) = self.publish_dashboard_snapshot_if_observed(
                                 state_tx,
                                 DashboardUiMode::Headless,
                                 false,
-                            );
+                            ) {
+                                log::error!("Failed to serialize dashboard snapshot: {error}");
+                            }
                         }
                     } else {
                         log::warn!("Event channel closed");
@@ -860,12 +862,13 @@ impl App {
                 _ = speed_interval.tick() => {
                     if self.refresh_headless_speeds()
                         && let Some(state_tx) = state_tx
-                    {
-                        let _ = self.publish_dashboard_snapshot_if_observed(
+                        && let Err(error) = self.publish_dashboard_snapshot_if_observed(
                             state_tx,
                             DashboardUiMode::Headless,
                             false,
-                        );
+                        )
+                    {
+                        log::error!("Failed to serialize dashboard snapshot: {error}");
                     }
                 }
             }
@@ -881,11 +884,13 @@ impl App {
             }
             if dashboard_dirty && let Some(state_tx) = state_tx {
                 self.mark_dashboard_dirty();
-                let _ = self.publish_dashboard_snapshot_if_observed(
+                if let Err(error) = self.publish_dashboard_snapshot_if_observed(
                     state_tx,
                     DashboardUiMode::Headless,
                     false,
-                );
+                ) {
+                    log::error!("Failed to serialize dashboard snapshot: {error}");
+                }
             }
         }
         self.flush_session_persistence();
@@ -1564,7 +1569,9 @@ mod tests {
             state_tx,
             shared_state,
             ..
-        } = app.shared_state_channels(true, DashboardUiMode::Headless);
+        } = app
+            .shared_state_channels(true, DashboardUiMode::Headless)
+            .unwrap();
         let shared_state = shared_state.expect("shared state should be enabled");
 
         app.status = "updated from runtime".to_string();
@@ -1573,7 +1580,7 @@ mod tests {
             &state_tx,
             DashboardUiMode::Headless,
             false,
-        ));
+        ).unwrap());
 
         let snapshot = shared_snapshot(&shared_state);
         assert_eq!(snapshot.status, "updated from runtime");
@@ -1587,17 +1594,18 @@ mod tests {
             state_tx,
             shared_state,
             ..
-        } = app.shared_state_channels(true, DashboardUiMode::Tui);
+        } = app
+            .shared_state_channels(true, DashboardUiMode::Tui)
+            .unwrap();
         let shared_state = shared_state.expect("shared state should be enabled");
         let initial = shared_state.state_rx.borrow().binary.clone();
 
         app.status = "should not publish".to_string();
 
-        assert!(!app.publish_dashboard_snapshot_if_observed(
-            &state_tx,
-            DashboardUiMode::Tui,
-            false,
-        ));
+        assert!(
+            !app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Tui, false,)
+                .unwrap()
+        );
         assert_eq!(
             shared_state.state_rx.borrow().binary.as_ref(),
             initial.as_ref()
@@ -1607,6 +1615,7 @@ mod tests {
 
         assert!(
             app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Tui, false,)
+                .unwrap()
         );
         assert_eq!(shared_snapshot(&shared_state).status, "should not publish");
     }
@@ -1619,7 +1628,9 @@ mod tests {
             state_tx,
             shared_state,
             ..
-        } = app.shared_state_channels(true, DashboardUiMode::Headless);
+        } = app
+            .shared_state_channels(true, DashboardUiMode::Headless)
+            .unwrap();
         let shared_state = shared_state.expect("shared state should be enabled");
 
         app.status = "first".to_string();
@@ -1628,7 +1639,7 @@ mod tests {
             &state_tx,
             DashboardUiMode::Headless,
             false,
-        ));
+        ).unwrap());
         assert_eq!(shared_snapshot(&shared_state).status, "first");
 
         app.status = "second".to_string();
@@ -1636,7 +1647,7 @@ mod tests {
             &state_tx,
             DashboardUiMode::Headless,
             false,
-        ));
+        ).unwrap());
         assert_eq!(shared_snapshot(&shared_state).status, "first");
 
         app.mark_dashboard_dirty();
@@ -1644,7 +1655,7 @@ mod tests {
             &state_tx,
             DashboardUiMode::Headless,
             false,
-        ));
+        ).unwrap());
         assert_eq!(shared_snapshot(&shared_state).status, "second");
     }
 
@@ -1656,7 +1667,9 @@ mod tests {
             state_tx,
             shared_state,
             ..
-        } = app.shared_state_channels(true, DashboardUiMode::Headless);
+        } = app
+            .shared_state_channels(true, DashboardUiMode::Headless)
+            .unwrap();
         let shared_state = shared_state.expect("shared state should be enabled");
 
         app.status = "first".to_string();
@@ -1665,7 +1678,7 @@ mod tests {
             &state_tx,
             DashboardUiMode::Headless,
             false,
-        ));
+        ).unwrap());
         let first = shared_state.state_rx.borrow().binary.clone();
         let first_ptr = first.as_ptr();
 
@@ -1674,7 +1687,7 @@ mod tests {
             &state_tx,
             DashboardUiMode::Headless,
             false,
-        ));
+        ).unwrap());
         assert_eq!(shared_state.state_rx.borrow().binary.as_ptr(), first_ptr);
         assert_eq!(shared_snapshot(&shared_state).status, "first");
 
@@ -1683,7 +1696,7 @@ mod tests {
             &state_tx,
             DashboardUiMode::Headless,
             false,
-        ));
+        ).unwrap());
         assert_eq!(shared_snapshot(&shared_state).status, "second");
     }
 
@@ -2245,7 +2258,9 @@ mod tests {
             state_tx,
             shared_state,
             ..
-        } = app.shared_state_channels(true, DashboardUiMode::Headless);
+        } = app
+            .shared_state_channels(true, DashboardUiMode::Headless)
+            .unwrap();
         let mut shared_state = shared_state.expect("shared state should be enabled");
 
         let file_id = FileId::from("episode.bin");

@@ -545,7 +545,7 @@ impl App {
         &mut self,
         ui_mode: DashboardUiMode,
         read_only: bool,
-    ) -> SharedDashboardSnapshot {
+    ) -> Result<SharedDashboardSnapshot, postcard::Error> {
         let key = DashboardCacheKey {
             revision: self.dashboard_revision,
             ui_mode,
@@ -553,12 +553,12 @@ impl App {
         };
         if self.dashboard_snapshot_cache_key != Some(key) {
             self.dashboard_snapshot_cache = SharedDashboardSnapshot {
-                binary: Bytes::from(self.borrowed_dashboard_postcard(ui_mode, read_only)),
+                binary: Bytes::from(self.borrowed_dashboard_postcard(ui_mode, read_only)?),
                 targets: std::sync::Arc::new(self.target_index()),
             };
             self.dashboard_snapshot_cache_key = Some(key);
         }
-        self.dashboard_snapshot_cache.clone()
+        Ok(self.dashboard_snapshot_cache.clone())
     }
 
     pub(crate) fn is_verification_active(&self, id: &FileId) -> bool {
