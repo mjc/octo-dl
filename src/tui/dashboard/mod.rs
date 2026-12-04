@@ -18,7 +18,7 @@ use super::app::{ExpansionOverride, FileStatus, Popup, QueueTarget, StatusBanner
 
 pub(in crate::tui) use filter::{
     FilterCounts, FilterTab, InspectorTab, ItemFilterFlags, contains_ignore_ascii_case,
-    tab_hitboxes, tab_label_text,
+    filtered_snapshot_view, snapshot_filter_counts, tab_hitboxes, tab_label_text,
 };
 pub(in crate::tui) use snapshot::package_label_for_file_ref;
 #[cfg(test)]
@@ -66,6 +66,7 @@ impl DashboardLayout {
     }
 }
 
+#[cfg(test)]
 pub(super) fn dashboard_layout(area: Rect) -> DashboardLayout {
     dashboard_layout_with_options(area, false)
 }
@@ -497,14 +498,15 @@ pub enum AttachedMode {
     Browsing,
     AddingUrls(tui_input::Input),
     Confirming(AttachedConfirmation),
+    Inspector,
 }
 
 impl AttachedMode {
     #[must_use]
-    pub const fn is_confirming(&self) -> bool {
+    pub const fn blocks_mouse(&self) -> bool {
         match self {
-            Self::Confirming(_) => true,
-            Self::Browsing | Self::AddingUrls(_) => false,
+            Self::Browsing => false,
+            Self::AddingUrls(_) | Self::Confirming(_) | Self::Inspector => true,
         }
     }
 
@@ -513,7 +515,7 @@ impl AttachedMode {
     pub const fn is_browsing(&self) -> bool {
         match self {
             Self::Browsing => true,
-            Self::AddingUrls(_) | Self::Confirming(_) => false,
+            Self::AddingUrls(_) | Self::Confirming(_) | Self::Inspector => false,
         }
     }
 
@@ -522,7 +524,7 @@ impl AttachedMode {
     pub fn url_input_value(&self) -> Option<&str> {
         match self {
             Self::AddingUrls(input) => Some(input.value()),
-            Self::Browsing | Self::Confirming(_) => None,
+            Self::Browsing | Self::Confirming(_) | Self::Inspector => None,
         }
     }
 
@@ -531,7 +533,7 @@ impl AttachedMode {
     pub const fn confirmation(&self) -> Option<&AttachedConfirmation> {
         match self {
             Self::Confirming(confirmation) => Some(confirmation),
-            Self::Browsing | Self::AddingUrls(_) => None,
+            Self::Browsing | Self::AddingUrls(_) | Self::Inspector => None,
         }
     }
 }
@@ -543,6 +545,9 @@ pub struct AttachedDashboard {
     pub should_quit: bool,
     pub status: StatusBanner,
     pub mode: AttachedMode,
+    pub filter: crate::tui::app::FilterState,
+    pub inspector_open: bool,
+    pub inspector_tab: InspectorTab,
     pub(crate) terminal_area: ratatui::layout::Rect,
     /// Client overrides for server package expansion state.
     pub(crate) package_expansion_overrides: FxHashMap<String, ExpansionOverride>,
@@ -562,12 +567,18 @@ pub struct AttachedConfirmation {
 }
 
 impl AttachedDashboard {
+    #[must_use]
+    pub fn visible_state(&self) -> Option<std::borrow::Cow<'_, DownloadDashboardState>> {
+        let state = self.state.as_deref()?;
+        Some(filtered_snapshot_view(
+            state,
+            self.filter.tab,
+            self.filter.input.value(),
+        ))
+    }
+
     pub fn replace_state(&mut self, mut state: Arc<DownloadDashboardState>) {
-        let selected_row = self
-            .state
-            .as_ref()
-            .and_then(|state| self.list_state.selected().and_then(|i| state.rows.get(i)))
-            .cloned();
+        let selected_row = self.selected_visible_row();
         let previous_index = self.list_state.selected();
         if !self.package_expansion_overrides.is_empty() {
             apply_attached_package_expansion(
@@ -576,22 +587,49 @@ impl AttachedDashboard {
             );
         }
         self.state = Some(state);
-        if let Some(state) = &self.state {
-            if let Some(index) =
-                selected_row.and_then(|selected| state.rows.iter().position(|row| *row == selected))
-            {
+        self.restore_visible_selection(selected_row, previous_index);
+    }
+
+    fn selected_visible_row(&self) -> Option<DashboardRow> {
+        let index = self.list_state.selected()?;
+        self.visible_state()?.rows.get(index).cloned()
+    }
+
+    pub fn restore_visible_selection(
+        &mut self,
+        selected_row: Option<DashboardRow>,
+        previous_index: Option<usize>,
+    ) {
+        let Some((matched_index, row_len)) = self.visible_state().map(|visible| {
+            let matched = selected_row
+                .and_then(|selected| visible.rows.iter().position(|row| *row == selected));
+            (matched, visible.rows.len())
+        }) else {
+            return;
+        };
+        if let Some(index) = matched_index {
+            self.list_state.select(Some(index));
+        } else {
+            if let Some(index) = previous_index {
                 self.list_state.select(Some(index));
-            } else {
-                if let Some(index) = previous_index {
-                    self.list_state.select(Some(index));
-                }
-                clamp_selection(&mut self.list_state, state.rows.len());
             }
+            clamp_selection(&mut self.list_state, row_len);
         }
     }
 
+    pub fn apply_filter_preserving_selection<F>(&mut self, update: F)
+    where
+        F: FnOnce(&mut crate::tui::app::FilterState),
+    {
+        let selected_row = self.selected_visible_row();
+        let previous_index = self.list_state.selected();
+        update(&mut self.filter);
+        self.filter.mark_dirty();
+        self.restore_visible_selection(selected_row, previous_index);
+    }
+
     pub fn select_delta(&mut self, delta: isize) {
-        let len = self.state.as_ref().map_or(0, |state| state.rows.len());
+        let len = self.visible_state().map_or(0, |state| state.rows.len());
         select_delta(&mut self.list_state, len, delta);
     }
 
@@ -604,6 +642,45 @@ impl AttachedDashboard {
         } else {
             ExpansionOverride::Expanded
         };
+        self.set_package_expansion_override(package_id, override_state);
+    }
+
+    pub fn set_selected_package_expanded(&mut self, expand: bool) {
+        let Some(row) = self.selected_visible_row() else {
+            return;
+        };
+        match row {
+            DashboardRow::Package { package_id } => {
+                if self.package_row_is_open(&package_id) != expand {
+                    self.set_package_expansion_override(
+                        package_id,
+                        if expand {
+                            ExpansionOverride::Expanded
+                        } else {
+                            ExpansionOverride::Collapsed
+                        },
+                    );
+                }
+            }
+            DashboardRow::File {
+                package_id: Some(package_id),
+                ..
+            } if !expand => {
+                let target = Some(DashboardRow::Package {
+                    package_id: package_id.clone(),
+                });
+                self.set_package_expansion_override(package_id, ExpansionOverride::Collapsed);
+                self.restore_visible_selection(target, self.list_state.selected());
+            }
+            DashboardRow::File { .. } => {}
+        }
+    }
+
+    fn set_package_expansion_override(
+        &mut self,
+        package_id: String,
+        override_state: ExpansionOverride,
+    ) {
         self.package_expansion_overrides
             .insert(package_id, override_state);
         if let Some(state) = self.state.as_mut() {
@@ -615,8 +692,8 @@ impl AttachedDashboard {
     }
 
     fn selected_package_id(&self) -> Option<String> {
-        let state = self.state.as_ref()?;
-        let row = state.rows.get(self.list_state.selected()?)?;
+        let visible = self.visible_state()?;
+        let row = visible.rows.get(self.list_state.selected()?)?;
         match row {
             DashboardRow::Package { package_id } => Some(package_id.clone()),
             DashboardRow::File { .. } => None,

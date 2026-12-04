@@ -360,12 +360,14 @@ pub(super) fn controls_label_view<V: DashboardView + ?Sized>(
     } else if *view.popup() != Popup::None {
         "esc:close"
     } else if view.ui_mode() == DashboardUiMode::Attached {
-        if width >= 80 {
-            "a:add  c:overwrite  up/down:select  enter:open  p:pause  d:del  r:retry  alt-r:verify  R:reset  q:quit"
+        if width >= 100 {
+            "a:add  /:filter  1-5:tabs  enter:open  space/p:pause  i:info  c:overwrite  d:del  r:retry  R:reset  q:quit"
+        } else if width >= 80 {
+            "a:add  /:filter  1-5:tabs  enter:open  space:pause  i:info  c:overwrite  d:del  q:quit"
         } else if width >= 52 {
-            "a:add  c:overwrite  enter:open  p:pause  d:del  r:retry  q:quit"
+            "a:add  /:filter  enter:open  space:pause  i:info  d:del  q:quit"
         } else if width >= 32 {
-            "a:add  c:overwrite  p:pause  d:del  q:quit"
+            "a:add  /:filter  space:pause  q:quit"
         } else {
             "p:pause  q:quit"
         }

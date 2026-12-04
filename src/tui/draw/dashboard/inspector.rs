@@ -58,6 +58,24 @@ pub(in crate::tui::draw) fn draw_inspector_popup<V: DashboardView + ?Sized>(
     tab: InspectorTab,
     selected: Option<usize>,
 ) {
+    render_inspector_popup_view(frame, view, tab, selected);
+}
+
+pub(in crate::tui) fn draw_dashboard_inspector_popup(
+    frame: &mut Frame,
+    state: &crate::tui::dashboard::DownloadDashboardState,
+    tab: InspectorTab,
+    selected: Option<usize>,
+) {
+    render_inspector_popup_view(frame, state, tab, selected);
+}
+
+fn render_inspector_popup_view<V: DashboardView + ?Sized>(
+    frame: &mut Frame,
+    view: &V,
+    tab: InspectorTab,
+    selected: Option<usize>,
+) {
     let area = centered_rect(76, 13, frame.area());
     frame.render_widget(Clear, area);
 

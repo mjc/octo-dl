@@ -28,6 +28,7 @@ mod table;
 mod tests;
 mod view;
 
+pub(in crate::tui) use inspector::draw_dashboard_inspector_popup;
 pub(in crate::tui::draw) use inspector::draw_inspector_popup;
 #[cfg(test)]
 pub(in crate::tui::draw) use status::dashboard_status_line_view;

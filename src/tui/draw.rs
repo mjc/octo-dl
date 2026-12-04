@@ -7,6 +7,7 @@ mod popup;
 use crate::core::PackageStatus;
 
 pub use self::dashboard::draw_dashboard;
+pub(super) use self::dashboard::draw_dashboard_inspector_popup;
 #[cfg(test)]
 use self::dashboard::{
     TableColumns, TableLayoutMode, byte_label_width, dashboard_status_line_view,

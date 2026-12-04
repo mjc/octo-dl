@@ -363,7 +363,7 @@ pub fn handle_paste(app: &mut App, text: &str) {
     }
 }
 
-fn text_edit_request(key: KeyEvent) -> Option<InputRequest> {
+pub(super) fn text_edit_request(key: KeyEvent) -> Option<InputRequest> {
     match (key.code, key.modifiers) {
         (KeyCode::Left, modifiers) if modifiers.contains(KeyModifiers::ALT) => {
             Some(InputRequest::GoToPrevWord)

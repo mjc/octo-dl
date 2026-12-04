@@ -1,6 +1,14 @@
+use std::borrow::Cow;
+
 use ratatui::layout::Rect;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::core::PackageStatus;
+
+use super::{
+    DashboardFileRow, DashboardFileStatus, DashboardPackageRow, DashboardRow,
+    DownloadDashboardState,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FilterTab {
@@ -279,4 +287,194 @@ pub(in crate::tui) fn contains_ignore_ascii_case(haystack: &str, needle: &str) -
     haystack_bytes
         .windows(needle_bytes.len())
         .any(|window| window.eq_ignore_ascii_case(needle_bytes))
+}
+
+fn snapshot_package_flags(
+    package: &DashboardPackageRow,
+    files_by_id: &FxHashMap<&str, &DashboardFileRow>,
+) -> ItemFilterFlags {
+    let mut active = package.status.is_downloading();
+    let mut any_failed = false;
+    for fid in &package.file_ids {
+        if let Some(file) = files_by_id.get(fid.as_str()) {
+            match &file.status {
+                DashboardFileStatus::Downloading | DashboardFileStatus::Verifying => {
+                    active = true;
+                }
+                DashboardFileStatus::Error { .. } => any_failed = true,
+                DashboardFileStatus::Queued | DashboardFileStatus::Complete => {}
+            }
+        }
+    }
+    ItemFilterFlags::for_package(
+        package.status,
+        active,
+        package.present_files,
+        package.completed_files,
+        any_failed,
+    )
+}
+
+const fn snapshot_file_flags(status: &DashboardFileStatus) -> ItemFilterFlags {
+    match status {
+        DashboardFileStatus::Downloading | DashboardFileStatus::Verifying => {
+            ItemFilterFlags::for_file(true, false, false)
+        }
+        DashboardFileStatus::Complete => ItemFilterFlags::for_file(false, true, false),
+        DashboardFileStatus::Error { .. } => ItemFilterFlags::for_file(false, false, true),
+        DashboardFileStatus::Queued => ItemFilterFlags::for_file(false, false, false),
+    }
+}
+
+#[must_use]
+pub(in crate::tui) fn snapshot_filter_counts(state: &DownloadDashboardState) -> FilterCounts {
+    let mut counts = FilterCounts::default();
+    let package_ids = state
+        .packages
+        .iter()
+        .map(|package| package.id.as_str())
+        .collect::<FxHashSet<_>>();
+    let files_by_id = state
+        .files
+        .iter()
+        .map(|file| (file.id.as_str(), file))
+        .collect::<FxHashMap<_, _>>();
+    for package in &state.packages {
+        counts.record(snapshot_package_flags(package, &files_by_id));
+    }
+    for file in &state.files {
+        let belongs_to_package = file
+            .package_id
+            .as_deref()
+            .is_some_and(|pid| package_ids.contains(pid));
+        if !belongs_to_package {
+            counts.record(snapshot_file_flags(&file.status));
+        }
+    }
+    counts
+}
+
+#[must_use]
+pub(in crate::tui) fn filtered_snapshot_view<'a>(
+    state: &'a DownloadDashboardState,
+    tab: FilterTab,
+    query: &str,
+) -> Cow<'a, DownloadDashboardState> {
+    let query = query.trim();
+    if tab == FilterTab::All && query.is_empty() {
+        return Cow::Borrowed(state);
+    }
+
+    let packages_by_id = state
+        .packages
+        .iter()
+        .map(|package| (package.id.as_str(), package))
+        .collect::<FxHashMap<_, _>>();
+    let files_by_id = state
+        .files
+        .iter()
+        .map(|file| (file.id.as_str(), file))
+        .collect::<FxHashMap<_, _>>();
+
+    let mut filtered_rows = Vec::with_capacity(state.rows.len());
+    let mut row_idx = 0;
+    while row_idx < state.rows.len() {
+        match &state.rows[row_idx] {
+            DashboardRow::Package { package_id } => {
+                let mut child_end = row_idx + 1;
+                while child_end < state.rows.len() {
+                    if state.rows[child_end].is_file_of(package_id) {
+                        child_end += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(package) = packages_by_id.get(package_id.as_str()) {
+                    append_filtered_snapshot_package(
+                        &mut filtered_rows,
+                        package,
+                        &state.rows[row_idx + 1..child_end],
+                        &files_by_id,
+                        tab,
+                        query,
+                    );
+                }
+                row_idx = child_end;
+            }
+            DashboardRow::File { file_id, .. } => {
+                if let Some(file) = files_by_id.get(file_id.as_str())
+                    && snapshot_file_flags(&file.status).matches_tab(tab)
+                    && contains_ignore_ascii_case(&file.name, query)
+                {
+                    filtered_rows.push(state.rows[row_idx].clone());
+                }
+                row_idx += 1;
+            }
+        }
+    }
+
+    let mut cloned = state.clone();
+    cloned.rows = filtered_rows;
+    Cow::Owned(cloned)
+}
+
+fn append_filtered_snapshot_package(
+    out: &mut Vec<DashboardRow>,
+    package: &DashboardPackageRow,
+    child_rows: &[DashboardRow],
+    files_by_id: &FxHashMap<&str, &DashboardFileRow>,
+    tab: FilterTab,
+    query: &str,
+) {
+    let pkg_flags = snapshot_package_flags(package, files_by_id);
+    let pkg_tab_matches = pkg_flags.matches_tab(tab);
+    let pkg_name_matches = contains_ignore_ascii_case(&package.display_name, query);
+    let package_file_matches = |fid: &str| {
+        let Some(file) = files_by_id.get(fid) else {
+            return false;
+        };
+        let file_tab_matches = snapshot_file_flags(&file.status).matches_tab(tab);
+        let file_query_matches = pkg_name_matches || contains_ignore_ascii_case(&file.name, query);
+        (pkg_tab_matches || file_tab_matches) && file_query_matches
+    };
+    let package_visible = if query.is_empty() {
+        pkg_tab_matches
+    } else {
+        (pkg_tab_matches && pkg_name_matches)
+            || package.file_ids.iter().any(|fid| package_file_matches(fid))
+    };
+    if !package_visible {
+        return;
+    }
+
+    out.push(DashboardRow::Package {
+        package_id: package.id.clone(),
+    });
+    let any_child_tab = child_rows.iter().any(|row| {
+        if let DashboardRow::File { file_id, .. } = row {
+            files_by_id
+                .get(file_id.as_str())
+                .is_some_and(|file| snapshot_file_flags(&file.status).matches_tab(tab))
+        } else {
+            false
+        }
+    });
+    for child in child_rows {
+        let DashboardRow::File { file_id, .. } = child else {
+            continue;
+        };
+        let Some(file) = files_by_id.get(file_id.as_str()) else {
+            continue;
+        };
+        let file_tab_matches = snapshot_file_flags(&file.status).matches_tab(tab);
+        let keep = if query.is_empty() {
+            file_tab_matches || (pkg_tab_matches && !any_child_tab)
+        } else {
+            (pkg_tab_matches || file_tab_matches)
+                && (pkg_name_matches || contains_ignore_ascii_case(&file.name, query))
+        };
+        if keep {
+            out.push(child.clone());
+        }
+    }
 }

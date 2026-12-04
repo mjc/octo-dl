@@ -541,6 +541,12 @@ pub struct FilterState {
     pub revision: u64,
 }
 
+impl Default for FilterState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FilterState {
     pub fn new() -> Self {
         Self {

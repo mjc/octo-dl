@@ -21,7 +21,9 @@ use tokio_tungstenite::{
 
 use super::dashboard::{
     AttachedConfirmation, AttachedConfirmationKind, AttachedDashboard, AttachedMode,
-    DashboardChrome, DashboardUiMode, DownloadDashboardState,
+    DashboardChrome, DashboardUiMode, DownloadDashboardState, FilterCounts, FilterTab,
+    InspectorTab, NARROW_WIDTH_THRESHOLD, dashboard_layout_with_options, filtered_snapshot_view,
+    snapshot_filter_counts, tab_hitboxes,
 };
 use super::draw::draw_dashboard;
 use super::terminal::wait_for_shutdown_signal;
@@ -197,24 +199,41 @@ fn draw_attached_dashboard(
     terminal
         .draw(|frame| {
             app.terminal_area = frame.area();
-            if let Some(state) = &app.state {
+            if let Some(raw_state) = app.state.as_deref() {
                 let alert = app.status.clear_expired_alert_at(std::time::Instant::now());
+                let counts = snapshot_filter_counts(raw_state);
+                let visible =
+                    filtered_snapshot_view(raw_state, app.filter.tab, app.filter.input.value());
                 let chrome = DashboardChrome {
                     status_override: alert,
-                    ..DashboardChrome::browsing()
+                    filter_tab: app.filter.tab,
+                    filter_counts: counts,
+                    filter_query: app.filter.input.value(),
+                    filter_editing: app.filter.editing,
+                    filter_cursor: app.filter.input.cursor(),
+                    inspector_open: app.inspector_open && matches_browsing_mode(&app.mode),
+                    inspector_tab: app.inspector_tab,
                 };
-                draw_dashboard(frame, state, &chrome, &mut app.list_state);
+                draw_dashboard(frame, &visible, &chrome, &mut app.list_state);
                 match &app.mode {
                     AttachedMode::AddingUrls(input) => {
                         super::draw::draw_add_download_popup(
                             frame,
                             input.value(),
                             input.cursor(),
-                            &state.download_dir,
+                            &visible.download_dir,
                         );
                     }
                     AttachedMode::Confirming(confirmation) => {
                         draw_attached_confirmation(frame, confirmation);
+                    }
+                    AttachedMode::Inspector => {
+                        super::draw::draw_dashboard_inspector_popup(
+                            frame,
+                            visible.as_ref(),
+                            app.inspector_tab,
+                            app.list_state.selected(),
+                        );
                     }
                     AttachedMode::Browsing => {}
                 }
@@ -232,6 +251,15 @@ fn draw_attached_dashboard(
             }
         })
         .map(|_| ())
+}
+
+const fn matches_browsing_mode(mode: &AttachedMode) -> bool {
+    match mode {
+        AttachedMode::Browsing => true,
+        AttachedMode::AddingUrls(_) | AttachedMode::Confirming(_) | AttachedMode::Inspector => {
+            false
+        }
+    }
 }
 
 fn draw_attached_confirmation(frame: &mut ratatui::Frame, confirmation: &AttachedConfirmation) {
@@ -546,15 +574,21 @@ fn handle_attached_input(
     match event {
         Event::Paste(text) => {
             if app.state.is_some() {
-                if let AttachedMode::AddingUrls(input) = &mut app.mode {
+                if app.filter.editing {
+                    app.apply_filter_preserving_selection(|filter| {
+                        super::input::paste_single_line(&mut filter.input, text);
+                    });
+                } else if let AttachedMode::AddingUrls(input) = &mut app.mode {
                     super::input::paste_single_line(input, text);
-                } else {
-                    submit_attached_urls(remote_actions, text, app);
+                } else if matches_browsing_mode(&app.mode) {
+                    let mut input = tui_input::Input::default();
+                    super::input::paste_single_line(&mut input, text);
+                    app.mode = AttachedMode::AddingUrls(input);
                 }
             }
         }
         Event::Mouse(mouse) => {
-            if !app.mode.is_confirming() {
+            if !app.mode.blocks_mouse() {
                 handle_attached_mouse(app, *mouse, app.terminal_area);
             }
         }
@@ -568,13 +602,7 @@ fn handle_attached_key(
     key: &KeyEvent,
     remote_actions: &mut RemoteActionTarget,
 ) {
-    let KeyEvent {
-        code,
-        modifiers,
-        kind,
-        ..
-    } = key;
-    if *kind == KeyEventKind::Release {
+    if key.kind == KeyEventKind::Release {
         return;
     }
     match app.mode {
@@ -586,14 +614,22 @@ fn handle_attached_key(
             handle_attached_confirmation_key(app, key, remote_actions);
             return;
         }
+        AttachedMode::Inspector => {
+            handle_attached_inspector_key(app, key);
+            return;
+        }
         AttachedMode::Browsing => {}
     }
-    if modifiers.contains(KeyModifiers::CONTROL) && *code == KeyCode::Char('c') {
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
         app.should_quit = true;
         return;
     }
+    if app.filter.editing {
+        handle_attached_filter_key(app, key);
+        return;
+    }
     let connected = app.state.is_some();
-    if let Some(command) = super::input::decode_download_key(*code, *modifiers) {
+    if let Some(command) = super::input::decode_download_key(key.code, key.modifiers) {
         if connected {
             match command {
                 super::input::DownloadKeyCommand::Retry => {
@@ -609,14 +645,61 @@ fn handle_attached_key(
         }
         return;
     }
-    if modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+    if key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
         return;
     }
+    handle_attached_browsing_key(app, key.code, connected, remote_actions);
+}
+
+fn handle_attached_browsing_key(
+    app: &mut AttachedDashboard,
+    code: KeyCode,
+    connected: bool,
+    remote_actions: &mut RemoteActionTarget,
+) {
     match code {
+        KeyCode::Esc if app.filter.is_active() => {
+            app.apply_filter_preserving_selection(|filter| {
+                filter.tab = FilterTab::All;
+                filter.input.reset();
+            });
+        }
+        KeyCode::Esc if app.inspector_open => {
+            app.inspector_open = false;
+        }
         KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
-        KeyCode::Enter | KeyCode::Char(' ') => app.toggle_selected_package(),
-        KeyCode::Char('p' | 'a' | 'c' | 'd') | KeyCode::Delete if !connected => {}
-        KeyCode::Char('p') => spawn_remote_action(remote_actions, RemoteAction::Pause, None, app),
+        KeyCode::Char('/') => {
+            app.filter.editing = true;
+            app.filter.input.handle(tui_input::InputRequest::GoToEnd);
+        }
+        KeyCode::Char(digit @ '1'..='5') => {
+            if let Some(tab) = FilterTab::from_digit(digit) {
+                app.apply_filter_preserving_selection(|filter| filter.tab = tab);
+            }
+        }
+        KeyCode::Char('i') => {
+            if app.terminal_area.width <= NARROW_WIDTH_THRESHOLD {
+                app.mode = AttachedMode::Inspector;
+            } else {
+                app.inspector_open = !app.inspector_open;
+            }
+        }
+        KeyCode::Tab if app.inspector_open => {
+            app.inspector_tab = app.inspector_tab.next();
+        }
+        KeyCode::BackTab if app.inspector_open => {
+            app.inspector_tab = app.inspector_tab.previous();
+        }
+        KeyCode::Enter => app.toggle_selected_package(),
+        KeyCode::Right => app.set_selected_package_expanded(true),
+        KeyCode::Left => app.set_selected_package_expanded(false),
+        KeyCode::Char('p' | ' ' | 'a' | 'c' | 'd') | KeyCode::Delete if !connected => {}
+        KeyCode::Char('p' | ' ') => {
+            spawn_remote_action(remote_actions, RemoteAction::Pause, None, app);
+        }
         KeyCode::Char('a') => {
             let mut input = tui_input::Input::default();
             input.handle(tui_input::InputRequest::GoToEnd);
@@ -632,20 +715,52 @@ fn handle_attached_key(
         KeyCode::PageDown => app.select_delta(10),
         KeyCode::Home | KeyCode::Char('g') => {
             if app
-                .state
-                .as_ref()
+                .visible_state()
                 .is_some_and(|state| !state.rows.is_empty())
             {
                 app.list_state.select(Some(0));
             }
         }
         KeyCode::End | KeyCode::Char('G') => {
-            if let Some(state) = &app.state
-                && !state.rows.is_empty()
+            if let Some(visible) = app.visible_state()
+                && !visible.rows.is_empty()
             {
-                app.list_state.select(Some(state.rows.len() - 1));
+                app.list_state.select(Some(visible.rows.len() - 1));
             }
         }
+        _ => {}
+    }
+}
+
+fn handle_attached_filter_key(app: &mut AttachedDashboard, key: &KeyEvent) {
+    match key.code {
+        KeyCode::Enter => {
+            app.filter.editing = false;
+        }
+        KeyCode::Esc => {
+            app.apply_filter_preserving_selection(|filter| {
+                filter.input.reset();
+                filter.editing = false;
+            });
+        }
+        _ => {
+            if let Some(request) = super::input::text_edit_request(*key) {
+                app.apply_filter_preserving_selection(|filter| {
+                    filter.input.handle(request);
+                });
+            }
+        }
+    }
+}
+
+fn handle_attached_inspector_key(app: &mut AttachedDashboard, key: &KeyEvent) {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('i' | 'q') => app.mode = AttachedMode::Browsing,
+        KeyCode::Tab | KeyCode::Right => app.inspector_tab = app.inspector_tab.next(),
+        KeyCode::BackTab | KeyCode::Left => app.inspector_tab = app.inspector_tab.previous(),
+        KeyCode::Char('1') => app.inspector_tab = InspectorTab::Overview,
+        KeyCode::Char('2') => app.inspector_tab = InspectorTab::Details,
+        KeyCode::Char('3') => app.inspector_tab = InspectorTab::Error,
         _ => {}
     }
 }
@@ -655,19 +770,24 @@ fn handle_attached_url_input(
     key: &KeyEvent,
     remote_actions: &mut RemoteActionTarget,
 ) {
+    let add_paused = key.modifiers.contains(KeyModifiers::CONTROL)
+        && (key.code == KeyCode::Char('p') || key.code == KeyCode::Char('P'));
+    if key.code == KeyCode::Enter || add_paused {
+        if let AttachedMode::AddingUrls(input) = std::mem::take(&mut app.mode) {
+            if add_paused && !app.state.as_ref().is_some_and(|s| s.paused) {
+                spawn_remote_action(remote_actions, RemoteAction::Pause, None, app);
+            }
+            submit_attached_urls(remote_actions, input.value(), app);
+        }
+        return;
+    }
     match key.code {
         KeyCode::Esc => {
             app.mode = AttachedMode::Browsing;
         }
-        KeyCode::Enter => {
-            if let AttachedMode::AddingUrls(input) = std::mem::take(&mut app.mode) {
-                submit_attached_urls(remote_actions, input.value(), app);
-            }
-        }
         _ => {
             if let AttachedMode::AddingUrls(input) = &mut app.mode
-                && let Some(request) =
-                    tui_input::backend::crossterm::to_input_request(&Event::Key(*key))
+                && let Some(request) = super::input::text_edit_request(*key)
             {
                 input.handle(request);
             }
@@ -717,32 +837,64 @@ fn handle_attached_mouse(
     mouse: crossterm::event::MouseEvent,
     terminal_area: ratatui::layout::Rect,
 ) {
-    let Some(state) = &app.state else {
+    let counts = app
+        .state
+        .as_deref()
+        .map_or_else(FilterCounts::default, snapshot_filter_counts);
+    let layout = dashboard_layout_with_options(terminal_area, app.inspector_open);
+    let pointer = ratatui::layout::Position::new(mouse.column, mouse.row);
+    if mouse.kind == crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+        && layout.tabs.contains(pointer)
+    {
+        for (tab, rect) in tab_hitboxes(layout.tabs, counts, layout.narrow) {
+            if rect.contains(pointer) {
+                app.apply_filter_preserving_selection(|filter| filter.tab = tab);
+                return;
+            }
+        }
+    }
+
+    let Some(visible) = app.visible_state() else {
         return;
     };
-    let layout = super::dashboard::dashboard_layout(terminal_area);
-    let Some(row) = layout.list_row_at(
+    let visible_len = visible.rows.len();
+    let is_package_disclosure = mouse.column >= layout.list.x.saturating_add(1)
+        && mouse.column <= layout.list.x.saturating_add(3)
+        && layout
+            .list_row_at(
+                mouse.column,
+                mouse.row,
+                app.list_state.offset(),
+                visible_len,
+            )
+            .and_then(|row| visible.rows.get(row))
+            .is_some_and(|entry| match entry {
+                super::dashboard::DashboardRow::Package { .. } => true,
+                super::dashboard::DashboardRow::File { .. } => false,
+            });
+    let row_hit = layout.list_row_at(
         mouse.column,
         mouse.row,
         app.list_state.offset(),
-        state.rows.len(),
-    ) else {
-        return;
-    };
-    let is_package_disclosure = mouse.column == layout.list.x.saturating_add(1)
-        && state.rows.get(row).is_some_and(|entry| match entry {
-            super::dashboard::DashboardRow::Package { .. } => true,
-            super::dashboard::DashboardRow::File { .. } => false,
-        });
+        visible_len,
+    );
+    drop(visible);
+
     match mouse.kind {
         crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
-            app.list_state.select(Some(row));
-            if is_package_disclosure {
-                app.toggle_selected_package();
+            if let Some(row) = row_hit {
+                app.list_state.select(Some(row));
+                if is_package_disclosure {
+                    app.toggle_selected_package();
+                }
             }
         }
-        crossterm::event::MouseEventKind::ScrollUp => app.select_delta(-1),
-        crossterm::event::MouseEventKind::ScrollDown => app.select_delta(1),
+        crossterm::event::MouseEventKind::ScrollUp if layout.list.contains(pointer) => {
+            app.select_delta(-1);
+        }
+        crossterm::event::MouseEventKind::ScrollDown if layout.list.contains(pointer) => {
+            app.select_delta(1);
+        }
         _ => {}
     }
 }
@@ -799,11 +951,11 @@ fn toggle_attached_overwrite(remote_actions: &mut RemoteActionTarget, app: &mut 
 }
 
 fn selected_target(app: &AttachedDashboard) -> Option<(String, String)> {
-    let state = app.state.as_ref()?;
-    let row = state.rows.get(app.list_state.selected()?)?;
+    let visible = app.visible_state()?;
+    let row = visible.rows.get(app.list_state.selected()?)?;
     match row {
         super::dashboard::DashboardRow::Package { package_id } => {
-            let label = state
+            let label = visible
                 .packages
                 .iter()
                 .find(|package| &package.id == package_id)
@@ -814,7 +966,7 @@ fn selected_target(app: &AttachedDashboard) -> Option<(String, String)> {
             Some((package_id.clone(), label))
         }
         super::dashboard::DashboardRow::File { file_id, .. } => {
-            let label = state
+            let label = visible
                 .files
                 .iter()
                 .find(|file| &file.id == file_id)
@@ -826,8 +978,17 @@ fn selected_target(app: &AttachedDashboard) -> Option<(String, String)> {
 
 fn selected_id(app: &AttachedDashboard) -> Option<&str> {
     let state = app.state.as_ref()?;
-    let row = state.rows.get(app.list_state.selected()?)?;
-    match row {
+    let index = app.list_state.selected()?;
+    let target = if app.filter.is_active() {
+        let visible = filtered_snapshot_view(state, app.filter.tab, app.filter.input.value());
+        visible
+            .rows
+            .get(index)
+            .and_then(|row| state.rows.iter().find(|candidate| *candidate == row))?
+    } else {
+        state.rows.get(index)?
+    };
+    match target {
         super::dashboard::DashboardRow::Package { package_id } => Some(package_id.as_str()),
         super::dashboard::DashboardRow::File { file_id, .. } => Some(file_id.as_str()),
     }
@@ -1283,7 +1444,7 @@ mod tests {
             ]
         );
 
-        press(&mut dashboard, KeyCode::Char(' '));
+        press(&mut dashboard, KeyCode::Enter);
         let state = dashboard.state.as_ref().expect("dashboard state");
         assert!(!state.packages[0].expanded);
         assert_eq!(state.rows.len(), 1);
@@ -1414,5 +1575,76 @@ mod tests {
             .expect("binary message should produce state");
 
         assert_eq!(parsed.status, "binary ready");
+    }
+
+    #[test]
+    fn attached_filter_tabs_search_inspector_and_viewports_work_cleanly() {
+        let mut dashboard = collapsed_package_dashboard();
+        dashboard.terminal_area = ratatui::layout::Rect::new(0, 0, 104, 30);
+
+        let render_text = |dash: &mut AttachedDashboard, w: u16, h: u16| {
+            let backend = ratatui::backend::TestBackend::new(w, h);
+            let mut term = ratatui::Terminal::new(backend).expect("terminal should init");
+            let raw_state = dash.state.as_deref().unwrap();
+            let visible = super::super::dashboard::filtered_snapshot_view(
+                raw_state,
+                dash.filter.tab,
+                dash.filter.input.value(),
+            );
+            let counts = super::super::dashboard::snapshot_filter_counts(raw_state);
+            let chrome = DashboardChrome {
+                status_override: None,
+                filter_tab: dash.filter.tab,
+                filter_counts: counts,
+                filter_query: dash.filter.input.value(),
+                filter_editing: dash.filter.editing,
+                filter_cursor: dash.filter.input.cursor(),
+                inspector_open: dash.inspector_open,
+                inspector_tab: dash.inspector_tab,
+            };
+            term.draw(|frame| {
+                draw_dashboard(frame, &visible, &chrome, &mut dash.list_state);
+                if matches!(dash.mode, AttachedMode::Inspector) {
+                    super::super::draw::draw_dashboard_inspector_popup(
+                        frame,
+                        visible.as_ref(),
+                        dash.inspector_tab,
+                        dash.list_state.selected(),
+                    );
+                }
+            })
+            .expect("draw should succeed");
+            term.backend()
+                .buffer()
+                .content
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect::<String>()
+        };
+
+        // Toggle wide inspector drawer and inspect item
+        press(&mut dashboard, KeyCode::Char('i'));
+        assert!(dashboard.inspector_open);
+        let wide_text = render_text(&mut dashboard, 104, 30);
+        assert!(wide_text.contains("Inspector: Package"));
+
+        // Switch to Failed tab (0 failed -> empty list message)
+        press(&mut dashboard, KeyCode::Char('5'));
+        assert_eq!(dashboard.filter.tab, FilterTab::Failed);
+        assert_eq!(dashboard.visible_state().unwrap().rows.len(), 0);
+
+        // Esc clears filter back to All
+        press(&mut dashboard, KeyCode::Esc);
+        assert_eq!(dashboard.filter.tab, FilterTab::All);
+        assert_eq!(dashboard.visible_state().unwrap().rows.len(), 1);
+
+        // Narrow terminal renders inspector as centered popup, and tiny 20x16 does not panic
+        dashboard.inspector_open = false;
+        dashboard.terminal_area = ratatui::layout::Rect::new(0, 0, 80, 24);
+        press(&mut dashboard, KeyCode::Char('i'));
+        assert!(matches!(dashboard.mode, AttachedMode::Inspector));
+        let narrow_text = render_text(&mut dashboard, 80, 24);
+        assert!(narrow_text.contains("Inspector (Tab: switch"));
+        let _tiny = render_text(&mut dashboard, 20, 16);
     }
 }
