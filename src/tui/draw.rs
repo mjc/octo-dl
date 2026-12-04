@@ -30,6 +30,14 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         Popup::Sort => popup::draw_sort_popup(frame, app),
         Popup::Help => popup::draw_help_popup(frame),
         Popup::ErrorDetail(ref message) => popup::draw_error_detail_popup(frame, message),
+        Popup::Inspector => {
+            dashboard::draw_inspector_popup(
+                frame,
+                app,
+                app.inspector_tab,
+                app.file_list_state.selected(),
+            );
+        }
     }
 }
 

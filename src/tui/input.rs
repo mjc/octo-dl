@@ -22,7 +22,11 @@ use self::selection::{
     select_next_file, select_previous_file, set_selected_package_expanded, toggle_selected_package,
 };
 use super::app::{App, Popup, UiAction};
-use super::dashboard::{FilterTab, dashboard_layout, tab_hitboxes};
+#[cfg(test)]
+use super::dashboard::dashboard_layout;
+use super::dashboard::{
+    FilterTab, NARROW_WIDTH_THRESHOLD, dashboard_layout_with_options, tab_hitboxes,
+};
 use super::visible::TuiRow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +55,7 @@ pub fn handle_input(app: &mut App, key: KeyEvent) {
 }
 
 pub(super) fn handle_event(app: &mut App, event: Event, terminal_area: Rect) -> InputOutcome {
+    app.last_terminal_width = terminal_area.width;
     match event {
         Event::Key(key) => {
             if key.kind == KeyEventKind::Release {
@@ -83,7 +88,7 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent, terminal_area: Rect) -> bool {
         return false;
     }
 
-    let layout = dashboard_layout(terminal_area);
+    let layout = dashboard_layout_with_options(terminal_area, false, app.inspector_open);
     let list_area = layout.list;
     let pointer = ratatui::layout::Position::new(mouse.column, mouse.row);
     match mouse.kind {
@@ -209,11 +214,27 @@ fn handle_main_input(app: &mut App, key: KeyEvent) {
                 select_filter_tab(app, tab);
             }
         }
+        KeyCode::Char('i') => {
+            if app.last_terminal_width <= NARROW_WIDTH_THRESHOLD {
+                app.popup = Popup::Inspector;
+            } else {
+                app.inspector_open = !app.inspector_open;
+            }
+        }
+        KeyCode::Tab if app.inspector_open => {
+            app.inspector_tab = app.inspector_tab.next();
+        }
+        KeyCode::BackTab if app.inspector_open => {
+            app.inspector_tab = app.inspector_tab.previous();
+        }
         KeyCode::Esc if app.filter.is_active() => {
             app.filter.tab = FilterTab::All;
             app.filter.input.reset();
             app.filter.mark_dirty();
             app.sync_visible_files();
+        }
+        KeyCode::Esc if app.inspector_open => {
+            app.inspector_open = false;
         }
         KeyCode::Char('p' | ' ') => {
             app.handle_ui_action(UiAction::TogglePause);
@@ -317,7 +338,12 @@ pub fn handle_paste(app: &mut App, text: &str) {
                 app.login.paste_into_active(text);
             }
         }
-        Popup::Config | Popup::Confirm(_) | Popup::Sort | Popup::Help | Popup::ErrorDetail(_) => {}
+        Popup::Config
+        | Popup::Confirm(_)
+        | Popup::Sort
+        | Popup::Help
+        | Popup::ErrorDetail(_)
+        | Popup::Inspector => {}
         Popup::None => {
             if app.filter.editing {
                 paste_single_line(&mut app.filter.input, text);

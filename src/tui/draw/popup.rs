@@ -85,20 +85,25 @@ pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
 }
 
 pub(super) fn draw_help_popup(frame: &mut ratatui::Frame) {
-    let area = centered_rect(70, 16, frame.area());
+    let area = centered_rect(72, 20, frame.area());
     frame.render_widget(Clear, area);
     let help = Paragraph::new(vec![
-        Line::from("a / i     Add URL(s)"),
-        Line::from("↑ / k     Select previous row"),
-        Line::from("↓ / j     Select next row"),
-        Line::from("Enter     Open or expand package"),
-        Line::from("p         Pause or resume downloads"),
-        Line::from("d / D     Delete / delete immediately"),
-        Line::from("r / R     Retry / reset"),
-        Line::from("Alt+r     Verify again"),
-        Line::from("s         Sort       c         Config"),
-        Line::from("? / Esc   Close help"),
-        Line::from("e         Show selected error details"),
+        Line::from("a / paste   Add URL(s)"),
+        Line::from("/           Incremental search filter"),
+        Line::from("1-5         Status filter tabs (All / Active / Queued / Done / Failed)"),
+        Line::from("Esc         Clear active filter or close drawer / modal"),
+        Line::from("↑ / ↓       Move selection (also j / k, PgUp / PgDn, g / G)"),
+        Line::from("Enter/←/→   Expand or collapse package files"),
+        Line::from("Space / p   Pause or resume downloads"),
+        Line::from("i           Toggle inspector drawer (Tab switches tabs)"),
+        Line::from("+ / -       Move item earlier or later in queue"),
+        Line::from("d / D       Delete / delete immediately"),
+        Line::from("r / R       Retry failed / reset progress"),
+        Line::from("Alt+r       Verify completed/partial selection"),
+        Line::from("s / c       Sort order / Config"),
+        Line::from("e           Full scrollable error details"),
+        Line::from("?           Toggle this help"),
+        Line::from("q / Ctrl+c  Quit"),
     ])
     .block(
         Block::default()

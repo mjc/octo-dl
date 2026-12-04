@@ -1839,3 +1839,41 @@ fn space_toggles_pause_and_left_right_manage_package_expansion() {
     handle_input(&mut app, key(KeyCode::Left));
     assert_eq!(app.visible_row_count(), 1);
 }
+
+#[test]
+fn inspector_key_toggles_drawer_wide_and_popup_narrow_and_tab_cycles() {
+    let mut app = app_with_files(1);
+    let wide = Rect::new(0, 0, 104, 30);
+    handle_event(&mut app, Event::Resize(104, 30), wide);
+
+    handle_input(&mut app, key(KeyCode::Char('i')));
+    assert!(app.inspector_open);
+    assert_eq!(app.popup, Popup::None);
+    assert_eq!(
+        app.inspector_tab,
+        super::super::dashboard::InspectorTab::Overview
+    );
+
+    handle_input(&mut app, key(KeyCode::Tab));
+    assert_eq!(
+        app.inspector_tab,
+        super::super::dashboard::InspectorTab::Details
+    );
+
+    handle_input(&mut app, key(KeyCode::Char('i')));
+    assert!(!app.inspector_open);
+
+    let narrow = Rect::new(0, 0, 80, 24);
+    handle_event(&mut app, Event::Resize(80, 24), narrow);
+    handle_input(&mut app, key(KeyCode::Char('i')));
+    assert_eq!(app.popup, Popup::Inspector);
+
+    handle_input(&mut app, key(KeyCode::Char('3')));
+    assert_eq!(
+        app.inspector_tab,
+        super::super::dashboard::InspectorTab::Error
+    );
+
+    handle_input(&mut app, key(KeyCode::Esc));
+    assert_eq!(app.popup, Popup::None);
+}

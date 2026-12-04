@@ -392,3 +392,63 @@ fn wide_and_narrow_dashboards_render_tabs_headers_and_source_badges() {
     assert!(!narrow.contains("SIZE"));
     assert!(narrow.contains(" M "));
 }
+
+#[test]
+fn wide_inspector_drawer_and_narrow_inspector_popup_render_details_and_help() {
+    let mut app = {
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
+        crate::tui::App::new(9723, tx, true)
+    };
+    let pkg_id =
+        crate::test_support::package_id("ubuntu", "https://mega.nz/folder/ubuntu#secretkey");
+    app.apply_core_event(crate::core::CoreEvent::PackageResolved {
+        package: crate::core::ResolvedPackage {
+            id: pkg_id,
+            source_url: "https://mega.nz/folder/ubuntu#secretkey".to_string(),
+            key: crate::core::PackageKey::new("https://mega.nz/folder/ubuntu".to_string()),
+            display_name: "Ubuntu ISO".to_string(),
+            files: vec![crate::core::ResolvedFile {
+                file_id: "ubuntu.iso".into(),
+                path: "ubuntu-24.04.iso".to_string(),
+                size: 1_000,
+            }],
+        },
+    });
+    app.sync_visible_files();
+    app.file_list_state.select(Some(0));
+    app.inspector_open = true;
+
+    let render_app = |app: &mut crate::tui::App, w: u16, h: u16| {
+        let backend = TestBackend::new(w, h);
+        let mut terminal = Terminal::new(backend).expect("terminal should initialize");
+        terminal
+            .draw(|frame| super::super::draw(frame, app))
+            .expect("draw should succeed");
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>()
+    };
+
+    let wide = render_app(&mut app, 104, 30);
+    assert!(wide.contains("Inspector: Ubuntu ISO"));
+    assert!(wide.contains("[Overview]"));
+    assert!(!wide.contains("#secretkey"));
+
+    app.inspector_tab = crate::tui::dashboard::InspectorTab::Details;
+    let wide_files = render_app(&mut app, 104, 30);
+    assert!(wide_files.contains("ubuntu-24.04.iso"));
+
+    app.popup = crate::tui::app::Popup::Inspector;
+    let narrow_popup = render_app(&mut app, 80, 24);
+    assert!(narrow_popup.contains("Inspector (Tab: switch"));
+    assert!(narrow_popup.contains("Ubuntu ISO"));
+
+    app.popup = crate::tui::app::Popup::Help;
+    let help = render_app(&mut app, 80, 24);
+    assert!(help.contains("Toggle inspector drawer"));
+    assert!(help.contains("Status filter tabs"));
+}

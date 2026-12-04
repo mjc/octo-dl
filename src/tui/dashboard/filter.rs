@@ -68,6 +68,51 @@ impl FilterTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InspectorTab {
+    #[default]
+    Overview,
+    Details,
+    Error,
+}
+
+impl InspectorTab {
+    pub const ALL: [Self; 3] = [Self::Overview, Self::Details, Self::Error];
+
+    #[must_use]
+    pub const fn label(self, is_package: bool) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Details => {
+                if is_package {
+                    "Files"
+                } else {
+                    "Transfer"
+                }
+            }
+            Self::Error => "Error",
+        }
+    }
+
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Overview => Self::Details,
+            Self::Details => Self::Error,
+            Self::Error => Self::Overview,
+        }
+    }
+
+    #[must_use]
+    pub const fn previous(self) -> Self {
+        match self {
+            Self::Overview => Self::Error,
+            Self::Details => Self::Overview,
+            Self::Error => Self::Details,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ItemFilterFlags {
     Active,
     #[default]

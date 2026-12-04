@@ -107,6 +107,10 @@ pub(super) struct App {
     pub(super) url_input_active: bool,
     // Filter tabs + search query
     pub(super) filter: FilterState,
+    // Bottom / overlay item inspector
+    pub(super) inspector_open: bool,
+    pub(super) inspector_tab: crate::tui::dashboard::InspectorTab,
+    pub(super) last_terminal_width: u16,
     // File queue (main content)
     cached_visible_rows: Vec<visible::TuiRow>,
     cached_visible_rows_key: Option<VisibleRowsCacheKey>,

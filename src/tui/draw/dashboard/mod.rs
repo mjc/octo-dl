@@ -11,7 +11,7 @@ use crate::format::decimal_str;
 use crate::tui::app::{App, Popup};
 use crate::tui::dashboard::{
     DashboardChrome, DashboardLayout, DashboardUiMode, DownloadDashboardState, FilterTab,
-    clamp_selection, dashboard_layout_with_prompt,
+    clamp_selection, dashboard_layout_with_options,
 };
 #[cfg(test)]
 use crate::tui::dashboard::{
@@ -19,12 +19,14 @@ use crate::tui::dashboard::{
 };
 use crate::tui::package_name::{PackageName, compact_label};
 
+mod inspector;
 mod status;
 mod table;
 #[cfg(test)]
 mod tests;
 mod view;
 
+pub(in crate::tui::draw) use inspector::draw_inspector_popup;
 #[cfg(test)]
 pub(in crate::tui::draw) use status::dashboard_status_line_view;
 #[cfg(test)]
@@ -44,8 +46,10 @@ use view::{DashboardFileStatusView, DashboardFileView};
 
 pub(in crate::tui::draw) fn draw_interactive_dashboard(frame: &mut Frame, app: &mut App) {
     app.ensure_visible_rows_cache();
+    app.last_terminal_width = frame.area().width;
     let url_input_active = app.popup == Popup::None && app.url_input_active;
-    let layout = dashboard_layout_with_prompt(frame.area(), url_input_active);
+    let inspector_open = app.popup == Popup::None && app.inspector_open && !url_input_active;
+    let layout = dashboard_layout_with_options(frame.area(), url_input_active, inspector_open);
     let row_count = app.cached_visible_rows().len();
     let viewport = sync_list_viewport(
         &mut app.file_list_state,
@@ -62,6 +66,8 @@ pub(in crate::tui::draw) fn draw_interactive_dashboard(frame: &mut Frame, app: &
         filter_query: app.filter.input.value(),
         filter_editing: app.filter.editing,
         filter_cursor: app.filter.input.cursor(),
+        inspector_open: app.inspector_open,
+        inspector_tab: app.inspector_tab,
     };
     draw_dashboard_view(frame, app, &chrome, &layout, viewport);
 }
@@ -73,7 +79,8 @@ pub fn draw_dashboard(
     list_state: &mut ListState,
 ) {
     let url_input_active = state.popup == Popup::None && chrome.url_input_active;
-    let layout = dashboard_layout_with_prompt(frame.area(), url_input_active);
+    let inspector_open = state.popup == Popup::None && chrome.inspector_open && !url_input_active;
+    let layout = dashboard_layout_with_options(frame.area(), url_input_active, inspector_open);
     let viewport = sync_list_viewport(
         list_state,
         state.rows.len(),
@@ -141,6 +148,16 @@ fn draw_dashboard_view<V: DashboardView + ?Sized>(
         layout.narrow,
         filter_active,
     );
+    if layout.inspector.height > 0 {
+        render_hairline(frame, layout.inspector_rule);
+        inspector::render_inspector_drawer(
+            frame,
+            view,
+            chrome,
+            viewport.selected,
+            layout.inspector,
+        );
+    }
     render_hairline(frame, layout.footer_rule);
 
     if layout.status.height > 0 {

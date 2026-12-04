@@ -370,11 +370,11 @@ pub(super) fn controls_label_view<V: DashboardView + ?Sized>(
             "p:pause  q:quit"
         }
     } else if width >= 100 {
-        "a:add  /:filter  1-5:tabs  enter:open  space/p:pause  s:sort  d:del  r:retry  c:cfg  ?:help  q:quit"
+        "a:add  /:filter  1-5:tabs  enter:open  space/p:pause  i:info  s:sort  d:del  r:retry  c:cfg  ?:help  q:quit"
     } else if width >= 86 {
-        "a:add  /:filter  1-5:tabs  enter:open  space:pause  s:sort  d:del  ?:help  q:quit"
+        "a:add  /:filter  1-5:tabs  enter:open  space:pause  i:info  s:sort  d:del  ?:help  q:quit"
     } else if width >= 58 {
-        "a:add  /:filter  1-5:tabs  space:pause  d:del  ?:help  q:quit"
+        "a:add  /:filter  1-5:tabs  space:pause  i:info  d:del  ?:help  q:quit"
     } else if width >= 40 {
         "a:add  /:filter  space:pause  ?:help  q:quit"
     } else if width >= 18 {

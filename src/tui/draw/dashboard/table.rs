@@ -859,7 +859,7 @@ fn format_file_state(file: &DashboardFileView<'_>, narrow: bool) -> String {
     }
 }
 
-fn format_rate_and_eta(speed: u64, remaining_bytes: u64, narrow: bool) -> String {
+pub(super) fn format_rate_and_eta(speed: u64, remaining_bytes: u64, narrow: bool) -> String {
     let mut out = format!("{}/s", format_compact_bytes(speed));
     if !narrow && remaining_bytes > 0 && speed > 0 {
         let secs = remaining_bytes / speed;
@@ -883,7 +883,7 @@ fn format_size_column(downloaded: u64, total: u64, complete: bool) -> String {
     clippy::cast_precision_loss,
     reason = "Compact dashboard byte columns prioritize readable fixed-width units"
 )]
-fn format_compact_bytes(bytes: u64) -> String {
+pub(super) fn format_compact_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = 1024.0 * KB;
     const GB: f64 = 1024.0 * MB;

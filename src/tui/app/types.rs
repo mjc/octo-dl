@@ -89,6 +89,7 @@ pub enum Popup {
     Sort,
     Help,
     ErrorDetail(String),
+    Inspector,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

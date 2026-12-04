@@ -1,14 +1,17 @@
 use rustc_hash::FxHashMap;
 
+use super::inspector::{join_destination, package_state_summary, source_kind_for_display};
+use super::table::format_compact_bytes;
 use crate::core::PackageStatus;
 use crate::format::percent;
-use crate::tui::app::{App, Popup};
+use crate::tui::app::{App, Popup, VisibleFileRef};
 use crate::tui::dashboard::{
     DashboardFileStatus, DashboardMetrics, DashboardRow, DashboardUiMode, DownloadDashboardState,
     SourceKind, package_label_for_file_ref,
 };
 use crate::tui::package_stats::PackageDisplayStats;
 use crate::tui::visible::TuiRow;
+use crate::url::redact_mega_url_keys;
 
 #[derive(Clone, Copy)]
 pub(super) struct ListViewport {
@@ -99,6 +102,22 @@ pub(in crate::tui::draw) struct DashboardTotalsView {
     pub(super) current_speed: u64,
 }
 
+pub(in crate::tui::draw) struct InspectorSummary {
+    pub(super) is_package: bool,
+    pub(super) title: String,
+    pub(super) source_kind: SourceKind,
+    pub(super) source_url: String,
+    pub(super) destination: String,
+    pub(super) state_label: String,
+    pub(super) downloaded_bytes: u64,
+    pub(super) total_bytes: u64,
+    pub(super) speed: u64,
+    pub(super) present_files: usize,
+    pub(super) completed_files: usize,
+    pub(super) error: Option<String>,
+    pub(super) detail_rows: Vec<String>,
+}
+
 pub(in crate::tui::draw) trait DashboardView {
     fn authenticated(&self) -> bool;
     fn paused(&self) -> bool;
@@ -113,6 +132,7 @@ pub(in crate::tui::draw) trait DashboardView {
     fn row_count(&self) -> usize;
     fn activity_counts(&self) -> DashboardActivityCounts;
     fn selected_error_message(&self, index: usize) -> Option<&str>;
+    fn selected_inspector(&self, selected: Option<usize>) -> Option<InspectorSummary>;
     fn render_rows(
         &self,
         offset: usize,
@@ -199,6 +219,21 @@ impl DashboardView for App {
         self.cached_row_error_message(index)
     }
 
+    fn selected_inspector(&self, selected: Option<usize>) -> Option<InspectorSummary> {
+        let index = selected?;
+        let row = self.cached_visible_rows().get(index)?;
+        let base_dir = self
+            .config
+            .config
+            .path
+            .as_ref()
+            .map_or("", |path| path.as_str());
+        match row {
+            TuiRow::Package(package_id) => self.package_inspector(*package_id, index, base_dir),
+            TuiRow::File { file_id, .. } => self.file_inspector(file_id, base_dir),
+        }
+    }
+
     fn render_rows(
         &self,
         offset: usize,
@@ -243,6 +278,101 @@ impl DashboardView for App {
 }
 
 impl App {
+    fn package_inspector(
+        &self,
+        package_id: crate::core::PackageId,
+        index: usize,
+        base_dir: &str,
+    ) -> Option<InspectorSummary> {
+        let package = self.core_state.packages().get(&package_id)?;
+        let stats =
+            PackageDisplayStats::from_files(self, self.core_state.package_files(&package_id));
+        let mut detail_rows = Vec::new();
+        for file in self.core_state.package_files(&package_id).take(6) {
+            let pct = percent(VisibleFileRef::Core(file).downloaded(), file.size);
+            detail_rows.push(format!(
+                "{}  {}/{} ({pct}%)",
+                file.path,
+                format_compact_bytes(VisibleFileRef::Core(file).downloaded()),
+                format_compact_bytes(file.size),
+            ));
+        }
+        let rel_dest = stats
+            .folder_label()
+            .unwrap_or(package.display_name.as_str());
+        let raw_url = if stats.source_url.is_empty() {
+            package.key.as_str()
+        } else {
+            stats.source_url
+        };
+        Some(InspectorSummary {
+            is_package: true,
+            title: package.display_name.clone(),
+            source_kind: source_kind_for_display(),
+            source_url: redact_mega_url_keys(raw_url).into_owned(),
+            destination: join_destination(base_dir, rel_dest),
+            state_label: package_state_summary(package.status(), stats.verifying, stats.active())
+                .into_owned(),
+            downloaded_bytes: stats.downloaded_bytes,
+            total_bytes: stats.total_bytes,
+            speed: stats.speed,
+            present_files: stats.present_files,
+            completed_files: stats.completed_files,
+            error: self.cached_row_error_message(index).map(str::to_owned),
+            detail_rows,
+        })
+    }
+
+    fn file_inspector(
+        &self,
+        file_id: &crate::core::FileId,
+        base_dir: &str,
+    ) -> Option<InspectorSummary> {
+        let file = self.visible_file_ref(file_id)?;
+        let raw_url = match file {
+            VisibleFileRef::Core(core_file) => core_file.source_url.as_str(),
+            VisibleFileRef::Overlay(overlay) => overlay.source_url().unwrap_or_default(),
+        };
+        let status = DashboardFileStatusView::for_app_file(self, file);
+        let state_label = match status {
+            DashboardFileStatusView::Verifying => "verifying",
+            DashboardFileStatusView::Downloading => "downloading",
+            DashboardFileStatusView::Complete => "complete",
+            DashboardFileStatusView::Error(_) => "failed",
+            DashboardFileStatusView::Queued => "queued",
+        };
+        let speed = self.file_speed(file_id);
+        let error = match status {
+            DashboardFileStatusView::Error(msg) => Some(msg.to_owned()),
+            DashboardFileStatusView::Queued
+            | DashboardFileStatusView::Downloading
+            | DashboardFileStatusView::Verifying
+            | DashboardFileStatusView::Complete => None,
+        };
+        let dest = join_destination(base_dir, file.name());
+        Some(InspectorSummary {
+            is_package: false,
+            title: file.name().to_owned(),
+            source_kind: source_kind_for_display(),
+            source_url: redact_mega_url_keys(raw_url).into_owned(),
+            destination: dest.clone(),
+            state_label: state_label.to_string(),
+            downloaded_bytes: file.downloaded(),
+            total_bytes: file.size(),
+            speed,
+            present_files: 1,
+            completed_files: usize::from(match status {
+                DashboardFileStatusView::Complete => true,
+                DashboardFileStatusView::Queued
+                | DashboardFileStatusView::Downloading
+                | DashboardFileStatusView::Verifying
+                | DashboardFileStatusView::Error(_) => false,
+            }),
+            error,
+            detail_rows: file_detail_rows(file.name(), file.downloaded(), file.size(), &dest),
+        })
+    }
+
     fn dashboard_package_row_view<'a>(
         &'a self,
         package_id: crate::core::PackageId,
@@ -393,6 +523,14 @@ impl DashboardView for DownloadDashboardState {
         }
     }
 
+    fn selected_inspector(&self, selected: Option<usize>) -> Option<InspectorSummary> {
+        let row = self.rows.get(selected?)?;
+        match row {
+            DashboardRow::Package { package_id } => self.snapshot_package_inspector(package_id),
+            DashboardRow::File { file_id, .. } => self.snapshot_file_inspector(file_id),
+        }
+    }
+
     fn render_rows(
         &self,
         offset: usize,
@@ -511,5 +649,111 @@ impl<'a> DashboardFileStatusView<'a> {
             DashboardFileStatus::Complete => Self::Complete,
             DashboardFileStatus::Error { message } => Self::Error(message),
         }
+    }
+}
+
+fn file_detail_rows(name: &str, downloaded: u64, size: u64, dest: &str) -> Vec<String> {
+    vec![
+        format!("File: {name}"),
+        format!(
+            "Transferred: {} / {} ({}%)",
+            format_compact_bytes(downloaded),
+            format_compact_bytes(size),
+            percent(downloaded, size),
+        ),
+        format!("Path: {dest}"),
+    ]
+}
+
+impl DownloadDashboardState {
+    fn snapshot_package_inspector(&self, package_id: &str) -> Option<InspectorSummary> {
+        let package = self.packages.iter().find(|p| p.id == package_id)?;
+        let mut verifying = false;
+        let mut speed = 0_u64;
+        let mut detail_rows = Vec::new();
+        for fid in &package.file_ids {
+            if let Some(file) = self.files.iter().find(|f| f.id == *fid) {
+                verifying |= file.status.is_verifying();
+                if match file.status {
+                    DashboardFileStatus::Downloading => true,
+                    DashboardFileStatus::Queued
+                    | DashboardFileStatus::Verifying
+                    | DashboardFileStatus::Complete
+                    | DashboardFileStatus::Error { .. } => false,
+                } {
+                    speed = speed.saturating_add(file.speed);
+                }
+                if detail_rows.len() < 6 {
+                    let pct = percent(file.downloaded, file.size);
+                    detail_rows.push(format!(
+                        "{}  {}/{} ({pct}%)",
+                        file.name,
+                        format_compact_bytes(file.downloaded),
+                        format_compact_bytes(file.size),
+                    ));
+                }
+            }
+        }
+        let rel_dest = package
+            .folder_label
+            .as_deref()
+            .unwrap_or(package.display_name.as_str());
+        let active = package.status.is_downloading() || verifying;
+        Some(InspectorSummary {
+            is_package: true,
+            title: package.display_name.clone(),
+            source_kind: package.source_kind,
+            source_url: package.source_url.clone(),
+            destination: join_destination(&self.download_dir, rel_dest),
+            state_label: package_state_summary(package.status, verifying, active).into_owned(),
+            downloaded_bytes: package.downloaded_bytes,
+            total_bytes: package.total_bytes,
+            speed,
+            present_files: package.present_files,
+            completed_files: package.completed_files,
+            error: package.error.clone(),
+            detail_rows,
+        })
+    }
+
+    fn snapshot_file_inspector(&self, file_id: &str) -> Option<InspectorSummary> {
+        let file = self.files.iter().find(|f| f.id == file_id)?;
+        let pkg_url = file
+            .package_id
+            .as_deref()
+            .and_then(|pid| self.packages.iter().find(|p| p.id == pid))
+            .map_or("", |pkg| pkg.source_url.as_str());
+        let (state_label, error) = match &file.status {
+            DashboardFileStatus::Downloading => ("downloading", None),
+            DashboardFileStatus::Verifying => ("verifying", None),
+            DashboardFileStatus::Complete => ("complete", None),
+            DashboardFileStatus::Queued => ("queued", None),
+            DashboardFileStatus::Error { message } => ("failed", Some(message.clone())),
+        };
+        let dest = join_destination(
+            &self.download_dir,
+            file.destination.as_deref().unwrap_or(file.name.as_str()),
+        );
+        Some(InspectorSummary {
+            is_package: false,
+            title: file.name.clone(),
+            source_kind: file.source_kind,
+            source_url: pkg_url.to_string(),
+            destination: dest.clone(),
+            state_label: state_label.to_string(),
+            downloaded_bytes: file.downloaded,
+            total_bytes: file.size,
+            speed: file.speed,
+            present_files: 1,
+            completed_files: usize::from(match file.status {
+                DashboardFileStatus::Complete => true,
+                DashboardFileStatus::Queued
+                | DashboardFileStatus::Downloading
+                | DashboardFileStatus::Verifying
+                | DashboardFileStatus::Error { .. } => false,
+            }),
+            error,
+            detail_rows: file_detail_rows(&file.name, file.downloaded, file.size, &dest),
+        })
     }
 }

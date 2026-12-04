@@ -2,6 +2,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use tui_input::backend::crossterm::to_input_request;
 
 use crate::tui::app::{App, ConfigField, ConfirmAction, Popup, SortField, UiAction};
+use crate::tui::dashboard::InspectorTab;
 
 pub(super) fn handle_popup_input(app: &mut App, key: KeyEvent) -> bool {
     if app.popup == Popup::None {
@@ -46,7 +47,23 @@ pub(super) fn handle_popup_input(app: &mut App, key: KeyEvent) -> bool {
             }
             true
         }
+        Popup::Inspector => {
+            handle_inspector_popup_input(app, key);
+            true
+        }
         Popup::None => false,
+    }
+}
+
+fn handle_inspector_popup_input(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('i' | 'q') => app.popup = Popup::None,
+        KeyCode::Tab | KeyCode::Right => app.inspector_tab = app.inspector_tab.next(),
+        KeyCode::BackTab | KeyCode::Left => app.inspector_tab = app.inspector_tab.previous(),
+        KeyCode::Char('1') => app.inspector_tab = InspectorTab::Overview,
+        KeyCode::Char('2') => app.inspector_tab = InspectorTab::Details,
+        KeyCode::Char('3') => app.inspector_tab = InspectorTab::Error,
+        _ => {}
     }
 }
 

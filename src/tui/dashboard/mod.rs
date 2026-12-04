@@ -17,8 +17,8 @@ use crate::core::{FileId, PackageId, PackageStatus};
 use super::app::{ExpansionOverride, FileStatus, Popup, QueueTarget, StatusBanner};
 
 pub(in crate::tui) use filter::{
-    FilterCounts, FilterTab, ItemFilterFlags, contains_ignore_ascii_case, tab_hitboxes,
-    tab_label_text,
+    FilterCounts, FilterTab, InspectorTab, ItemFilterFlags, contains_ignore_ascii_case,
+    tab_hitboxes, tab_label_text,
 };
 pub(in crate::tui) use snapshot::package_label_for_file_ref;
 #[cfg(test)]
@@ -68,10 +68,6 @@ impl DashboardLayout {
 
 pub(super) fn dashboard_layout(area: Rect) -> DashboardLayout {
     dashboard_layout_with_options(area, false, false)
-}
-
-pub(super) fn dashboard_layout_with_prompt(area: Rect, url_prompt_active: bool) -> DashboardLayout {
-    dashboard_layout_with_options(area, url_prompt_active, false)
 }
 
 pub(super) fn dashboard_layout_with_options(
@@ -480,6 +476,8 @@ pub struct DashboardChrome<'a> {
     pub filter_query: &'a str,
     pub filter_editing: bool,
     pub filter_cursor: usize,
+    pub inspector_open: bool,
+    pub inspector_tab: InspectorTab,
 }
 
 impl DashboardChrome<'_> {
@@ -501,6 +499,8 @@ impl DashboardChrome<'_> {
             filter_query: "",
             filter_editing: false,
             filter_cursor: 0,
+            inspector_open: false,
+            inspector_tab: InspectorTab::Overview,
         }
     }
 }
