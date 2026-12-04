@@ -834,7 +834,6 @@ mod tests {
         probed_paths: Mutex<Vec<std::path::PathBuf>>,
     }
 
-    #[async_trait::async_trait]
     impl FileSystem for ProbeCountingFs {
         async fn file_exists(&self, path: &Path) -> bool {
             self.probed_paths.lock().unwrap().push(path.to_path_buf());

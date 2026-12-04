@@ -62,79 +62,95 @@ impl MockFileSystem {
     }
 }
 
-#[async_trait::async_trait]
 impl FileSystem for MockFileSystem {
-    async fn file_exists(&self, path: &Path) -> bool {
-        self.files.lock().unwrap().contains_key(path)
+    fn file_exists(&self, path: &Path) -> impl Future<Output = bool> + Send {
+        std::future::ready(self.files.lock().unwrap().contains_key(path))
     }
 
-    async fn file_size(&self, path: &Path) -> Option<u64> {
-        self.files.lock().unwrap().get(path).copied()
+    fn file_size(&self, path: &Path) -> impl Future<Output = Option<u64>> + Send {
+        std::future::ready(self.files.lock().unwrap().get(path).copied())
     }
 
-    async fn file_fingerprint(&self, path: &Path) -> Option<FileFingerprint> {
-        self.fingerprints.lock().unwrap().get(path).copied()
+    fn file_fingerprint(
+        &self,
+        path: &Path,
+    ) -> impl Future<Output = Option<FileFingerprint>> + Send {
+        std::future::ready(self.fingerprints.lock().unwrap().get(path).copied())
     }
 
-    async fn path_matches_open_file(
+    fn path_matches_open_file(
         &self,
         _path: &Path,
         _file: &tokio::fs::File,
-    ) -> io::Result<bool> {
-        Ok(true)
+    ) -> impl Future<Output = io::Result<bool>> + Send {
+        std::future::ready(Ok(true))
     }
 
-    async fn create_dir_all(&self, _path: &Path) -> io::Result<()> {
-        Ok(())
+    fn create_dir_all(&self, _path: &Path) -> impl Future<Output = io::Result<()>> + Send {
+        std::future::ready(Ok(()))
     }
 
-    async fn create_file(&self, _path: &Path, _size: u64) -> io::Result<tokio::fs::File> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "mock"))
+    fn create_file(
+        &self,
+        _path: &Path,
+        _size: u64,
+    ) -> impl Future<Output = io::Result<tokio::fs::File>> + Send {
+        std::future::ready(Err(io::Error::new(io::ErrorKind::Unsupported, "mock")))
     }
 
-    async fn open_part_file(
+    fn open_part_file(
         &self,
         _path: &Path,
         _size: u64,
         _preserve_existing: bool,
-    ) -> io::Result<tokio::fs::File> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "mock"))
+    ) -> impl Future<Output = io::Result<tokio::fs::File>> + Send {
+        std::future::ready(Err(io::Error::new(io::ErrorKind::Unsupported, "mock")))
     }
 
-    async fn read_exact_at(&self, _path: &Path, _offset: u64, _buf: &mut [u8]) -> io::Result<()> {
-        let Some(bytes) = self.file_bytes.lock().unwrap().get(_path).cloned() else {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "mock"));
-        };
-        let start = usize::try_from(_offset)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "mock"))?;
-        let end = start
-            .checked_add(_buf.len())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "mock"))?;
-        let Some(slice) = bytes.get(start..end) else {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "mock"));
-        };
-        _buf.copy_from_slice(slice);
-        Ok(())
+    fn read_exact_at(
+        &self,
+        path: &Path,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> impl Future<Output = io::Result<()>> + Send {
+        let result = (|| {
+            let Some(bytes) = self.file_bytes.lock().unwrap().get(path).cloned() else {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "mock"));
+            };
+            let start = usize::try_from(offset)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "mock"))?;
+            let end = start
+                .checked_add(buf.len())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "mock"))?;
+            let Some(slice) = bytes.get(start..end) else {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "mock"));
+            };
+            buf.copy_from_slice(slice);
+            Ok(())
+        })();
+        std::future::ready(result)
     }
 
-    async fn rename_file(&self, _from: &Path, _to: &Path) -> io::Result<()> {
-        Ok(())
+    fn rename_file(&self, _from: &Path, _to: &Path) -> impl Future<Output = io::Result<()>> + Send {
+        std::future::ready(Ok(()))
     }
 
-    async fn sync_directory(&self, _path: &Path) -> io::Result<()> {
-        self.directory_sync_error
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map_or(Ok(()), |message| Err(io::Error::other(message.clone())))
+    fn sync_directory(&self, _path: &Path) -> impl Future<Output = io::Result<()>> + Send {
+        std::future::ready(
+            self.directory_sync_error
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map_or(Ok(()), |message| Err(io::Error::other(message.clone()))),
+        )
     }
 
-    async fn sync_file(&self, _path: &Path) -> io::Result<()> {
-        Ok(())
+    fn sync_file(&self, _path: &Path) -> impl Future<Output = io::Result<()>> + Send {
+        std::future::ready(Ok(()))
     }
 
-    async fn remove_file(&self, _path: &Path) -> io::Result<()> {
-        Ok(())
+    fn remove_file(&self, _path: &Path) -> impl Future<Output = io::Result<()>> + Send {
+        std::future::ready(Ok(()))
     }
 }
 

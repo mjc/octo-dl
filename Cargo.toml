@@ -33,7 +33,6 @@ cli = ["dep:indicatif"]
 tui = ["dep:ratatui", "dep:crossterm", "dep:sysinfo", "dep:axum", "dep:bytes", "dep:tower-http", "dep:tui-input", "dep:ctr", "dep:serde_json", "dep:tokio-tungstenite", "dep:unicode-width"]
 
 [dependencies]
-async-trait = "0.1"
 thiserror = "2.0"
 env_logger = "0.11.8"
 indicatif = { version = "0.18.6", features = ["tokio", "improved_unicode"], optional = true }

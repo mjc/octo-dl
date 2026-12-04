@@ -1,7 +1,7 @@
 //! File system abstraction for testability.
 
-use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -199,106 +199,135 @@ impl FileFingerprint {
 }
 
 /// Abstraction over file system operations for testability.
-#[async_trait]
 pub trait FileSystem: Send + Sync {
     /// Checks if a file exists at the given path.
-    async fn file_exists(&self, path: &Path) -> bool;
+    fn file_exists(&self, path: &Path) -> impl Future<Output = bool> + Send;
 
     /// Returns the size of a file if it exists.
-    async fn file_size(&self, path: &Path) -> Option<u64>;
+    fn file_size(&self, path: &Path) -> impl Future<Output = Option<u64>> + Send;
 
     /// Returns a stable-enough fingerprint for detecting unchanged files.
-    async fn file_fingerprint(&self, path: &Path) -> Option<FileFingerprint>;
+    fn file_fingerprint(&self, path: &Path)
+    -> impl Future<Output = Option<FileFingerprint>> + Send;
 
     /// Creates all directories in the given path.
-    async fn create_dir_all(&self, path: &Path) -> std::io::Result<()>;
+    fn create_dir_all(&self, path: &Path) -> impl Future<Output = std::io::Result<()>> + Send;
 
     /// Creates a file at the given path and pre-allocates the specified size.
-    async fn create_file(&self, path: &Path, size: u64) -> std::io::Result<tokio::fs::File>;
+    fn create_file(
+        &self,
+        path: &Path,
+        size: u64,
+    ) -> impl Future<Output = std::io::Result<tokio::fs::File>> + Send;
 
     /// Opens a `.part` file and pre-allocates it to `size`.
-    async fn open_part_file(
+    fn open_part_file(
         &self,
         path: &Path,
         size: u64,
         preserve_existing: bool,
-    ) -> std::io::Result<tokio::fs::File>;
+    ) -> impl Future<Output = std::io::Result<tokio::fs::File>> + Send;
 
     /// Opens a resumable part file without truncating or resizing it.
-    async fn open_part_file_for_resume(&self, path: &Path) -> std::io::Result<tokio::fs::File> {
-        tokio::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-            .await
+    fn open_part_file_for_resume(
+        &self,
+        path: &Path,
+    ) -> impl Future<Output = std::io::Result<tokio::fs::File>> + Send {
+        async move {
+            tokio::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path)
+                .await
+        }
     }
 
     /// Reads from the already-open part file, so path replacement cannot
     /// redirect resume validation to a different file.
-    async fn read_exact_at_open_file(
+    fn read_exact_at_open_file(
         &self,
         file: &tokio::fs::File,
         offset: u64,
         buf: &mut [u8],
-    ) -> std::io::Result<()> {
-        let mut file = file.try_clone().await?;
-        file.seek(std::io::SeekFrom::Start(offset)).await?;
-        file.read_exact(buf).await?;
-        Ok(())
+    ) -> impl Future<Output = std::io::Result<()>> + Send {
+        async move {
+            let mut file = file.try_clone().await?;
+            file.seek(std::io::SeekFrom::Start(offset)).await?;
+            file.read_exact(buf).await?;
+            Ok(())
+        }
     }
 
     /// Returns metadata for the open part file rather than its current path.
-    async fn fingerprint_open_file(&self, file: &tokio::fs::File) -> Option<FileFingerprint> {
-        file.metadata()
-            .await
-            .ok()
-            .map(|metadata| FileFingerprint::from_metadata(&metadata))
+    fn fingerprint_open_file(
+        &self,
+        file: &tokio::fs::File,
+    ) -> impl Future<Output = Option<FileFingerprint>> + Send {
+        async move {
+            file.metadata()
+                .await
+                .ok()
+                .map(|metadata| FileFingerprint::from_metadata(&metadata))
+        }
     }
 
     /// Checks that a path still names the file held by an open handle.
-    async fn path_matches_open_file(
+    fn path_matches_open_file(
         &self,
         path: &Path,
         file: &tokio::fs::File,
-    ) -> std::io::Result<bool> {
-        let Some(open_file) = self.fingerprint_open_file(file).await else {
-            return Err(std::io::Error::other("could not inspect open part file"));
-        };
-        let Some(path_file) = self.file_fingerprint(path).await else {
-            return Ok(false);
-        };
+    ) -> impl Future<Output = std::io::Result<bool>> + Send {
+        async move {
+            let Some(open_file) = self.fingerprint_open_file(file).await else {
+                return Err(std::io::Error::other("could not inspect open part file"));
+            };
+            let Some(path_file) = self.file_fingerprint(path).await else {
+                return Ok(false);
+            };
 
-        #[cfg(unix)]
-        {
-            Ok(open_file.dev == path_file.dev && open_file.ino == path_file.ino)
-        }
-        #[cfg(not(unix))]
-        {
-            Ok(open_file == path_file)
+            #[cfg(unix)]
+            {
+                Ok(open_file.dev == path_file.dev && open_file.ino == path_file.ino)
+            }
+            #[cfg(not(unix))]
+            {
+                Ok(open_file == path_file)
+            }
         }
     }
 
     /// Reads exactly `buf.len()` bytes at `offset` without trusting file cursor state.
-    async fn read_exact_at(&self, path: &Path, offset: u64, buf: &mut [u8]) -> std::io::Result<()>;
+    fn read_exact_at(
+        &self,
+        path: &Path,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> impl Future<Output = std::io::Result<()>> + Send;
 
     /// Makes a file visible at another path by renaming it.
-    async fn rename_file(&self, from: &Path, to: &Path) -> std::io::Result<()>;
+    fn rename_file(
+        &self,
+        from: &Path,
+        to: &Path,
+    ) -> impl Future<Output = std::io::Result<()>> + Send;
 
     /// Acknowledges durability of directory-entry changes in this directory.
-    async fn sync_directory(&self, path: &Path) -> std::io::Result<()> {
+    fn sync_directory(&self, path: &Path) -> impl Future<Output = std::io::Result<()>> + Send {
         let path = path.to_path_buf();
-        tokio::task::spawn_blocking(move || crate::fs::sync_directory(&path))
-            .await
-            .map_err(std::io::Error::other)?
+        async move {
+            tokio::task::spawn_blocking(move || crate::fs::sync_directory(&path))
+                .await
+                .map_err(std::io::Error::other)?
+        }
     }
 
     /// Flushes a file's contents and metadata to stable storage.
-    async fn sync_file(&self, path: &Path) -> std::io::Result<()>;
+    fn sync_file(&self, path: &Path) -> impl Future<Output = std::io::Result<()>> + Send;
 
     /// Removes a file at the given path. Ignores `NotFound` errors.
-    async fn remove_file(&self, path: &Path) -> std::io::Result<()>;
+    fn remove_file(&self, path: &Path) -> impl Future<Output = std::io::Result<()>> + Send;
 }
 
 /// Default file system implementation using `tokio::fs`.
@@ -429,7 +458,6 @@ fn sync_file_blocking(path: &Path) -> std::io::Result<()> {
     file.sync_all()
 }
 
-#[async_trait]
 impl FileSystem for TokioFileSystem {
     async fn file_exists(&self, path: &Path) -> bool {
         let Ok(path) = self.resolve_download_path(path) else {

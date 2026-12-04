@@ -314,7 +314,6 @@ impl CountingFs {
     }
 }
 
-#[async_trait::async_trait]
 impl FileSystem for CountingFs {
     async fn file_exists(&self, path: &std::path::Path) -> bool {
         self.exists_calls.lock().unwrap().push(path.to_path_buf());
