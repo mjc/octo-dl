@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::fs::resolve_within_root;
 
-const ARTIFACT_PREFIX: &str = ".octo-dl-artifact-";
+pub(super) const ARTIFACT_PREFIX: &str = ".octo-dl-artifact-";
 
 pub(super) fn has_reserved_artifact_name(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {

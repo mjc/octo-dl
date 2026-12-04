@@ -419,6 +419,57 @@ pub(crate) fn normalize_mega_url(url: &str) -> Option<String> {
     MegaUrl::parse(url).ok().map(MegaUrl::into_string)
 }
 
+/// Replaces any `#fragment` decryption key in MEGA links found in `text` with
+/// `[REDACTED]`, leaving non-MEGA URLs and fragmentless text unchanged.
+#[must_use]
+pub(crate) fn redact_mega_url_keys(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('#') || !text.contains("mega.nz/") {
+        return std::borrow::Cow::Borrowed(text);
+    }
+
+    let mut redacted = String::with_capacity(text.len());
+    let mut last = 0;
+    for matched in URL_RE.find_iter(text) {
+        redacted.push_str(&text[last..matched.start()]);
+        redact_single_mega_url(matched.as_str(), &mut redacted);
+        last = matched.end();
+    }
+
+    if last == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    redacted.push_str(&text[last..]);
+    std::borrow::Cow::Owned(redacted)
+}
+
+fn redact_single_mega_url(url: &str, out: &mut String) {
+    if let Some((prefix, marker, rest)) = url
+        .split_once("#F!")
+        .map(|(prefix, rest)| (prefix, "#F!", rest))
+        .or_else(|| {
+            url.split_once("#!")
+                .map(|(prefix, rest)| (prefix, "#!", rest))
+        })
+    {
+        if let Some((node_id, _key)) = rest.split_once('!') {
+            out.push_str(prefix);
+            out.push_str(marker);
+            out.push_str(node_id);
+            out.push_str("![REDACTED]");
+            return;
+        }
+        out.push_str(url);
+        return;
+    }
+
+    if let Some((prefix, _key)) = url.split_once('#') {
+        out.push_str(prefix);
+        out.push_str("#[REDACTED]");
+    } else {
+        out.push_str(url);
+    }
+}
+
 /// Returns `true` if `s` looks like a path to a `.dlc` file.
 #[must_use]
 pub fn is_dlc_path(s: &str) -> bool {
@@ -757,6 +808,34 @@ mod tests {
     #[test]
     fn extract_urls_skips_invalid_mega_urls_and_remote_dlc_links() {
         assert!(extract_urls("https://mega.nz/file/.. https://example.com/file.dlc").is_empty());
+    }
+
+    #[test]
+    fn redact_mega_url_keys_strips_modern_and_legacy_decryption_keys() {
+        assert_eq!(
+            redact_mega_url_keys("Ignoring https://mega.nz/file/abc#secretKey123"),
+            "Ignoring https://mega.nz/file/abc#[REDACTED]"
+        );
+        assert_eq!(
+            redact_mega_url_keys("https://mega.nz/folder/xyz#folderKey"),
+            "https://mega.nz/folder/xyz#[REDACTED]"
+        );
+        assert_eq!(
+            redact_mega_url_keys("https://mega.nz/#!fileId!secretKey"),
+            "https://mega.nz/#!fileId![REDACTED]"
+        );
+        assert_eq!(
+            redact_mega_url_keys("https://mega.nz/#F!folderId!secretKey"),
+            "https://mega.nz/#F!folderId![REDACTED]"
+        );
+        assert_eq!(
+            redact_mega_url_keys("https://mega.nz/file/nokey"),
+            "https://mega.nz/file/nokey"
+        );
+        assert_eq!(
+            redact_mega_url_keys("https://example.com/file#keep"),
+            "https://example.com/file#keep"
+        );
     }
 
     mod property_tests {

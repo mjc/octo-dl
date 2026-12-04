@@ -25,7 +25,8 @@ struct BenchHarnessOptions {
 impl BenchHarnessOptions {
     fn from_env() -> Result<Self, String> {
         let defaults = BenchOptions::new();
-        let size_mib = parse_env_u64(SIZE_MIB_ENV)?.unwrap_or(defaults.size_bytes / (1024 * 1024));
+        let size_mib: u64 =
+            parse_env::<u64>(SIZE_MIB_ENV)?.unwrap_or(defaults.size_bytes / (1024 * 1024));
         let size_bytes = size_mib
             .checked_mul(1024 * 1024)
             .ok_or_else(|| format!("{SIZE_MIB_ENV} is too large"))?;
@@ -34,12 +35,12 @@ impl BenchHarnessOptions {
                 .unwrap_or_else(|| std::env::temp_dir().join("octo-fake-mega-bench")),
             keep_artifacts: parse_env_bool(KEEP_ENV)?.unwrap_or(false),
             size_bytes,
-            seed: parse_env_u64(SEED_ENV)?.unwrap_or(defaults.seed),
-            chunks_per_file: parse_env_usize(CHUNKS_PER_FILE_ENV)?
+            seed: parse_env::<u64>(SEED_ENV)?.unwrap_or(defaults.seed),
+            chunks_per_file: parse_env::<usize>(CHUNKS_PER_FILE_ENV)?
                 .unwrap_or(defaults.chunks_per_file),
-            server_worker_threads: parse_env_usize(SERVER_WORKERS_ENV)?
+            server_worker_threads: parse_env::<usize>(SERVER_WORKERS_ENV)?
                 .unwrap_or(defaults.server_worker_threads),
-            mega_chunks_per_request: parse_env_usize(MEGA_CHUNKS_ENV)?
+            mega_chunks_per_request: parse_env::<usize>(MEGA_CHUNKS_ENV)?
                 .unwrap_or(defaults.mega_chunks_per_request),
         })
     }
@@ -58,21 +59,10 @@ impl BenchHarnessOptions {
     }
 }
 
-fn parse_env_u64(name: &str) -> Result<Option<u64>, String> {
+fn parse_env<T: std::str::FromStr>(name: &str) -> Result<Option<T>, String> {
     match std::env::var(name) {
         Ok(value) => value
-            .parse::<u64>()
-            .map(Some)
-            .map_err(|_| format!("invalid {name} value: {value}")),
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not valid unicode")),
-    }
-}
-
-fn parse_env_usize(name: &str) -> Result<Option<usize>, String> {
-    match std::env::var(name) {
-        Ok(value) => value
-            .parse::<usize>()
+            .parse::<T>()
             .map(Some)
             .map_err(|_| format!("invalid {name} value: {value}")),
         Err(std::env::VarError::NotPresent) => Ok(None),

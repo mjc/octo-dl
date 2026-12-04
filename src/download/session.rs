@@ -72,7 +72,10 @@ where
                 builder.add_download(&file_stats);
             }
             Err(e) => {
-                log::error!("Download failed: {e}");
+                log::error!(
+                    "Download failed: {}",
+                    crate::url::redact_mega_url_keys(&e.to_string())
+                );
             }
         }
     }

@@ -161,12 +161,9 @@ fn debug_logging_enabled() -> bool {
 }
 
 fn debug_log_file_writer() -> Option<Box<dyn Write + Send>> {
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("debug.log")
+    RotatingLogWriter::open(PathBuf::from("debug.log"), MAX_NATIVE_TUI_LOG_BYTES)
         .ok()
-        .map(|file| Box::new(file) as Box<dyn Write + Send>)
+        .map(|writer| Box::new(writer) as Box<dyn Write + Send>)
 }
 
 fn headless_log_writer() -> Box<dyn Write + Send> {
@@ -342,14 +339,116 @@ fn startup_plan(options: RuntimeOptions) -> Result<StartupPlan, String> {
     })
 }
 
-fn native_tui_log_writer() -> Box<dyn Write + Send> {
-    let path = native_tui_log_path();
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+const MAX_NATIVE_TUI_LOG_BYTES: u64 = 5 * 1024 * 1024;
+
+struct RotatingLogWriter {
+    path: PathBuf,
+    file: File,
+    written: u64,
+    max_bytes: u64,
+}
+
+impl RotatingLogWriter {
+    fn open(path: PathBuf, max_bytes: u64) -> io::Result<Self> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let max_bytes = max_bytes.max(1);
+        let file = open_private_append_file(&path)?;
+        let written = file.metadata().map_or(0, |metadata| metadata.len());
+        let mut writer = Self {
+            path,
+            file,
+            written,
+            max_bytes,
+        };
+        if writer.written >= writer.max_bytes {
+            writer.rotate()?;
+        }
+        Ok(writer)
     }
 
-    match File::options().create(true).append(true).open(path) {
-        Ok(file) => Box::new(file),
+    fn rotated_path(&self) -> PathBuf {
+        let mut rotated = self.path.as_os_str().to_os_string();
+        rotated.push(".1");
+        PathBuf::from(rotated)
+    }
+
+    fn rotate(&mut self) -> io::Result<()> {
+        let _ = self.file.flush();
+        let rotated = self.rotated_path();
+        if self.path.exists() {
+            std::fs::rename(&self.path, &rotated)?;
+            set_owner_only_file_permissions(&rotated)?;
+        }
+        self.file = open_private_truncated_file(&self.path)?;
+        self.written = 0;
+        Ok(())
+    }
+}
+
+impl Write for RotatingLogWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let incoming = u64::try_from(buf.len()).unwrap_or(u64::MAX);
+        if self.written > 0 && self.written.saturating_add(incoming) > self.max_bytes {
+            self.rotate()?;
+        }
+        let count = self.file.write(buf)?;
+        self.written = self
+            .written
+            .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+fn open_private_append_file(path: &std::path::Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    set_owner_only_file_permissions(path)?;
+    Ok(file)
+}
+
+fn open_private_truncated_file(path: &std::path::Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    set_owner_only_file_permissions(path)?;
+    Ok(file)
+}
+
+fn set_owner_only_file_permissions(path: &std::path::Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+fn native_tui_log_writer() -> Box<dyn Write + Send> {
+    match RotatingLogWriter::open(native_tui_log_path(), MAX_NATIVE_TUI_LOG_BYTES) {
+        Ok(writer) => Box::new(writer),
         Err(_) => Box::new(io::sink()),
     }
 }
@@ -785,5 +884,34 @@ mod tests {
             parse_runtime_options(&["--tui-attach".to_string(), "192.168.1.5:9724".to_string()])
                 .expect("attach parsing should defer address validation");
         assert!(startup_plan(options).is_err());
+    }
+
+    #[test]
+    fn rotating_log_writer_enforces_owner_only_permissions_and_caps_size() {
+        let dir = tempfile::tempdir().expect("temp dir should exist");
+        let log_path = dir.path().join("native-tui.log");
+        let mut writer =
+            RotatingLogWriter::open(log_path.clone(), 16).expect("rotating log writer should open");
+
+        writer.write_all(b"0123456789").unwrap();
+        writer.write_all(b"abcdefghij").unwrap();
+        writer.flush().unwrap();
+
+        let rotated_path = writer.rotated_path();
+        assert_eq!(std::fs::read(&rotated_path).unwrap(), b"0123456789");
+        assert_eq!(std::fs::read(&log_path).unwrap(), b"abcdefghij");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&log_path).unwrap().permissions().mode() & 0o777;
+            let rotated_mode = std::fs::metadata(&rotated_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+            assert_eq!(rotated_mode, 0o600);
+        }
     }
 }

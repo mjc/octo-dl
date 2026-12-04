@@ -368,6 +368,14 @@ pub trait FileSystem: Send + Sync {
     /// Flushes a file's contents and metadata to stable storage.
     fn sync_file(&self, path: &Path) -> impl Future<Output = std::io::Result<()>> + Send;
 
+    /// Flushes an already-open file handle's contents and metadata to stable storage.
+    fn sync_open_file(
+        &self,
+        file: &tokio::fs::File,
+    ) -> impl Future<Output = std::io::Result<()>> + Send {
+        async move { file.sync_all().await }
+    }
+
     /// Removes a file at the given path. Ignores `NotFound` errors.
     fn remove_file(&self, path: &Path) -> impl Future<Output = std::io::Result<()>> + Send;
 }

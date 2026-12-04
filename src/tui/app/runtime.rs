@@ -581,7 +581,10 @@ impl App {
             }
             DownloadEvent::UrlQueued { url } => {
                 if self.deleted_url_tombstones.contains(&url) {
-                    log::info!("Ignoring queued URL for deleted submission: {url}");
+                    log::info!(
+                        "Ignoring queued URL for deleted submission: {}",
+                        crate::url::redact_mega_url_keys(&url)
+                    );
                 } else {
                     self.queue_url_placeholder(url);
                 }
@@ -593,7 +596,7 @@ impl App {
                 self.handle_url_resolved_event(url);
             }
             DownloadEvent::StatusMessage(message) => {
-                log::info!("Status: {message}");
+                log::info!("Status: {}", crate::url::redact_mega_url_keys(&message));
                 self.set_status_message(message);
             }
             DownloadEvent::UrlsReceived { urls } => {
@@ -612,7 +615,7 @@ impl App {
             return false;
         };
         let message = format!("Download event delivery failed: {failure}");
-        log::error!("{message}");
+        log::error!("{}", crate::url::redact_mega_url_keys(&message));
         self.set_status(message);
         true
     }

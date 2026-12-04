@@ -4,6 +4,7 @@ use std::time::Instant;
 use crate::{
     core::{CoreCommand, CoreEvent, FileId, FileLifecycle, PackageId},
     format_bytes,
+    url::redact_mega_url_keys,
 };
 
 use super::{
@@ -285,7 +286,10 @@ impl App {
 
     fn handle_session_url_error(&mut self, url: &str, error: &str) {
         if self.deleted_url_tombstones.contains(url) {
-            log::info!("Ignoring URL error for deleted submission: {url}");
+            log::info!(
+                "Ignoring URL error for deleted submission: {}",
+                redact_mega_url_keys(url)
+            );
             return;
         }
         self.apply_core_event(CoreEvent::UrlFailed {
@@ -306,9 +310,16 @@ impl App {
         error: String,
         attempt_id: DownloadAttemptId,
     ) {
-        log::error!("Download error: {id}: {error}");
+        log::error!(
+            "Download error: {}: {}",
+            redact_mega_url_keys(id.as_str()),
+            redact_mega_url_keys(&error)
+        );
         if !self.accepts_current_attempt_update(&id, attempt_id) {
-            log::info!("Ignoring stale download error after retry/reset: {id}");
+            log::info!(
+                "Ignoring stale download error after retry/reset: {}",
+                redact_mega_url_keys(id.as_str())
+            );
             return;
         }
         self.clear_verification_state(&id);
@@ -328,7 +339,11 @@ impl App {
     ) {
         use super::super::event::ErrorScope;
 
-        log::error!("Download error: {scope}: {error}");
+        log::error!(
+            "Download error: {}: {}",
+            redact_mega_url_keys(&scope.to_string()),
+            redact_mega_url_keys(&error)
+        );
         match scope {
             ErrorScope::Setup => {
                 self.show_ui_error_only("setup", &error);
@@ -347,7 +362,10 @@ impl App {
                 } else if self.overlay_files.contains_key(url.as_str()) {
                     self.show_ui_error_only(&url, &error);
                 } else {
-                    log::info!("Ignoring error for untracked scope: {url}");
+                    log::info!(
+                        "Ignoring error for untracked scope: {}",
+                        redact_mega_url_keys(&url)
+                    );
                 }
             }
             ErrorScope::File(file_id) => {
@@ -367,7 +385,10 @@ impl App {
                 if self.overlay_files.contains_key(&file_id) {
                     self.show_ui_error_only(file_id.as_str(), &error);
                 } else {
-                    log::info!("Ignoring error for untracked scope: {file_id}");
+                    log::info!(
+                        "Ignoring error for untracked scope: {}",
+                        redact_mega_url_keys(file_id.as_str())
+                    );
                 }
             }
         }
@@ -436,7 +457,10 @@ impl App {
 
     fn handle_session_url_fetched(&mut self, url: &str) {
         if self.deleted_url_tombstones.contains(url) {
-            log::info!("Ignoring URL resolution for deleted submission: {url}");
+            log::info!(
+                "Ignoring URL resolution for deleted submission: {}",
+                redact_mega_url_keys(url)
+            );
             return;
         }
         let url_id = FileId::from(url);

@@ -285,6 +285,26 @@ impl TryFrom<UnvalidatedSessionSnapshot> for SessionSnapshot {
     }
 }
 
+#[cfg(not(test))]
+fn resolve_state_dir(state_directory: Option<&str>, data_dir: Option<PathBuf>) -> PathBuf {
+    resolve_state_dir_with_env(state_directory, data_dir)
+}
+
+fn resolve_state_dir_with_env(state_directory: Option<&str>, data_dir: Option<PathBuf>) -> PathBuf {
+    state_directory
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map_or_else(
+            || {
+                data_dir
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join("octo-dl")
+                    .join("sessions")
+            },
+            |state_dir| PathBuf::from(state_dir).join("sessions"),
+        )
+}
+
 impl SessionSnapshot {
     fn canonical_state_path(id: &str) -> PathBuf {
         Self::state_dir().join(format!(
@@ -324,15 +344,10 @@ impl SessionSnapshot {
         }
 
         #[cfg(not(test))]
-        std::env::var("STATE_DIRECTORY").map_or_else(
-            |_| {
-                dirs::data_dir()
-                    .unwrap_or_else(|| PathBuf::from("."))
-                    .join("octo-dl")
-                    .join("sessions")
-            },
-            |state_dir| PathBuf::from(state_dir).join("sessions"),
-        )
+        {
+            let state_directory = std::env::var("STATE_DIRECTORY").ok();
+            resolve_state_dir(state_directory.as_deref(), dirs::data_dir())
+        }
     }
 
     #[must_use]
@@ -538,6 +553,11 @@ impl<'a> ValidatedSessionSnapshot<'a> {
 
     fn write_durably(self, destination: &SessionSavePath) -> std::io::Result<()> {
         fs::create_dir_all(&destination.parent)?;
+        #[cfg(unix)]
+        if !destination.parent.as_os_str().is_empty() && destination.parent != Path::new(".") {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&destination.parent, fs::Permissions::from_mode(0o700))?;
+        }
         let bytes = encode_snapshot(&destination.target, self.0)?;
         let result = (|| {
             crate::fs::write_durable_temp_file(
@@ -1112,5 +1132,48 @@ packages = []
                 Err(SnapshotValidationError::InvalidSessionId(ref id)) if id == bad_id
             ));
         }
+    }
+
+    #[test]
+    fn empty_state_directory_env_falls_back_to_data_dir() {
+        let fallback = Some(PathBuf::from("/var/lib/xdg-data"));
+        assert_eq!(
+            resolve_state_dir_with_env(Some(""), fallback.clone()),
+            PathBuf::from("/var/lib/xdg-data/octo-dl/sessions")
+        );
+        assert_eq!(
+            resolve_state_dir_with_env(Some("   "), fallback.clone()),
+            PathBuf::from("/var/lib/xdg-data/octo-dl/sessions")
+        );
+        assert_eq!(
+            resolve_state_dir_with_env(Some("/srv/octo-state"), fallback),
+            PathBuf::from("/srv/octo-state/sessions")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_save_creates_sessions_directory_with_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = StateDirectoryGuard::set(dir.path());
+        let sessions_dir = SessionSnapshot::state_dir();
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        std::fs::set_permissions(&sessions_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut session = SessionSnapshot::new(DownloadConfig::default(), test_credentials());
+        session.urls.push(SessionUrlSnapshot {
+            url: "https://mega.nz/file/test".to_string(),
+            error: None,
+        });
+        session.save().unwrap();
+
+        let mode = std::fs::metadata(&sessions_dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
     }
 }

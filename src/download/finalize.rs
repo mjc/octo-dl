@@ -86,6 +86,14 @@ impl<F: FileSystem> Downloader<F> {
         {
             return Err(Self::report_part_path_mismatch(&ctx, error));
         }
+        if let Err(error) = self.fs.sync_open_file(ctx.part_file).await {
+            let error = Error::Io(crate::fs::contextualize_io_error(
+                &format!("sync partial file before publish for {logical_path}"),
+                part_path,
+                error,
+            ));
+            return Err(Self::report_part_path_mismatch(&ctx, error));
+        }
         if let Err(error) = self.fs.rename_file(part_path, direct_path).await {
             return Err(Self::report_part_path_mismatch(&ctx, Error::Io(error)));
         }
@@ -150,7 +158,7 @@ impl<F: FileSystem> Downloader<F> {
                         );
                     }
                 } else {
-                    match self.fs.sync_file(part_path).await {
+                    match self.fs.sync_open_file(ctx.part_file).await {
                         Ok(()) => {
                             if let Err(error) = ctx
                                 .chunk_verified
@@ -571,6 +579,140 @@ mod tests {
                 output.clone(),
                 "Download failed: original network failure".to_string()
             )]
+        );
+        harness.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn finish_verified_download_syncs_open_part_file_before_rename() {
+        let harness = super::super::test_support::FakeMegaDownloadHarness::new(
+            65,
+            300_000,
+            DownloadConfig::default(),
+        )
+        .await;
+        let node = harness.node();
+        let output_path = harness.output_path("sync-before-rename.bin");
+        let output = output_path.to_string_lossy().into_owned();
+        let part_path = super::super::sidecar::part_path(&output);
+        let sidecar_path = super::super::sidecar::sidecar_path(&output);
+        tokio::fs::create_dir_all(output_path.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&part_path, b"part").await.unwrap();
+        let part_file = tokio::fs::File::open(&part_path).await.unwrap();
+
+        let fs = super::super::test_support::MockFileSystem::new();
+        fs.fail_open_file_sync("injected part sync failure");
+        let downloader = super::super::test_support::mock_downloader(fs);
+        let chunk_verified = super::super::callbacks::ChunkVerifiedState::new(
+            super::super::resume_tracker::ResumeTracker::new(
+                node.size(),
+                *node.condensed_mac().unwrap(),
+                vec![None; mega::mega_chunk_boundaries(node.size()).len()],
+            ),
+            super::super::sidecar_writer::LazySidecarWriter::new(
+                sidecar_path.clone(),
+                part_path.clone(),
+            )
+            .expect("sidecar writer should start"),
+        );
+        let progress = Arc::new(super::super::test_support::RecordingProgress::default());
+        let progress_callback: Arc<dyn super::super::callbacks::DownloadProgress> =
+            progress.clone();
+        let stats = DownloadStatsTracker::new(node.size());
+        let target = super::super::path::ResolvedOutputTarget::direct(&output);
+
+        let result = downloader
+            .finish_download_result(
+                DownloadFinishContext {
+                    node,
+                    target: &target,
+                    part_file: &part_file,
+                    reused_bytes: 0,
+                    stats: &stats,
+                    chunk_verified: &chunk_verified,
+                    progress: &progress_callback,
+                },
+                Ok(()),
+            )
+            .await;
+
+        let error = result.expect_err("part sync failure must prevent rename and completion");
+        assert!(
+            error
+                .to_string()
+                .contains("sync partial file before publish")
+        );
+        assert_eq!(downloader.fs.open_file_sync_call_count(), 1);
+        assert_eq!(downloader.fs.rename_call_count(), 0);
+        assert_eq!(
+            progress.completed.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        harness.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn recoverable_error_syncs_open_part_file_without_reopening_path() {
+        let harness = super::super::test_support::FakeMegaDownloadHarness::new(
+            66,
+            300_000,
+            DownloadConfig::default(),
+        )
+        .await;
+        let node = harness.node();
+        let output_path = harness.output_path("error-open-fd-sync.bin");
+        let output = output_path.to_string_lossy().into_owned();
+        let part_path = super::super::sidecar::part_path(&output);
+        let sidecar_path = super::super::sidecar::sidecar_path(&output);
+        tokio::fs::create_dir_all(output_path.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&part_path, b"part").await.unwrap();
+        let part_file = tokio::fs::File::open(&part_path).await.unwrap();
+
+        let fs = super::super::test_support::MockFileSystem::new();
+        fs.fail_open_file_sync("injected open fd sync failure");
+        let downloader = super::super::test_support::mock_downloader(fs);
+        let tracker = super::super::resume_tracker::ResumeTracker::new(
+            node.size(),
+            *node.condensed_mac().unwrap(),
+            vec![None; mega::mega_chunk_boundaries(node.size()).len()],
+        );
+        let sidecar_writer = super::super::sidecar_writer::LazySidecarWriter::new(
+            sidecar_path.clone(),
+            part_path.clone(),
+        )
+        .unwrap();
+        let chunk_verified =
+            super::super::callbacks::ChunkVerifiedState::new(tracker, sidecar_writer);
+        let progress: Arc<dyn super::super::callbacks::DownloadProgress> =
+            Arc::new(super::super::callbacks::NoProgress);
+        let stats = DownloadStatsTracker::new(node.size());
+        let target = super::super::path::ResolvedOutputTarget::direct(&output);
+
+        let result = downloader
+            .finish_download_result(
+                DownloadFinishContext {
+                    node,
+                    target: &target,
+                    part_file: &part_file,
+                    reused_bytes: 0,
+                    stats: &stats,
+                    chunk_verified: &chunk_verified,
+                    progress: &progress,
+                },
+                Err(Error::Download("temporary failure".to_string())),
+            )
+            .await;
+
+        assert!(result.is_err());
+        assert_eq!(downloader.fs.open_file_sync_call_count(), 1);
+        assert_eq!(downloader.fs.path_sync_call_count(), 0);
+        assert!(
+            !tokio::fs::try_exists(&sidecar_path).await.unwrap(),
+            "sidecar must not be flushed when open part file sync fails"
         );
         harness.shutdown().await;
     }

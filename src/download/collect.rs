@@ -1,5 +1,6 @@
 #[cfg(any(feature = "cli", feature = "tui", test))]
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -95,11 +96,12 @@ pub struct OwnedDownloadItem {
 pub fn collect_download_items(nodes: &mega::Nodes) -> Vec<DownloadItem<'_>> {
     let roots = nodes.roots().collect::<Vec<_>>();
     let single_root_file = roots.len() == 1 && roots[0].kind().is_file();
+    let mut visited_folders = HashSet::new();
     roots
         .into_iter()
         .flat_map(|root| {
             if root.kind().is_folder() {
-                collect_files_recursive(nodes, root)
+                collect_files_recursive_with_visited(nodes, root, &mut visited_folders)
             } else {
                 let path = root_file_output_path(single_root_file, root.name());
                 vec![DownloadItem { path, node: root }]
@@ -258,6 +260,11 @@ pub struct OutputPathCollision {
 }
 
 #[cfg(any(feature = "cli", feature = "tui", test))]
+fn case_insensitive_path_key(path: &str) -> String {
+    path.to_lowercase()
+}
+
+#[cfg(any(feature = "cli", feature = "tui", test))]
 pub fn validate_distinct_output_owners<I, P, H>(owners: I) -> Result<(), OutputPathCollision>
 where
     I: IntoIterator<Item = (P, H)>,
@@ -267,8 +274,9 @@ where
     let mut paths = HashMap::<String, String>::new();
     for (path, handle) in owners {
         let path = path.as_ref();
+        let path_key = case_insensitive_path_key(path);
         let handle = handle.as_ref();
-        if let Some(existing) = paths.get(path) {
+        if let Some(existing) = paths.get(&path_key) {
             if existing != handle {
                 return Err(OutputPathCollision {
                     path: path.to_owned(),
@@ -277,7 +285,7 @@ where
                 });
             }
         } else {
-            paths.insert(path.to_string(), handle.to_string());
+            paths.insert(path_key, handle.to_string());
         }
     }
     Ok(())
@@ -368,7 +376,7 @@ fn duplicate_path(path: &str, ordinal: usize) -> String {
 fn next_available_duplicate_path(path: &str, used_paths: &mut HashSet<String>) -> String {
     for ordinal in 2.. {
         let candidate = duplicate_path(path, ordinal);
-        if used_paths.insert(candidate.clone()) {
+        if used_paths.insert(case_insensitive_path_key(&candidate)) {
             return candidate;
         }
     }
@@ -403,9 +411,10 @@ fn deduplicate_and_rename_with_metadata<M>(
 
         for mut candidate in source.candidates {
             let original_path = candidate.item.path.clone();
+            let original_key = case_insensitive_path_key(&original_path);
             let incoming_meta = metadata_for(candidate.item.node);
 
-            if let Some(existing_entries) = seen_by_original_path.get(&original_path)
+            if let Some(existing_entries) = seen_by_original_path.get(&original_key)
                 && existing_entries.iter().any(|&(s_idx, c_idx)| {
                     let existing_meta = metadata_for(resolved[s_idx].candidates[c_idx].item.node);
                     remote_files_match(existing_meta, incoming_meta)
@@ -414,33 +423,40 @@ fn deduplicate_and_rename_with_metadata<M>(
                 continue;
             }
 
-            if let Some(&(existing_source_idx, existing_cand_idx)) = locations.get(&original_path) {
+            if let Some(&(existing_source_idx, existing_cand_idx)) = locations.get(&original_key) {
                 let existing_meta = metadata_for(
                     resolved[existing_source_idx].candidates[existing_cand_idx]
                         .item
                         .node,
                 );
                 if incoming_meta.size > existing_meta.size {
+                    let existing_path = resolved[existing_source_idx].candidates[existing_cand_idx]
+                        .item
+                        .path
+                        .clone();
                     let renamed_existing =
-                        next_available_duplicate_path(&original_path, &mut used_paths);
+                        next_available_duplicate_path(&existing_path, &mut used_paths);
                     resolved[existing_source_idx].candidates[existing_cand_idx]
                         .item
                         .path
                         .clone_from(&renamed_existing);
-                    locations.insert(renamed_existing, (existing_source_idx, existing_cand_idx));
+                    locations.insert(
+                        case_insensitive_path_key(&renamed_existing),
+                        (existing_source_idx, existing_cand_idx),
+                    );
                 } else {
                     candidate.item.path =
                         next_available_duplicate_path(&original_path, &mut used_paths);
                 }
             }
 
-            let final_path = candidate.item.path.clone();
+            let final_key = case_insensitive_path_key(&candidate.item.path);
             let cand_idx = resolved[source_idx].candidates.len();
             resolved[source_idx].candidates.push(candidate);
-            used_paths.insert(final_path.clone());
-            locations.insert(final_path, (source_idx, cand_idx));
+            used_paths.insert(final_key.clone());
+            locations.insert(final_key, (source_idx, cand_idx));
             seen_by_original_path
-                .entry(original_path)
+                .entry(original_key)
                 .or_default()
                 .push((source_idx, cand_idx));
         }
@@ -554,27 +570,73 @@ async fn inspect_candidates<'a, F: FileSystem, M>(
     (to_download, completed, skipped, partial)
 }
 
-/// Recursively collects files from a folder node.
-fn collect_files_recursive<'a>(
+trait FolderTreeNode {
+    fn node_handle(&self) -> &str;
+    fn is_folder_node(&self) -> bool;
+    fn child_handles(&self) -> &[String];
+}
+
+trait FolderTreeGraph<N> {
+    fn get_tree_node(&self, handle: &str) -> Option<&N>;
+}
+
+impl FolderTreeNode for mega::Node {
+    fn node_handle(&self) -> &str {
+        self.handle()
+    }
+
+    fn is_folder_node(&self) -> bool {
+        self.kind().is_folder()
+    }
+
+    fn child_handles(&self) -> &[String] {
+        self.children()
+    }
+}
+
+impl FolderTreeGraph<mega::Node> for mega::Nodes {
+    fn get_tree_node(&self, handle: &str) -> Option<&mega::Node> {
+        self.get_node_by_handle(handle)
+    }
+}
+
+fn collect_folder_file_nodes<'a, N: FolderTreeNode, G: FolderTreeGraph<N>>(
+    graph: &'a G,
+    node: &'a N,
+    visited: &mut HashSet<&'a str>,
+    out: &mut Vec<&'a N>,
+) {
+    if !visited.insert(node.node_handle()) {
+        return;
+    }
+
+    let (folders, files): (Vec<_>, Vec<_>) = node
+        .child_handles()
+        .iter()
+        .filter_map(|hash| graph.get_tree_node(hash))
+        .partition(|child| child.is_folder_node());
+
+    out.extend(files);
+    for folder in folders {
+        collect_folder_file_nodes(graph, folder, visited, out);
+    }
+}
+
+/// Recursively collects files from a folder node while breaking folder cycles.
+fn collect_files_recursive_with_visited<'a>(
     nodes: &'a mega::Nodes,
     node: &'a mega::Node,
+    visited: &mut HashSet<&'a str>,
 ) -> Vec<DownloadItem<'a>> {
-    let (folders, files): (Vec<_>, Vec<_>) = node
-        .children()
-        .iter()
-        .filter_map(|hash| nodes.get_node_by_handle(hash))
-        .partition(|n| n.kind().is_folder());
-
-    let current_files = files.into_iter().map(|file| DownloadItem {
-        path: build_path(nodes, file),
-        node: file,
-    });
-
-    let nested_files = folders
+    let mut file_nodes = Vec::new();
+    collect_folder_file_nodes(nodes, node, visited, &mut file_nodes);
+    file_nodes
         .into_iter()
-        .flat_map(|folder| collect_files_recursive(nodes, folder));
-
-    current_files.chain(nested_files).collect()
+        .map(|file| DownloadItem {
+            path: build_path(nodes, file),
+            node: file,
+        })
+        .collect()
 }
 
 /// Builds the full path for a file within a folder structure.
@@ -591,8 +653,12 @@ where
 {
     let mut components = vec![safe_path_component(file_name)];
     let mut parent = parent.map(str::to_string);
+    let mut visited = HashSet::new();
 
     while let Some(handle) = parent.as_deref() {
+        if !visited.insert(handle.to_string()) {
+            break;
+        }
         let Some((name, next_parent)) = lookup(handle) else {
             break;
         };
@@ -608,9 +674,23 @@ where
 }
 
 fn safe_path_component(component: &str) -> String {
-    let sanitized = component.replace(['/', '\\'], "_");
+    let sanitized: String = component
+        .chars()
+        .map(|ch| {
+            if ch == '/' || ch == '\\' || ch.is_control() {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
     if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
         "_".to_string()
+    } else if sanitized
+        .get(..super::path::ARTIFACT_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(super::path::ARTIFACT_PREFIX))
+    {
+        format!("_{sanitized}")
     } else {
         sanitized
     }
@@ -1228,6 +1308,159 @@ mod tests {
         );
         assert_eq!(resolved[1].candidates[0].item.path, "payload/payload.bin");
         assert!(resolved[2].candidates.is_empty());
+
+        small_server.shutdown().await.unwrap();
+        large_server.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn build_relative_path_breaks_parent_cycles() {
+        let mut parents = HashMap::new();
+        parents.insert(
+            "folder-a".to_string(),
+            ("a".to_string(), Some("folder-b".to_string())),
+        );
+        parents.insert(
+            "folder-b".to_string(),
+            ("b".to_string(), Some("folder-a".to_string())),
+        );
+
+        let path = build_relative_path("file.bin", Some("folder-a"), |handle| {
+            parents.get(handle).cloned()
+        });
+
+        assert_eq!(path, "b/a/file.bin");
+    }
+
+    #[test]
+    fn folder_traversal_breaks_cycles_without_infinite_recursion() {
+        struct MockNode {
+            handle: String,
+            is_folder: bool,
+            children: Vec<String>,
+        }
+
+        struct MockGraph(HashMap<String, MockNode>);
+
+        impl FolderTreeNode for MockNode {
+            fn node_handle(&self) -> &str {
+                &self.handle
+            }
+
+            fn is_folder_node(&self) -> bool {
+                self.is_folder
+            }
+
+            fn child_handles(&self) -> &[String] {
+                &self.children
+            }
+        }
+
+        impl FolderTreeGraph<MockNode> for MockGraph {
+            fn get_tree_node(&self, handle: &str) -> Option<&MockNode> {
+                self.0.get(handle)
+            }
+        }
+
+        let graph = MockGraph(HashMap::from([
+            (
+                "root".to_string(),
+                MockNode {
+                    handle: "root".to_string(),
+                    is_folder: true,
+                    children: vec!["sub".to_string(), "file-1".to_string()],
+                },
+            ),
+            (
+                "sub".to_string(),
+                MockNode {
+                    handle: "sub".to_string(),
+                    is_folder: true,
+                    children: vec!["root".to_string(), "file-2".to_string()],
+                },
+            ),
+            (
+                "file-1".to_string(),
+                MockNode {
+                    handle: "file-1".to_string(),
+                    is_folder: false,
+                    children: Vec::new(),
+                },
+            ),
+            (
+                "file-2".to_string(),
+                MockNode {
+                    handle: "file-2".to_string(),
+                    is_folder: false,
+                    children: Vec::new(),
+                },
+            ),
+        ]));
+
+        let mut visited = HashSet::new();
+        let mut collected = Vec::new();
+        collect_folder_file_nodes(
+            &graph,
+            graph.get_tree_node("root").unwrap(),
+            &mut visited,
+            &mut collected,
+        );
+        let handles: Vec<&str> = collected
+            .into_iter()
+            .map(FolderTreeNode::node_handle)
+            .collect();
+        assert_eq!(handles, vec!["file-1", "file-2"]);
+    }
+
+    #[test]
+    fn safe_path_component_sanitizes_control_chars_and_reserved_artifact_prefix() {
+        assert_eq!(
+            safe_path_component("bad\0name\x1b[31m\n.bin"),
+            "bad_name_[31m_.bin"
+        );
+        assert_eq!(safe_path_component("\x7f"), "_");
+        assert_eq!(
+            safe_path_component(".octo-dl-artifact-evil"),
+            "_.octo-dl-artifact-evil"
+        );
+        assert_eq!(
+            safe_path_component(".OCTO-DL-ARTIFACT-evil"),
+            "_.OCTO-DL-ARTIFACT-evil"
+        );
+        assert!(
+            super::super::path::RelativeOutputPath::new(safe_path_component(
+                ".OCTO-DL-ARTIFACT-evil"
+            ))
+            .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn case_insensitive_collisions_are_rejected_or_renamed() {
+        let error = validate_distinct_output_owners([
+            ("Folder/Readme.txt", "handle-1"),
+            ("folder/readme.txt", "handle-2"),
+        ])
+        .expect_err("case-only collision across distinct handles must fail");
+        assert!(error.to_string().contains("handle-1"));
+        assert!(error.to_string().contains("handle-2"));
+
+        let (_small_temp, _small_fixture, small_server, small_nodes) =
+            single_file_nodes_sized(67, 128).await;
+        let (_large_temp, _large_fixture, large_server, large_nodes) =
+            single_file_nodes_sized(130, 262_219).await;
+
+        let mut first_source = collect_pure_source(&small_nodes, |_| Some("small"));
+        first_source.candidates[0].item.path = "Docs/Readme.txt".to_string();
+        let mut second_source = collect_pure_source(&large_nodes, |_| Some("large"));
+        second_source.candidates[0].item.path = "docs/readme.txt".to_string();
+
+        let resolved = deduplicate_and_rename_with_metadata(
+            vec![first_source, second_source],
+            remote_file_metadata,
+        );
+        assert_eq!(resolved[0].candidates[0].item.path, "Docs/Readme (2).txt");
+        assert_eq!(resolved[1].candidates[0].item.path, "docs/readme.txt");
 
         small_server.shutdown().await.unwrap();
         large_server.shutdown().await.unwrap();

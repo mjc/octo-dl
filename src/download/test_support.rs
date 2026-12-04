@@ -23,6 +23,10 @@ pub(super) struct MockFileSystem {
     file_bytes: Mutex<HashMap<PathBuf, Vec<u8>>>,
     fingerprints: Mutex<HashMap<PathBuf, FileFingerprint>>,
     directory_sync_error: Mutex<Option<String>>,
+    open_file_sync_error: Mutex<Option<String>>,
+    open_file_sync_calls: std::sync::atomic::AtomicUsize,
+    path_sync_calls: std::sync::atomic::AtomicUsize,
+    rename_calls: std::sync::atomic::AtomicUsize,
 }
 
 impl MockFileSystem {
@@ -32,6 +36,10 @@ impl MockFileSystem {
             file_bytes: Mutex::new(HashMap::new()),
             fingerprints: Mutex::new(HashMap::new()),
             directory_sync_error: Mutex::new(None),
+            open_file_sync_error: Mutex::new(None),
+            open_file_sync_calls: std::sync::atomic::AtomicUsize::new(0),
+            path_sync_calls: std::sync::atomic::AtomicUsize::new(0),
+            rename_calls: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -57,6 +65,24 @@ impl MockFileSystem {
 
     pub(super) fn fail_directory_sync(&self, message: impl Into<String>) {
         *self.directory_sync_error.lock().unwrap() = Some(message.into());
+    }
+
+    pub(super) fn fail_open_file_sync(&self, message: impl Into<String>) {
+        *self.open_file_sync_error.lock().unwrap() = Some(message.into());
+    }
+
+    pub(super) fn open_file_sync_call_count(&self) -> usize {
+        self.open_file_sync_calls
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(super) fn path_sync_call_count(&self) -> usize {
+        self.path_sync_calls
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(super) fn rename_call_count(&self) -> usize {
+        self.rename_calls.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -130,6 +156,8 @@ impl FileSystem for MockFileSystem {
     }
 
     fn rename_file(&self, _from: &Path, _to: &Path) -> impl Future<Output = io::Result<()>> + Send {
+        self.rename_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         std::future::ready(Ok(()))
     }
 
@@ -144,7 +172,24 @@ impl FileSystem for MockFileSystem {
     }
 
     fn sync_file(&self, _path: &Path) -> impl Future<Output = io::Result<()>> + Send {
+        self.path_sync_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         std::future::ready(Ok(()))
+    }
+
+    fn sync_open_file(
+        &self,
+        _file: &tokio::fs::File,
+    ) -> impl Future<Output = io::Result<()>> + Send {
+        self.open_file_sync_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::future::ready(
+            self.open_file_sync_error
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map_or(Ok(()), |message| Err(io::Error::other(message.clone()))),
+        )
     }
 
     fn remove_file(&self, _path: &Path) -> impl Future<Output = io::Result<()>> + Send {
