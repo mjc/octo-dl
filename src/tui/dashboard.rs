@@ -13,7 +13,7 @@ use std::cell::Cell;
 use crate::DownloadConfig;
 use crate::core::{FileId, PackageId, PackageStatus};
 
-use super::app::{App, FileStatus, Popup};
+use super::app::{App, ExpansionOverride, FileStatus, Popup, StatusBanner};
 use super::package_stats::PackageDisplayStats;
 use super::visible::TuiRow;
 
@@ -398,14 +398,13 @@ pub struct AttachedDashboard {
     pub state: Option<DownloadDashboardState>,
     pub list_state: ListState,
     pub should_quit: bool,
-    pub status: String,
-    pub(crate) status_expires_at: Option<std::time::Instant>,
+    pub status: StatusBanner,
     pub(crate) pending_confirmation: Option<AttachedConfirmation>,
     pub(crate) url_input: tui_input::Input,
     pub(crate) url_input_active: bool,
     pub(crate) terminal_area: ratatui::layout::Rect,
     /// Client overrides for server package expansion state.
-    pub(crate) package_expansion_overrides: FxHashMap<String, bool>,
+    pub(crate) package_expansion_overrides: FxHashMap<String, ExpansionOverride>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -462,11 +461,13 @@ impl AttachedDashboard {
         let Some(package_id) = self.selected_package_id() else {
             return;
         };
-        if self.package_row_is_open(&package_id) {
-            self.package_expansion_overrides.insert(package_id, false);
+        let override_state = if self.package_row_is_open(&package_id) {
+            ExpansionOverride::Collapsed
         } else {
-            self.package_expansion_overrides.insert(package_id, true);
-        }
+            ExpansionOverride::Expanded
+        };
+        self.package_expansion_overrides
+            .insert(package_id, override_state);
         if let Some(state) = self.state.as_mut() {
             apply_attached_package_expansion(state, &self.package_expansion_overrides);
         }
@@ -497,7 +498,7 @@ impl AttachedDashboard {
 
 fn apply_attached_package_expansion(
     state: &mut DownloadDashboardState,
-    overrides: &FxHashMap<String, bool>,
+    overrides: &FxHashMap<String, ExpansionOverride>,
 ) {
     if overrides.is_empty() {
         return;
@@ -520,10 +521,11 @@ fn apply_attached_package_expansion(
                     server_children.push(file_id.clone());
                     index += 1;
                 }
-                let open = overrides
-                    .get(&package_id)
-                    .copied()
-                    .unwrap_or(!server_children.is_empty());
+                let open = match overrides.get(&package_id).copied() {
+                    Some(ExpansionOverride::Expanded) => true,
+                    Some(ExpansionOverride::Collapsed) => false,
+                    None => !server_children.is_empty(),
+                };
                 if let Some(package) = state
                     .packages
                     .iter_mut()
@@ -673,7 +675,7 @@ impl<'a> DashboardStateRef<'a> {
             popup: app.popup.clone(),
             ui_mode,
             read_only,
-            status: &app.status,
+            status: app.status(),
             packages: DashboardPackagesRef(app),
             files: DashboardFilesRef(app),
             rows: DashboardRowsRef {
@@ -751,11 +753,7 @@ impl<'a> CorePackageRowRef<'a> {
     }
 
     const fn folder_label(&self) -> Option<&'a str> {
-        if self.stats.folder_conflict {
-            None
-        } else {
-            self.stats.folder_label
-        }
+        self.stats.folder_label()
     }
 }
 
@@ -1299,7 +1297,7 @@ mod tests {
     fn borrowed_dashboard_json_matches_owned_core_package_projection() {
         let (tx, _rx) = mpsc::channel(64);
         let mut app = App::new(9723, tx, true);
-        app.status = "busy".to_string();
+        app.set_status("busy");
         app.paused = true;
         app.login.error = Some("bad credentials".to_string());
         resolve_test_package(
@@ -1329,7 +1327,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(64);
         let mut app = App::new(9723, tx, true);
         app.show_overlay_error(&"overlay.bin".into(), "folder/overlay.bin", "boom");
-        app.status = "failed".to_string();
+        app.set_status("failed");
 
         assert_borrowed_json_matches_owned_state(&app, DashboardUiMode::Tui, false);
         assert_borrowed_postcard_matches_owned_state(&app, DashboardUiMode::Tui, false);

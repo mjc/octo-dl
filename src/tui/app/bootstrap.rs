@@ -23,8 +23,8 @@ use crate::{
 use crate::tui::dashboard::{DashboardUiMode, SharedDashboardSnapshot};
 
 use super::{
-    App, DownloadEvent, ExpandedPackages, FileIdMap, FileUiMap, NoCredentialsFallback, Popup,
-    SharedAppState, SharedStateChannels, UiAction,
+    App, DownloadEvent, FileIdMap, FileUiMap, NoCredentialsFallback, PackageExpansionOverrides,
+    Popup, SharedAppState, SharedStateChannels, UiAction,
 };
 use crate::tui::event::DownloadRequest;
 use crate::tui::event::{DownloadEventSender, LoginOutcome};
@@ -139,8 +139,7 @@ impl App {
             queued_file_effects: IndexMap::new(),
             pending_url_submissions: rustc_hash::FxHashSet::default(),
             file_list_state: ListState::default(),
-            expanded_packages: ExpandedPackages::default(),
-            collapsed_packages: ExpandedPackages::default(),
+            expansion_overrides: PackageExpansionOverrides::default(),
             sort: super::SortState::new(),
             total_downloaded: 0,
             total_size: 0,
@@ -154,9 +153,7 @@ impl App {
             overlay_files_total: 0,
             overlay_total_network_downloaded: 0,
             aggregate_rate: super::progress::transfer_rate_estimator(),
-            status: String::new(),
-            status_expires_at: None,
-            error_detail: None,
+            status: super::StatusBanner::default(),
             paused: false,
             config: super::ConfigState::new(),
             event_tx: event_tx.into(),
@@ -411,11 +408,11 @@ impl App {
 
         self.login.error = None;
         self.login.logging_in = true;
-        self.status = if resume_session.is_some() {
-            "Resuming saved session...".to_string()
+        self.set_status(if resume_session.is_some() {
+            "Resuming saved session..."
         } else {
-            "Logging in...".to_string()
-        };
+            "Logging in..."
+        });
         let tx = self.event_tx.clone();
         let email = self.login.email().to_owned();
         let password = self.login.password().to_owned();

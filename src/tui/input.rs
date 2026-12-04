@@ -218,8 +218,7 @@ fn handle_main_input(app: &mut App, key: KeyEvent) {
         KeyCode::Char('?') => app.popup = Popup::Help,
         KeyCode::Char('e' | 'E') => {
             if let Some(error) = app.selected_error_detail() {
-                app.error_detail = Some(error);
-                app.popup = Popup::ErrorDetail;
+                app.popup = Popup::ErrorDetail(error);
             }
         }
         _ => {}
@@ -243,9 +242,9 @@ fn handle_url_input(app: &mut App, key: KeyEvent) {
                 app.url_input.reset();
                 app.url_input_active = false;
             } else if trimmed.is_empty() {
-                app.status = "Enter a URL or press Esc to cancel".to_string();
+                app.set_status("Enter a URL or press Esc to cancel");
             } else {
-                app.status = "No valid URLs found in input".to_string();
+                app.set_status("No valid URLs found in input");
             }
         }
         KeyCode::Esc => {
@@ -263,7 +262,7 @@ pub fn handle_paste(app: &mut App, text: &str) {
                 app.login.paste_into_active(text);
             }
         }
-        Popup::Config | Popup::Confirm(_) | Popup::Sort | Popup::Help | Popup::ErrorDetail => {}
+        Popup::Config | Popup::Confirm(_) | Popup::Sort | Popup::Help | Popup::ErrorDetail(_) => {}
         Popup::None => {
             // Append pasted text to URL input, replacing newlines with spaces
             if !app.url_input_active {

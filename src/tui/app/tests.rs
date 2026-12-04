@@ -210,7 +210,7 @@ fn config_update_is_explicitly_next_run_and_survives_core_events() {
     );
     assert_eq!(app.core_state.session_meta.config, expected);
     assert_eq!(
-        app.status,
+        app.status(),
         "Configuration saved; applies to the next download task (current downloads unchanged)"
     );
 
@@ -787,7 +787,7 @@ fn completed_file_verified_preserves_existing_complete_lifecycle() {
         app.visible_file(&file_id).unwrap().status,
         FileStatus::Complete
     );
-    assert_eq!(app.status, "Verified file.bin: 100 B");
+    assert_eq!(app.status(), "Verified file.bin: 100 B");
 }
 
 #[test]
@@ -1161,7 +1161,10 @@ fn reverify_package_with_only_never_started_files_is_noop() {
     assert!(!app.has_verifying_files());
     assert!(!app.has_inflight_verifications());
     assert!(url_rx.try_recv().is_err());
-    assert_eq!(app.status, "No package file(s) have resume data to verify");
+    assert_eq!(
+        app.status(),
+        "No package file(s) have resume data to verify"
+    );
 }
 
 #[test]
@@ -1203,7 +1206,10 @@ fn reverify_package_clears_stale_verify_state_for_never_started_files() {
         assert_eq!(app.visible_file(&file_id).unwrap().downloaded, 0);
     }
     assert!(url_rx.try_recv().is_err());
-    assert_eq!(app.status, "No package file(s) have resume data to verify");
+    assert_eq!(
+        app.status(),
+        "No package file(s) have resume data to verify"
+    );
 }
 
 #[test]
@@ -1405,7 +1411,7 @@ fn full_request_queue_keeps_file_download_ids_pending_until_admitted() {
         app.queued_file_effects.get(source_url),
         Some(&vec![crate::core::FileId::from("episode.mkv")])
     );
-    assert!(app.status.contains("request queue is full"));
+    assert!(app.status().contains("request queue is full"));
 
     let _ = url_rx.try_recv().expect("queue filler should be removable");
     app.apply_core_event(CoreEvent::Tick);
@@ -1439,7 +1445,7 @@ fn full_request_queue_surfaces_url_backpressure_without_losing_tracked_url() {
     assert_eq!(app.tracked_urls(), [url.clone()].as_slice());
     assert!(app.overlay_files.contains_key(url.as_str()));
     assert_eq!(
-        app.status,
+        app.status(),
         "URL submission is waiting: request queue is full"
     );
     assert!(app.pending_url_submissions.contains(&url));
@@ -1486,7 +1492,10 @@ fn full_request_queue_rejects_reverify_before_mutating_file_state() {
     assert!(!app.is_verifying(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
     assert!(!app.file_runtime.contains_key(&file_id));
-    assert_eq!(app.status, "Verification is waiting: request queue is full");
+    assert_eq!(
+        app.status(),
+        "Verification is waiting: request queue is full"
+    );
 }
 
 #[test]
@@ -1531,7 +1540,10 @@ fn package_reverify_rejects_when_cancellation_and_verification_cannot_both_be_qu
         Some(FileLifecycle::Downloading)
     ));
     assert!(url_rx.try_recv().is_err());
-    assert_eq!(app.status, "Verification is waiting: request queue is full");
+    assert_eq!(
+        app.status(),
+        "Verification is waiting: request queue is full"
+    );
 }
 
 #[test]
@@ -1590,7 +1602,7 @@ fn full_request_queue_retries_pending_order_sync_on_the_next_core_tick() {
         "https://mega.nz/folder/order-saturated",
         &[("episode.mkv", 128)],
     );
-    assert!(app.status.contains("request queue is full"));
+    assert!(app.status().contains("request queue is full"));
 
     let _ = url_rx.try_recv().expect("queue filler should be removable");
     app.apply_core_event(CoreEvent::Tick);
@@ -1900,7 +1912,7 @@ fn file_queued_without_explicit_package_id_reuses_existing_package_for_url() {
         session.packages.len(),
         1,
         "status={} urls={:?} files={:?}",
-        app.status,
+        app.status(),
         session.urls,
         session
             .iter_files()
@@ -2947,7 +2959,7 @@ fn download_status_message_reflects_actual_activity() {
     app.recompute_totals();
     app.update_download_status_message();
 
-    assert_eq!(app.status, "");
+    assert_eq!(app.status(), "");
 
     app.overlay_file_mut(&"episode-1.mkv".into())
         .unwrap()
@@ -2955,7 +2967,7 @@ fn download_status_message_reflects_actual_activity() {
     app.sync_visible_files();
     app.update_download_status_message();
 
-    assert_eq!(app.status, "");
+    assert_eq!(app.status(), "");
 }
 
 #[test]
@@ -2965,7 +2977,7 @@ fn routine_download_status_does_not_replace_recent_alert() {
 
     app.update_download_status_message();
 
-    assert_eq!(app.status, "Configuration save failed");
+    assert_eq!(app.status(), "Configuration save failed");
 }
 
 #[test]
@@ -2984,7 +2996,7 @@ fn download_status_message_uses_core_downloading_totals() {
 
     app.update_download_status_message();
 
-    assert_eq!(app.status, "Downloading (0/1)");
+    assert_eq!(app.status(), "Downloading (0/1)");
 }
 
 #[test]
@@ -3000,7 +3012,7 @@ fn login_failure_status_adds_single_context_prefix() {
         app.login.error.as_deref(),
         Some("invalid RSA private key format")
     );
-    assert_eq!(app.status, "Login failed: invalid RSA private key format");
+    assert_eq!(app.status(), "Login failed: invalid RSA private key format");
 }
 
 #[test]
@@ -4102,7 +4114,7 @@ fn mutate_session_and_save_preserves_in_memory_state_on_failed_save() {
     });
 
     assert_eq!(
-        app.status,
+        app.status(),
         format!(
             "Failed to save session: file {} references untracked source_url {}",
             session.find_file("episode-1.mkv").unwrap().id,
@@ -4498,7 +4510,10 @@ fn perform_reverify_package_action_leaves_zero_verifying_when_queue_blocks() {
 
     assert!(!app.is_verifying("one.bin"));
     assert!(!app.is_verifying("two.bin"));
-    assert_eq!(app.status, "Verification is waiting: request queue is full");
+    assert_eq!(
+        app.status(),
+        "Verification is waiting: request queue is full"
+    );
 }
 
 #[test]

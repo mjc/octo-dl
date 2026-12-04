@@ -270,7 +270,7 @@ impl App {
     fn report_download_task_failure(&mut self, result: Result<(), String>) {
         if let Err(error) = result {
             log::error!("{error}");
-            self.status = format!("Download task error: {error}");
+            self.set_status(format!("Download task error: {error}"));
             let _ = self.event_tx.send(DownloadEvent::ScopeError {
                 scope: super::super::event::ErrorScope::DownloadTask,
                 error,
@@ -331,14 +331,16 @@ impl App {
             if let Some(saved_session) = saved_session {
                 self.saved_mega_session = Some(saved_session);
             }
-            self.status = "Login successful".to_string();
+            self.set_status("Login successful");
             if let Err(error) = self.persist_login_credentials_to_config() {
                 log::error!("Failed to persist login credentials: {error}");
-                self.status = format!("Login successful (config save failed: {error})");
+                self.set_status(format!("Login successful (config save failed: {error})"));
             }
             if let Err(error) = self.start_download_task() {
                 log::error!("Login succeeded but the download task could not start: {error}");
-                self.status = format!("Login succeeded but downloads could not start: {error}");
+                self.set_status(format!(
+                    "Login succeeded but downloads could not start: {error}"
+                ));
             }
         } else {
             if clear_saved_session
@@ -351,7 +353,7 @@ impl App {
                 |error| format!("Login failed: {error}"),
             );
             self.login.error = error;
-            self.status = status;
+            self.set_status(status);
             self.popup = super::Popup::Login;
         }
     }
@@ -426,17 +428,17 @@ impl App {
         partial: usize,
         total_bytes: u64,
     ) {
-        self.status = format!(
+        self.set_status(format!(
             "Found {total} files ({skipped} skipped, {partial} partial, {})",
             format_bytes(total_bytes)
-        );
+        ));
     }
 
     pub(crate) fn set_resume_reuse_status(&mut self, id: &FileId, chunks: usize, bytes: u64) {
-        self.status = format!(
+        self.set_status(format!(
             "Reusing {chunks} verified chunk(s) for {id} ({})",
             format_bytes(bytes)
-        );
+        ));
     }
 
     pub(crate) fn queue_url_placeholder(&mut self, url: String) {
@@ -465,7 +467,7 @@ impl App {
     }
 
     pub(crate) fn set_status_message(&mut self, message: String) {
-        self.status = message;
+        self.set_status(message);
     }
 
     #[expect(
@@ -613,7 +615,7 @@ impl App {
         };
         let message = format!("Download event delivery failed: {failure}");
         log::error!("{message}");
-        self.status = message;
+        self.set_status(message);
         true
     }
 
@@ -1102,7 +1104,7 @@ mod tests {
         app.download_task.request_stop();
         app.await_download_task_stop(Duration::from_secs(1)).await;
 
-        assert!(app.status.contains("cleanup failed"));
+        assert!(app.status().contains("cleanup failed"));
         let event = event_rx.recv().await.expect("shutdown failure is emitted");
         assert!(matches!(
             event,
@@ -1126,7 +1128,7 @@ mod tests {
         }
         app.poll_download_task().await;
 
-        assert!(app.status.contains("download supervisor failed"));
+        assert!(app.status().contains("download supervisor failed"));
         assert!(app.download_task.has_started());
         let event = event_rx.recv().await.expect("task failure is emitted");
         assert!(matches!(
@@ -1618,7 +1620,7 @@ mod tests {
             .unwrap();
         let shared_state = shared_state.expect("shared state should be enabled");
 
-        app.status = "updated from runtime".to_string();
+        app.set_status("updated from runtime");
 
         assert!(app.publish_dashboard_snapshot_if_observed(
             &state_tx,
@@ -1644,7 +1646,7 @@ mod tests {
         let shared_state = shared_state.expect("shared state should be enabled");
         let initial = shared_state.state_rx.borrow().binary.clone();
 
-        app.status = "should not publish".to_string();
+        app.set_status("should not publish");
 
         assert!(
             !app.publish_dashboard_snapshot_if_observed(&state_tx, DashboardUiMode::Tui, false,)
@@ -1677,7 +1679,7 @@ mod tests {
             .unwrap();
         let shared_state = shared_state.expect("shared state should be enabled");
 
-        app.status = "first".to_string();
+        app.set_status("first");
         app.mark_dashboard_dirty();
         assert!(app.publish_dashboard_snapshot_if_observed(
             &state_tx,
@@ -1686,7 +1688,7 @@ mod tests {
         ).unwrap());
         assert_eq!(shared_snapshot(&shared_state).status, "first");
 
-        app.status = "second".to_string();
+        app.set_status("second");
         assert!(app.publish_dashboard_snapshot_if_observed(
             &state_tx,
             DashboardUiMode::Headless,
@@ -1716,7 +1718,7 @@ mod tests {
             .unwrap();
         let shared_state = shared_state.expect("shared state should be enabled");
 
-        app.status = "first".to_string();
+        app.set_status("first");
         app.mark_dashboard_dirty();
         assert!(app.publish_dashboard_snapshot_if_observed(
             &state_tx,
@@ -1726,7 +1728,7 @@ mod tests {
         let first = shared_state.state_rx.borrow().binary.clone();
         let first_ptr = first.as_ptr();
 
-        app.status = "second".to_string();
+        app.set_status("second");
         assert!(app.publish_dashboard_snapshot_if_observed(
             &state_tx,
             DashboardUiMode::Headless,
@@ -1770,7 +1772,7 @@ mod tests {
 
         assert_eq!(download_rx.len(), 10);
         assert_eq!(
-            app.status,
+            app.status(),
             format!("status {}", MAX_DOWNLOAD_EVENTS_PER_TICK - 1)
         );
     }

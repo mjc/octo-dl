@@ -29,12 +29,7 @@ pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {
         Popup::Config => popup::draw_config_popup(frame, app),
         Popup::Sort => popup::draw_sort_popup(frame, app),
         Popup::Help => popup::draw_help_popup(frame),
-        Popup::ErrorDetail => popup::draw_error_detail_popup(
-            frame,
-            app.error_detail
-                .as_deref()
-                .unwrap_or("No error details available."),
-        ),
+        Popup::ErrorDetail(ref message) => popup::draw_error_detail_popup(frame, message),
     }
 }
 
@@ -714,7 +709,7 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
         let mut app = App::new(9723, tx, true);
         app.authenticated = true;
-        app.status = "Processing 3 URL(s)...".to_string();
+        app.set_status("Processing 3 URL(s)...");
         app.replace_test_files(vec![
             FileEntry {
                 id: "active.bin".to_string().into(),
@@ -751,7 +746,7 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel::<DownloadEvent>();
         let mut app = App::new(9723, tx, true);
         app.authenticated = true;
-        app.status = "Processing 2 URL(s)...".to_string();
+        app.set_status("Processing 2 URL(s)...");
         app.replace_test_files(vec![
             FileEntry {
                 id: "active.bin".to_string().into(),
@@ -1209,7 +1204,7 @@ mod tests {
     #[test]
     fn draw_main_replaces_stale_processing_status_when_files_exist() {
         let mut app = test_app();
-        app.status = "Processing 13 URL(s)...".to_string();
+        app.set_status("Processing 13 URL(s)...");
         app.files_total = 2;
         app.insert_test_file(FileEntry {
             id: "active.bin".to_string().into(),

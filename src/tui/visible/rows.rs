@@ -1,5 +1,5 @@
 use indexmap::IndexMap;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::cmp::Ordering;
 
@@ -7,8 +7,8 @@ use crate::core::{DownloadState, FileId, FileLifecycle, FileState, PackageId, Pa
 
 use super::TuiRow;
 use crate::tui::app::{
-    ExpandedPackages, FileEntry, FileStatus, FileUiMap, SortDirection, SortKey, SortState,
-    TransientRow, VisibleFileRef,
+    ExpansionOverride, FileEntry, FileStatus, FileUiMap, PackageExpansionOverrides, SortDirection,
+    SortKey, SortState, TransientRow, VisibleFileRef,
 };
 
 #[cfg(test)]
@@ -484,19 +484,18 @@ const fn package_status_rank(status: PackageStatus) -> u8 {
 }
 
 fn package_is_auto_expanded_for(
-    expanded_packages: &ExpandedPackages,
-    collapsed_packages: &FxHashSet<PackageId>,
+    expansion_overrides: &PackageExpansionOverrides,
     core_state: &DownloadState,
     package_id: &PackageId,
 ) -> bool {
-    if collapsed_packages.contains(package_id) {
-        return false;
-    }
-    expanded_packages.contains(package_id)
-        || core_state
+    match expansion_overrides.get(package_id) {
+        Some(ExpansionOverride::Expanded) => true,
+        Some(ExpansionOverride::Collapsed) => false,
+        None => core_state
             .packages()
             .get(package_id)
-            .is_some_and(|package| package.status().is_failed())
+            .is_some_and(|package| package.status().is_failed()),
+    }
 }
 
 fn overlay_row_is_hidden_placeholder(file: &FileEntry, overlay: Option<&TransientRow>) -> bool {
@@ -543,8 +542,7 @@ pub(super) fn visible_rows_for(
     file_ui: &FileUiMap,
     core_state: &DownloadState,
     overlay_files: &IndexMap<FileId, TransientRow>,
-    expanded_packages: &ExpandedPackages,
-    collapsed_packages: &FxHashSet<PackageId>,
+    expansion_overrides: &PackageExpansionOverrides,
     sort: &SortState,
 ) -> Vec<TuiRow> {
     #[cfg(test)]
@@ -621,12 +619,8 @@ pub(super) fn visible_rows_for(
         rows.push(TuiRow::Package(package_id));
         // The earlier package_has_visible_content filter should already guarantee
         // children exist; keep this guard to stay resilient to future refactors.
-        if package_is_auto_expanded_for(
-            expanded_packages,
-            collapsed_packages,
-            core_state,
-            &package_id,
-        ) && package_has_visible_content(&package_projections, &package_id)
+        if package_is_auto_expanded_for(expansion_overrides, core_state, &package_id)
+            && package_has_visible_content(&package_projections, &package_id)
         {
             let Some(package) = package_projections.get(&package_id) else {
                 continue;
@@ -813,8 +807,7 @@ mod tests {
             &file_ui,
             &core,
             &overlays,
-            &ExpandedPackages::default(),
-            &FxHashSet::default(),
+            &PackageExpansionOverrides::default(),
             &SortState {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
@@ -825,8 +818,7 @@ mod tests {
             &file_ui,
             &core,
             &overlays,
-            &ExpandedPackages::default(),
-            &FxHashSet::default(),
+            &PackageExpansionOverrides::default(),
             &SortState {
                 key: SortKey::Name,
                 direction: SortDirection::Desc,
@@ -875,14 +867,13 @@ mod tests {
                 )
             })
             .collect();
-        let mut expanded = ExpandedPackages::default();
-        expanded.insert(package_id);
+        let mut expanded = PackageExpansionOverrides::default();
+        expanded.insert(package_id, ExpansionOverride::Expanded);
         let rows = visible_rows_for(
             &file_ui,
             &core,
             &IndexMap::new(),
             &expanded,
-            &FxHashSet::default(),
             &SortState {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
@@ -930,14 +921,13 @@ mod tests {
                 )
             })
             .collect();
-        let mut expanded = ExpandedPackages::default();
-        expanded.insert(package_id);
+        let mut expanded = PackageExpansionOverrides::default();
+        expanded.insert(package_id, ExpansionOverride::Expanded);
         let by_name = visible_rows_for(
             &file_ui,
             &core,
             &IndexMap::new(),
             &expanded,
-            &FxHashSet::default(),
             &SortState {
                 key: SortKey::Name,
                 direction: SortDirection::Asc,
@@ -951,7 +941,6 @@ mod tests {
             &core,
             &IndexMap::new(),
             &expanded,
-            &FxHashSet::default(),
             &SortState {
                 key: SortKey::Queue,
                 direction: SortDirection::Desc,

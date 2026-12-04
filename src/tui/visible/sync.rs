@@ -8,10 +8,9 @@ use super::rows::{
     build_file_sort_key_for_lifecycle, cached_file_sort_key_matches, file_lifecycle_rank,
     file_status_rank, visible_rows_for,
 };
-use crate::tui::app::{ExpandedPackages, FileIdSet, FileUiMap, SortState, TransientRow};
+use crate::tui::app::{FileIdSet, FileUiMap, PackageExpansionOverrides, SortState, TransientRow};
 
 #[expect(
-    clippy::too_many_arguments,
     clippy::too_many_lines,
     reason = "Keeps visible-row reconciliation in one ordered pass"
 )]
@@ -20,8 +19,7 @@ pub(super) fn sync_visible_files(
     file_ui: &mut FileUiMap,
     file_list_state: &mut ListState,
     core_state: &DownloadState,
-    expanded_packages: &ExpandedPackages,
-    collapsed_packages: &rustc_hash::FxHashSet<crate::core::PackageId>,
+    expansion_overrides: &PackageExpansionOverrides,
     sort: &SortState,
     selected_row_identity: Option<TuiRow>,
 ) -> Vec<TuiRow> {
@@ -106,8 +104,7 @@ pub(super) fn sync_visible_files(
         file_ui,
         core_state,
         overlay_files,
-        expanded_packages,
-        collapsed_packages,
+        expansion_overrides,
         sort,
     );
     if let Some(selected_row_identity) = selected_row_identity {

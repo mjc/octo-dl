@@ -49,9 +49,9 @@ pub use self::types::{
     SharedStateChannels, TransientRow, VisibleFileContext,
 };
 pub use self::types::{
-    ConfigField, ConfigState, ConfirmAction, FileEntry, FileStatus, LoginField, LoginState,
-    NoCredentialsFallback, Popup, QuitPolicy, SharedAppState, SortDirection, SortField, SortKey,
-    SortState, UiAction,
+    ConfigField, ConfigState, ConfirmAction, ExpansionOverride, FileEntry, FileStatus, LoginField,
+    LoginState, NoCredentialsFallback, Popup, QuitPolicy, SharedAppState, SortDirection, SortField,
+    SortKey, SortState, StatusBanner, UiAction,
 };
 
 use super::event::DownloadRequest;
@@ -64,7 +64,7 @@ use super::visible;
 
 pub type FileUiMap = FxHashMap<FileId, FileUiState>;
 pub type FileIdSet = FxHashSet<FileId>;
-pub type ExpandedPackages = FxHashSet<PackageId>;
+pub type PackageExpansionOverrides = FxHashMap<PackageId, ExpansionOverride>;
 pub type FileIdMap<V> = FxHashMap<FileId, V>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,8 +213,7 @@ pub(super) struct App {
     pub(super) queued_file_effects: IndexMap<String, Vec<FileId>>,
     pub(super) pending_url_submissions: rustc_hash::FxHashSet<String>,
     pub(super) file_list_state: ListState,
-    expanded_packages: ExpandedPackages,
-    collapsed_packages: FxHashSet<PackageId>,
+    expansion_overrides: PackageExpansionOverrides,
     pub(super) sort: SortState,
     // Aggregate stats
     pub(super) total_downloaded: u64,
@@ -230,9 +229,7 @@ pub(super) struct App {
     overlay_total_network_downloaded: u64,
     aggregate_rate: RateEstimator,
     // Status
-    pub(super) status: String,
-    pub(super) status_expires_at: Option<std::time::Instant>,
-    pub(super) error_detail: Option<String>,
+    pub(super) status: StatusBanner,
     pub(super) paused: bool,
     // Config
     pub(super) config: ConfigState,
@@ -631,45 +628,53 @@ impl App {
         self.visible_rows_revision = self.visible_rows_revision.wrapping_add(1);
     }
 
-    pub(crate) const fn expanded_packages(&self) -> &ExpandedPackages {
-        &self.expanded_packages
+    pub(crate) fn status(&self) -> &str {
+        self.status.as_str()
     }
 
-    pub(crate) const fn collapsed_packages(&self) -> &FxHashSet<PackageId> {
-        &self.collapsed_packages
+    pub(crate) fn set_status(&mut self, message: impl Into<String>) {
+        self.status = StatusBanner::Persistent(message.into());
+    }
+
+    pub(crate) const fn expansion_overrides(&self) -> &PackageExpansionOverrides {
+        &self.expansion_overrides
     }
 
     pub(crate) fn is_package_expanded(&self, package_id: &PackageId, is_failed: bool) -> bool {
-        !self.collapsed_packages.contains(package_id)
-            && (self.expanded_packages.contains(package_id) || is_failed)
+        match self.expansion_overrides.get(package_id) {
+            Some(ExpansionOverride::Expanded) => true,
+            Some(ExpansionOverride::Collapsed) => false,
+            None => is_failed,
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn expand_package(&mut self, package_id: PackageId) -> bool {
-        let inserted = self.expanded_packages.insert(package_id);
-        if inserted {
+        let changed = self
+            .expansion_overrides
+            .insert(package_id, ExpansionOverride::Expanded)
+            != Some(ExpansionOverride::Expanded);
+        if changed {
             self.invalidate_visible_rows_cache();
         }
-        inserted
+        changed
     }
 
     pub(crate) fn toggle_package_expanded(&mut self, package_id: PackageId) -> bool {
-        let currently_expanded = self.expanded_packages.contains(&package_id)
-            || (!self.collapsed_packages.contains(&package_id)
-                && self
-                    .core_state
-                    .packages()
-                    .get(&package_id)
-                    .is_some_and(|package| package.status().is_failed()));
-        let expanded = if currently_expanded {
-            self.expanded_packages.remove(&package_id);
-            self.collapsed_packages.insert(package_id);
-            false
-        } else {
-            self.collapsed_packages.remove(&package_id);
-            self.expanded_packages.insert(package_id);
-            true
-        };
+        let is_failed = self
+            .core_state
+            .packages()
+            .get(&package_id)
+            .is_some_and(|package| package.status().is_failed());
+        let expanded = !self.is_package_expanded(&package_id, is_failed);
+        self.expansion_overrides.insert(
+            package_id,
+            if expanded {
+                ExpansionOverride::Expanded
+            } else {
+                ExpansionOverride::Collapsed
+            },
+        );
         self.invalidate_visible_rows_cache();
         expanded
     }
@@ -900,8 +905,7 @@ impl App {
             &mut self.file_ui,
             &mut self.file_list_state,
             &self.core_state,
-            &self.expanded_packages,
-            &self.collapsed_packages,
+            &self.expansion_overrides,
             &self.sort,
             selected_row_identity,
         );

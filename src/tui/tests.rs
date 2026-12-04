@@ -579,7 +579,7 @@ fn ui_add_urls_enqueues_each_unique_url_once() {
         }
     );
     assert!(url_rx.try_recv().is_err());
-    assert_eq!(app.status, "Added 2 URL(s) from API (1 duplicate)");
+    assert_eq!(app.status(), "Added 2 URL(s) from API (1 duplicate)");
 }
 
 #[test]
@@ -1345,7 +1345,7 @@ impl ScenarioHarness {
             selected_row: self.app.selected_row(),
             url_input_active: self.app.url_input_active,
             popup: self.app.popup.clone(),
-            status: self.app.status.clone(),
+            status: self.app.status().to_string(),
         }
     }
 }

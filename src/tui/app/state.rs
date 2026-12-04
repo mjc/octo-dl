@@ -919,31 +919,31 @@ impl App {
     }
 
     pub(crate) fn update_download_status_message(&mut self) {
-        if self
-            .status_expires_at
-            .is_some_and(|expires_at| std::time::Instant::now() < expires_at)
-        {
+        if !self.status.expire_alert(std::time::Instant::now()) {
             return;
         }
-        self.status_expires_at = None;
         if self.paused {
-            self.status = "Paused".to_string();
+            self.set_status("Paused");
         } else if self.files_completed == self.files_total && self.files_total > 0 {
-            self.status = "All downloads complete".to_string();
+            self.set_status("All downloads complete");
         } else if self.files_total > 0 {
             let activity = if self.core_state.totals().run_file_downloading > 0 {
                 "Downloading"
             } else {
                 "Queued"
             };
-            self.status = format!("{activity} ({}/{})", self.files_completed, self.files_total);
+            self.set_status(format!(
+                "{activity} ({}/{})",
+                self.files_completed, self.files_total
+            ));
         }
     }
 
     pub(crate) fn set_alert_status(&mut self, message: String) {
-        self.status = message;
-        self.status_expires_at =
-            Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
+        self.status = super::StatusBanner::Alert {
+            message,
+            expires_at: std::time::Instant::now() + std::time::Duration::from_secs(4),
+        };
     }
 
     pub(crate) fn selected_error_detail(&mut self) -> Option<String> {

@@ -37,12 +37,11 @@ pub(super) fn handle_popup_input(app: &mut App, key: KeyEvent) -> bool {
             }
             true
         }
-        Popup::ErrorDetail => {
+        Popup::ErrorDetail(_) => {
             if key.code == KeyCode::Esc
                 || key.code == KeyCode::Char('e')
                 || key.code == KeyCode::Char('E')
             {
-                app.error_detail = None;
                 app.popup = Popup::None;
             }
             true

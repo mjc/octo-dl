@@ -141,9 +141,9 @@ pub(super) fn move_selected_queue_item(app: &mut App, delta: isize) {
             app.handle_ui_action(UiAction::MoveFile { file_id, delta });
         }
     }
-    app.status = if delta < 0 {
-        "Moved selection toward the start of the queue".to_string()
+    app.set_status(if delta < 0 {
+        "Moved selection toward the start of the queue"
     } else {
-        "Moved selection toward the end of the queue".to_string()
-    };
+        "Moved selection toward the end of the queue"
+    });
 }

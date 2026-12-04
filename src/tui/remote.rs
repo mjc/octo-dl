@@ -89,7 +89,7 @@ async fn run_attached_dashboard_loop(addr: SocketAddr, config: AttachConfig) -> 
     terminal.clear()?;
 
     let mut app = AttachedDashboard {
-        status: format!("Connecting to {addr}"),
+        status: super::app::StatusBanner::Persistent(format!("Connecting to {addr}")),
         ..AttachedDashboard::default()
     };
     let mut input = terminal_input_channel()?;
@@ -118,7 +118,7 @@ async fn run_attached_dashboard_loop(addr: SocketAddr, config: AttachConfig) -> 
                 message = dashboard_reader.receiver.recv() => match message {
                     Some(DashboardReaderMessage::Fatal { kind, message }) => {
                         let error = io::Error::new(kind, message);
-                        app.status = error.to_string();
+                        app.status = super::app::StatusBanner::Persistent(error.to_string());
                         dashboard_error = Some(error);
                         app.should_quit = true;
                     }
@@ -128,7 +128,7 @@ async fn run_attached_dashboard_loop(addr: SocketAddr, config: AttachConfig) -> 
                             io::ErrorKind::UnexpectedEof,
                             "dashboard reader stopped unexpectedly",
                         );
-                        app.status = error.to_string();
+                        app.status = super::app::StatusBanner::Persistent(error.to_string());
                         dashboard_error = Some(error);
                         app.should_quit = true;
                     }
@@ -167,13 +167,10 @@ fn draw_attached_dashboard(
             app.terminal_area = frame.area();
             if let Some(state) = &app.state {
                 let mut state = state.clone();
-                if let Some(expires_at) = app.status_expires_at {
-                    if std::time::Instant::now() < expires_at {
-                        state.status.clone_from(&app.status);
-                    } else {
-                        app.status.clear();
-                        app.status_expires_at = None;
-                    }
+                if let Some(alert) = app.status.active_alert_at(std::time::Instant::now()) {
+                    state.status = alert.to_string();
+                } else {
+                    app.status.clear();
                 }
                 let chrome = DashboardChrome {
                     url_input: app.url_input.value(),
@@ -191,7 +188,7 @@ fn draw_attached_dashboard(
                     "Connecting...",
                     addr.port(),
                 );
-                state.status.clone_from(&app.status);
+                state.status = app.status.as_str().to_string();
                 draw_dashboard(
                     frame,
                     &state,
@@ -414,7 +411,9 @@ fn handle_attached_input_result(
         }
         Err(error) => {
             let error = error.into_io_error();
-            app.status = format!("Attached dashboard input failed: {error}");
+            app.status = super::app::StatusBanner::Persistent(format!(
+                "Attached dashboard input failed: {error}"
+            ));
             app.should_quit = true;
             Err(error)
         }
@@ -474,8 +473,7 @@ fn handle_dashboard_reader_message(app: &mut AttachedDashboard, message: Dashboa
             set_attached_status(app, status);
         }
         DashboardReaderMessage::Fatal { message, .. } => {
-            app.status = message;
-            app.status_expires_at = None;
+            app.status = super::app::StatusBanner::Persistent(message);
             app.should_quit = true;
         }
     }
@@ -868,8 +866,10 @@ fn spawn_remote_action(
 }
 
 fn set_attached_status(app: &mut AttachedDashboard, status: String) {
-    app.status = status;
-    app.status_expires_at = Some(std::time::Instant::now() + ATTACHED_STATUS_TTL);
+    app.status = super::app::StatusBanner::Alert {
+        message: status,
+        expires_at: std::time::Instant::now() + ATTACHED_STATUS_TTL,
+    };
 }
 
 #[cfg(test)]
@@ -941,7 +941,7 @@ mod tests {
 
         handle_attached_input(&mut dashboard, &event, &mut remote_actions);
 
-        assert_eq!(dashboard.status, "Sending reverify");
+        assert_eq!(dashboard.status.as_str(), "Sending reverify");
         assert!(remote_actions.http_client.is_some());
     }
 

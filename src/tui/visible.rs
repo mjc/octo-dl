@@ -8,7 +8,7 @@ use super::app::App;
 use crate::core::{DownloadState, FileId, PackageId};
 #[cfg(test)]
 use crate::tui::app::FileEntry;
-use crate::tui::app::{ExpandedPackages, FileUiMap, SortState, TransientRow};
+use crate::tui::app::{FileUiMap, PackageExpansionOverrides, SortState, TransientRow};
 
 pub use rows::CachedFileSortKey;
 #[cfg(test)]
@@ -31,8 +31,7 @@ pub(super) fn visible_rows(app: &App) -> Vec<TuiRow> {
         &app.file_ui,
         &app.core_state,
         &app.overlay_files,
-        app.expanded_packages(),
-        app.collapsed_packages(),
+        app.expansion_overrides(),
         &app.sort,
     )
 }
@@ -46,17 +45,12 @@ pub(super) fn sorted_file_indices(
     rows::sorted_file_indices(files, core_state, overlay_files)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The adapter forwards the coordinated visible-row state to its implementation"
-)]
 pub(super) fn sync_visible_files(
     overlay_files: &mut IndexMap<FileId, TransientRow>,
     file_ui: &mut FileUiMap,
     file_list_state: &mut ListState,
     core_state: &DownloadState,
-    expanded_packages: &ExpandedPackages,
-    collapsed_packages: &rustc_hash::FxHashSet<PackageId>,
+    expansion_overrides: &PackageExpansionOverrides,
     sort: &SortState,
     selected_row_identity: Option<TuiRow>,
 ) -> Vec<TuiRow> {
@@ -65,8 +59,7 @@ pub(super) fn sync_visible_files(
         file_ui,
         file_list_state,
         core_state,
-        expanded_packages,
-        collapsed_packages,
+        expansion_overrides,
         sort,
         selected_row_identity,
     )

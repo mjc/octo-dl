@@ -201,7 +201,7 @@ impl App {
             self.reset_file_ui_rate(&file_id);
         }
         self.reset_aggregate_rate();
-        self.status = "Paused".to_string();
+        self.set_status("Paused");
     }
 
     pub fn resume_downloads(&mut self) {
@@ -209,7 +209,7 @@ impl App {
             return;
         }
         self.set_paused(false);
-        self.status = "Resuming downloads...".to_string();
+        self.set_status("Resuming downloads...");
     }
 
     fn ensure_core_file_from_context(&mut self, context: &VisibleFileContext) -> Option<String> {
@@ -915,7 +915,7 @@ impl App {
         if has_source_url {
             self.reset_file_ui_rate(id);
         } else {
-            self.status = format!("Retry unavailable for {id}");
+            self.set_status(format!("Retry unavailable for {id}"));
             if !self.core_state.files().contains_key(id) {
                 self.show_overlay_error(id, id.as_str(), "Retry unavailable for this file");
             }
@@ -981,7 +981,7 @@ impl App {
             return;
         };
         let Some(source_url) = self.ensure_core_file_from_context(&context) else {
-            self.status = "Reverify unavailable for selected file".to_string();
+            self.set_status("Reverify unavailable for selected file");
             if !self.core_state.files().contains_key(id) {
                 self.show_overlay_error(id, id.as_str(), "Reverify unavailable for this file");
             }
@@ -996,7 +996,7 @@ impl App {
         else {
             self.clear_verification_state(id);
             self.refresh_visible_core_file(id);
-            self.status = "Reverify unavailable for selected file".to_string();
+            self.set_status("Reverify unavailable for selected file");
             self.recompute_totals();
             return;
         };
@@ -1080,11 +1080,11 @@ impl App {
         let required_queue_slots =
             verification_request_count.saturating_add(cancellation_sync_count);
         if self.url_tx.is_closed() || self.url_tx.capacity() < required_queue_slots {
-            self.status = if self.url_tx.is_closed() {
-                "Verification unavailable: download worker is stopped".to_string()
+            self.set_status(if self.url_tx.is_closed() {
+                "Verification unavailable: download worker is stopped"
             } else {
-                "Verification is waiting: request queue is full".to_string()
-            };
+                "Verification is waiting: request queue is full"
+            });
             return;
         }
 
@@ -1133,7 +1133,7 @@ impl App {
             .map(|(_, entries, _)| entries.len())
             .sum::<usize>();
         if file_count == 0 {
-            self.status = "No package file(s) have resume data to verify".to_string();
+            self.set_status("No package file(s) have resume data to verify");
             return;
         }
         for (target, groups) in [
@@ -1161,7 +1161,9 @@ impl App {
                 }
             }
         }
-        self.status = format!("Verifying {file_count} package file(s), 4 at a time...");
+        self.set_status(format!(
+            "Verifying {file_count} package file(s), 4 at a time..."
+        ));
     }
 
     pub(crate) fn perform_reset_file_action(&mut self, id: &FileId) {
@@ -1172,7 +1174,7 @@ impl App {
             if !self.core_state.files().contains_key(id) {
                 self.show_overlay_error(id, id.as_str(), "Reset unavailable for this file");
             }
-            self.status = "Reset unavailable for selected file".to_string();
+            self.set_status("Reset unavailable for selected file");
             self.recompute_totals();
             return;
         }

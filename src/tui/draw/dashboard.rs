@@ -136,7 +136,7 @@ impl DashboardView for App {
     }
 
     fn status(&self) -> &str {
-        &self.status
+        self.status.as_str()
     }
 
     fn metrics(&self) -> DashboardMetrics {

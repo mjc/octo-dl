@@ -1,6 +1,14 @@
 use super::app::App;
 use crate::core::{FileState, PackageId, PackageStatus};
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum CommonFolder<'a> {
+    #[default]
+    Unset,
+    Single(&'a str),
+    Multiple,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct PackageDisplayStats<'a> {
     pub(super) source_url: &'a str,
@@ -10,8 +18,7 @@ pub(super) struct PackageDisplayStats<'a> {
     pub(super) total_bytes: u64,
     pub(super) downloading: bool,
     pub(super) verifying: bool,
-    pub(super) folder_label: Option<&'a str>,
-    pub(super) folder_conflict: bool,
+    pub(super) common_folder: CommonFolder<'a>,
 }
 
 impl<'a> PackageDisplayStats<'a> {
@@ -24,8 +31,7 @@ impl<'a> PackageDisplayStats<'a> {
             total_bytes: 0,
             downloading: false,
             verifying: false,
-            folder_label: None,
-            folder_conflict: false,
+            common_folder: CommonFolder::Unset,
         }
     }
 
@@ -51,12 +57,14 @@ impl<'a> PackageDisplayStats<'a> {
         self.downloading |= file.lifecycle.is_downloading();
         self.verifying |= app.is_verification_active(&file.id);
 
-        let folder = file.path.split('/').next().filter(|part| !part.is_empty());
-        match (self.folder_label, folder) {
-            (None, Some(folder)) => self.folder_label = Some(folder),
-            (Some(existing), Some(folder)) if existing == folder => {}
-            (Some(_), Some(_)) => self.folder_conflict = true,
-            _ => {}
+        if let Some(folder) = file.path.split('/').next().filter(|part| !part.is_empty()) {
+            self.common_folder = match self.common_folder {
+                CommonFolder::Unset => CommonFolder::Single(folder),
+                CommonFolder::Single(existing) if existing == folder => {
+                    CommonFolder::Single(existing)
+                }
+                CommonFolder::Single(_) | CommonFolder::Multiple => CommonFolder::Multiple,
+            };
         }
 
         let complete = file.lifecycle.is_complete();
@@ -85,10 +93,11 @@ impl<'a> PackageDisplayStats<'a> {
         }
     }
 
-    pub(super) fn folder_label(&self) -> Option<&'a str> {
-        (!self.folder_conflict)
-            .then_some(self.folder_label)
-            .flatten()
+    pub(super) const fn folder_label(&self) -> Option<&'a str> {
+        match self.common_folder {
+            CommonFolder::Single(label) => Some(label),
+            CommonFolder::Unset | CommonFolder::Multiple => None,
+        }
     }
 }
 

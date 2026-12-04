@@ -440,7 +440,7 @@ fn queue_move_resets_descending_sort_and_reports_direction() {
 
     assert_eq!(app.sort.key, SortKey::Queue);
     assert_eq!(app.sort.direction, super::super::app::SortDirection::Asc);
-    assert!(app.status.contains("start of the queue"));
+    assert!(app.status().contains("start of the queue"));
 }
 
 #[test]
@@ -1135,7 +1135,7 @@ fn handle_main_input_alt_r_skips_never_started_file() {
 
     assert!(!app.is_verifying("queued.bin"));
     assert!(!app.verification_is_inflight("queued.bin"));
-    assert_eq!(app.status, "Reverify unavailable for selected file");
+    assert_eq!(app.status(), "Reverify unavailable for selected file");
     assert!(url_rx.try_recv().is_err());
 }
 
@@ -1169,7 +1169,7 @@ fn handle_main_input_alt_r_clears_stale_verify_state_for_never_started_file() {
     let selected = app.visible_file(&file_id).unwrap();
     assert_eq!(selected.status, FileStatus::Queued);
     assert_eq!(selected.downloaded, 0);
-    assert_eq!(app.status, "Reverify unavailable for selected file");
+    assert_eq!(app.status(), "Reverify unavailable for selected file");
     assert!(url_rx.try_recv().is_err());
 }
 
@@ -1417,7 +1417,7 @@ fn handle_main_input_alt_r_on_package_verifies_all_files_by_kind() {
             && files[0].file == "file-4.bin"
     ));
     assert!(url_rx.try_recv().is_err());
-    assert!(app.status.contains("4 at a time"));
+    assert!(app.status().contains("4 at a time"));
 }
 
 #[test]
@@ -1566,8 +1566,10 @@ fn e_opens_selected_file_error_details() {
 
     handle_input(&mut app, key(KeyCode::Char('e')));
 
-    assert_eq!(app.popup, Popup::ErrorDetail);
-    assert_eq!(app.error_detail.as_deref(), Some("complete failure text"));
+    assert_eq!(
+        app.popup,
+        Popup::ErrorDetail("complete failure text".to_string())
+    );
 }
 
 #[test]
@@ -1704,7 +1706,7 @@ fn handle_main_input_empty_url_submit_sets_guidance_status() {
 
     handle_input(&mut app, key(KeyCode::Enter));
 
-    assert_eq!(app.status, "Enter a URL or press Esc to cancel");
+    assert_eq!(app.status(), "Enter a URL or press Esc to cancel");
     assert_eq!(app.url_input.value(), "   ");
     assert!(app.url_input_active);
 }
@@ -1717,7 +1719,7 @@ fn handle_main_input_invalid_url_submit_sets_error_status() {
 
     handle_input(&mut app, key(KeyCode::Enter));
 
-    assert_eq!(app.status, "No valid URLs found in input");
+    assert_eq!(app.status(), "No valid URLs found in input");
     assert_eq!(app.url_input.value(), "not a mega url");
     assert!(app.url_input_active);
 }
@@ -1727,11 +1729,11 @@ fn move_selected_queue_item_is_noop_when_nothing_is_selected() {
     let mut app = test_app();
     app.sort.key = super::super::app::SortKey::Name;
     app.sort.direction = super::super::app::SortDirection::Desc;
-    app.status = "unchanged".to_string();
+    app.set_status("unchanged");
 
     handle_input(&mut app, key(KeyCode::Char('+')));
 
     assert_eq!(app.sort.key, super::super::app::SortKey::Name);
     assert_eq!(app.sort.direction, super::super::app::SortDirection::Desc);
-    assert_eq!(app.status, "unchanged");
+    assert_eq!(app.status(), "unchanged");
 }

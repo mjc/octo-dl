@@ -6,6 +6,55 @@ use crate::DownloadConfig;
 use crate::core::{FileId, PackageId};
 use crate::tui::dashboard::SharedDashboardSnapshot;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusBanner {
+    Persistent(String),
+    Alert {
+        message: String,
+        expires_at: std::time::Instant,
+    },
+}
+
+impl Default for StatusBanner {
+    fn default() -> Self {
+        Self::Persistent(String::new())
+    }
+}
+
+impl StatusBanner {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Persistent(message) | Self::Alert { message, .. } => message,
+        }
+    }
+
+    pub fn active_alert_at(&self, now: std::time::Instant) -> Option<&str> {
+        match self {
+            Self::Alert {
+                message,
+                expires_at,
+            } if now < *expires_at => Some(message),
+            Self::Persistent(_) | Self::Alert { .. } => None,
+        }
+    }
+
+    pub fn expire_alert(&mut self, now: std::time::Instant) -> bool {
+        if let Self::Alert { expires_at, .. } = self
+            && now < *expires_at
+        {
+            return false;
+        }
+        if let Self::Alert { message, .. } = self {
+            *self = Self::Persistent(std::mem::take(message));
+        }
+        true
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::Persistent(String::new());
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Popup {
     None,
@@ -14,7 +63,13 @@ pub enum Popup {
     Confirm(ConfirmAction),
     Sort,
     Help,
-    ErrorDetail,
+    ErrorDetail(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpansionOverride {
+    Expanded,
+    Collapsed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
