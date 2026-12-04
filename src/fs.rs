@@ -46,6 +46,12 @@ pub(crate) fn contextualize_io_error(
     )
 }
 
+pub(crate) fn parent_or_current_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
 async fn open_part_file_inner(
     path: &Path,
     size: Option<u64>,

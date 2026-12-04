@@ -59,10 +59,7 @@ pub fn delete_resume_artifacts_sync(path: &str) -> io::Result<()> {
     remove_file_if_exists_sync(&part_path(path))?;
     remove_file_if_exists_sync(&sidecar)?;
     remove_file_if_exists_sync(&sidecar_tmp_path(&sidecar))?;
-    let parent = sidecar
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let parent = crate::fs::parent_or_current_dir(&sidecar);
     match crate::fs::sync_directory(parent) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -73,11 +70,7 @@ pub fn delete_resume_artifacts_sync(path: &str) -> io::Result<()> {
 pub(super) async fn delete_sidecar(path: &Path) -> io::Result<()> {
     remove_file_if_exists(path).await?;
     remove_file_if_exists(&sidecar_tmp_path(path)).await?;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf();
+    let parent = crate::fs::parent_or_current_dir(path).to_path_buf();
     let sync_result = tokio::task::spawn_blocking(move || crate::fs::sync_directory(&parent))
         .await
         .map_err(io::Error::other)?;

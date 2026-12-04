@@ -479,11 +479,7 @@ impl SessionSavePath {
                 "session save path must name a file",
             ));
         }
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf();
+        let parent = crate::fs::parent_or_current_dir(path).to_path_buf();
         Ok(Self {
             target: path.to_path_buf(),
             parent,

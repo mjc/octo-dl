@@ -88,10 +88,7 @@ impl<F: FileSystem> Downloader<F> {
             .await?;
         // Rename publishes the output path; this sync is the separate
         // durability acknowledgement required before completion.
-        let output_parent = Path::new(ctx.path)
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
+        let output_parent = crate::fs::parent_or_current_dir(Path::new(ctx.path));
         self.fs
             .sync_directory(output_parent)
             .await

@@ -218,10 +218,7 @@ pub(super) fn save_sidecar_atomic_sync(
     before(SidecarWriteStep::Rename)?;
     std::fs::rename(&tmp, path)?;
 
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let parent = crate::fs::parent_or_current_dir(path);
     #[cfg(test)]
     {
         if let Some(injection) = injection {

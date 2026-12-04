@@ -798,9 +798,7 @@ impl ServiceConfig {
 }
 
 fn config_parent(path: &Path) -> &Path {
-    path.parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
+    crate::fs::parent_or_current_dir(path)
 }
 
 #[cfg(any(feature = "cli", feature = "tui", test))]
