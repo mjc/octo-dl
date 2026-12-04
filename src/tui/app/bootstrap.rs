@@ -6,7 +6,6 @@
     clippy::too_many_lines
 )]
 
-use std::collections::HashMap;
 use std::env;
 use std::io;
 use std::net::IpAddr;
@@ -177,12 +176,11 @@ impl App {
             download_task: super::runtime::DownloadTaskLifecycle::new(),
             cancellation_tokens: FileIdMap::default(),
             shutdown_pending_files: FileIdSet::default(),
-            file_attempt_ids: HashMap::new(),
             reset_pending_files: FileIdSet::default(),
             startup_resume_pending_files: FileIdSet::default(),
             reverify_pending_files: FileIdSet::default(),
             verifying_files: FileIdSet::default(),
-            verification_runs: FileIdMap::default(),
+            file_runtime: FileIdMap::default(),
             session_active: false,
             session_persistence: super::SessionPersistence::new(),
             core_state: DownloadState::new(SessionMeta::new()),

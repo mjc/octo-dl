@@ -106,7 +106,7 @@ impl App {
         operation_id: VerificationOperationId,
     ) -> bool {
         self.verification_run(id)
-            .is_some_and(|run| run.operation_id == Some(operation_id))
+            .is_some_and(|run| run.verification_inflight && run.operation_id == Some(operation_id))
     }
 
     pub(crate) fn forget_visible_file(&mut self, id: &FileId) {
@@ -244,15 +244,14 @@ impl App {
     }
 
     pub(super) fn current_attempt_id(&self, id: &FileId) -> DownloadAttemptId {
-        self.file_attempt_ids
-            .get(id)
+        self.attempt_id(id)
             .copied()
             .unwrap_or(DownloadAttemptId::new(0))
     }
 
     fn bump_file_attempt_id(&mut self, id: &FileId) -> DownloadAttemptId {
         let next = DownloadAttemptId::new(self.current_attempt_id(id).raw().saturating_add(1));
-        self.file_attempt_ids.insert(id.clone(), next);
+        self.set_attempt_id(id.clone(), next);
         next
     }
 

@@ -86,8 +86,7 @@ fn mark_verification_inflight(app: &mut App, id: &str) -> crate::core::FileId {
     app.verifying_files.insert(file_id.clone());
     app.mark_verification_inflight(file_id.clone());
     let operation_id = crate::tui::event::VerificationOperationId::new(
-        app.file_attempt_ids
-            .get(&file_id)
+        app.attempt_id(&file_id)
             .copied()
             .unwrap_or(crate::tui::event::DownloadAttemptId::new(0))
             .raw(),
@@ -98,6 +97,30 @@ fn mark_verification_inflight(app: &mut App, id: &str) -> crate::core::FileId {
         file_id: file_id.clone(),
     });
     file_id
+}
+
+#[test]
+fn verification_run_keeps_the_file_attempt_generation() {
+    let mut app = test_app();
+    let file_id = crate::core::FileId::from("attempt.bin");
+    let attempt_id = crate::tui::event::DownloadAttemptId::new(7);
+    let operation_id = crate::tui::event::VerificationOperationId::new(8);
+    app.set_attempt_id(file_id.clone(), attempt_id);
+
+    app.track_verification_run(
+        &file_id,
+        Some(operation_id),
+        Some(VerificationTarget::Resume),
+        true,
+    );
+
+    assert_eq!(app.attempt_id(&file_id), Some(&attempt_id));
+    assert!(app.verification_is_inflight(&file_id));
+    assert!(app.verification_run(&file_id).is_some_and(|run| {
+        run.operation_id == Some(operation_id)
+            && run.target == Some(VerificationTarget::Resume)
+            && run.blocks_shutdown
+    }));
 }
 
 #[test]
@@ -1112,7 +1135,7 @@ fn reverify_package_with_only_never_started_files_is_noop() {
     app.perform_reverify_package_action(package_id);
 
     assert!(app.verifying_files.is_empty());
-    assert!(app.verification_runs.is_empty());
+    assert!(!app.has_inflight_verifications());
     assert!(url_rx.try_recv().is_err());
     assert_eq!(app.status, "No package file(s) have resume data to verify");
 }
@@ -1235,7 +1258,7 @@ fn reverify_active_file_bumps_attempt_generation() {
     app.perform_reverify_file_action(&file_id);
 
     assert_eq!(
-        app.file_attempt_ids.get(&file_id),
+        app.attempt_id(&file_id),
         Some(&crate::tui::event::DownloadAttemptId::new(1))
     );
     assert!(app.verifying_files.contains(&file_id));
@@ -1285,8 +1308,8 @@ fn reverify_file_and_package_actions_apply_the_same_active_file_transition() {
     package_app.perform_reverify_package_action(package_id);
 
     assert_eq!(
-        file_app.file_attempt_ids.get(&file_id),
-        package_app.file_attempt_ids.get(&file_id)
+        file_app.attempt_id(&file_id),
+        package_app.attempt_id(&file_id)
     );
     assert_eq!(
         file_app
@@ -1425,7 +1448,7 @@ fn full_request_queue_rejects_reverify_before_mutating_file_state() {
 
     assert!(!app.verifying_files.contains(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
-    assert!(!app.file_attempt_ids.contains_key(&file_id));
+    assert!(!app.file_runtime.contains_key(&file_id));
     assert_eq!(app.status, "Verification is waiting: request queue is full");
 }
 
@@ -1460,7 +1483,7 @@ fn package_reverify_rejects_when_cancellation_and_verification_cannot_both_be_qu
     );
     assert!(!app.verifying_files.contains(&file_id));
     assert!(!app.verification_is_inflight(&file_id));
-    assert_eq!(app.file_attempt_ids.get(&file_id), None);
+    assert_eq!(app.attempt_id(&file_id), None);
     assert!(matches!(
         app.core_state
             .files
@@ -1578,7 +1601,7 @@ fn stale_old_attempt_progress_is_ignored_during_alt_r_reverify() {
     assert!(app.verifying_files.contains(&file_id));
     assert!(app.verification_is_inflight(&file_id));
     assert_eq!(
-        app.file_attempt_ids.get(&file_id),
+        app.attempt_id(&file_id),
         Some(&crate::tui::event::DownloadAttemptId::new(1)),
         "stale old-attempt events must no longer match after Alt-R on an active file"
     );
@@ -3019,7 +3042,7 @@ fn queued_file_with_new_attempt_can_readd_path_after_delete() {
     let file_id: crate::core::FileId = "episode.mkv".into();
     app.perform_delete_file_action(&file_id);
     assert_eq!(
-        app.file_attempt_ids.get(&file_id),
+        app.attempt_id(&file_id),
         Some(&crate::tui::event::DownloadAttemptId::new(1))
     );
     app.submit_url(source_url.to_string());
@@ -3051,7 +3074,7 @@ fn stale_resume_validation_progress_operation_is_ignored_after_new_attempt() {
         &[("file.bin", 100)],
     );
     let file_id: crate::core::FileId = "file.bin".into();
-    app.file_attempt_ids.insert(
+    app.set_attempt_id(
         file_id.clone(),
         crate::tui::event::DownloadAttemptId::new(1),
     );
@@ -3108,7 +3131,7 @@ fn collection_resume_validation_progress_uses_current_attempt_and_rejects_stale_
         25
     );
 
-    app.file_attempt_ids.insert(
+    app.set_attempt_id(
         file_id.clone(),
         crate::tui::event::DownloadAttemptId::new(1),
     );
@@ -3184,8 +3207,7 @@ fn typed_stale_verification_operation_is_rejected_after_reset() {
 
     app.perform_reverify_file_action(&file_id);
     let old_operation = crate::tui::event::VerificationOperationId::new(
-        app.file_attempt_ids
-            .get(&file_id)
+        app.attempt_id(&file_id)
             .expect("reverify should establish an operation generation")
             .raw(),
     );

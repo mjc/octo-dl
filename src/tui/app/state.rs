@@ -492,7 +492,7 @@ impl App {
                 CoreEffect::EnqueueUrlResolution { url } => {
                     let outcome = self.try_dispatch_request(DownloadRequest::SubmitUrl {
                         url: url.clone(),
-                        attempt_ids: self.file_attempt_ids.clone(),
+                        attempt_ids: self.attempt_ids_snapshot(),
                     });
                     if !outcome.is_accepted() {
                         self.pending_url_submissions.insert(url);
@@ -544,7 +544,7 @@ impl App {
         for url in pending {
             match self.try_dispatch_request(DownloadRequest::SubmitUrl {
                 url: url.clone(),
-                attempt_ids: self.file_attempt_ids.clone(),
+                attempt_ids: self.attempt_ids_snapshot(),
             }) {
                 RequestDispatchOutcome::Accepted => {
                     self.pending_url_submissions.remove(&url);
@@ -576,8 +576,7 @@ impl App {
             let attempt_ids = file_ids
                 .iter()
                 .filter_map(|file_id| {
-                    self.file_attempt_ids
-                        .get(file_id)
+                    self.attempt_id(file_id)
                         .copied()
                         .filter(|attempt_id| attempt_id.raw() > 0)
                         .map(|attempt_id| (file_id.clone(), attempt_id))
@@ -859,7 +858,7 @@ impl App {
                 self.queue_url_placeholder(url.clone());
                 let outcome = self.try_dispatch_request(DownloadRequest::SubmitUrl {
                     url: url.clone(),
-                    attempt_ids: self.file_attempt_ids.clone(),
+                    attempt_ids: self.attempt_ids_snapshot(),
                 });
                 if !outcome.is_accepted() {
                     self.pending_url_submissions.insert(url.clone());

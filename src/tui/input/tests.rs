@@ -1186,7 +1186,7 @@ fn handle_main_input_alt_r_pauses_active_file_for_reverify_without_retrying() {
     assert!(app.verifying_files.contains("active.bin"));
     assert!(app.verification_is_inflight("active.bin"));
     assert_eq!(
-        app.file_attempt_ids.get("active.bin"),
+        app.attempt_id("active.bin"),
         Some(&crate::tui::event::DownloadAttemptId::new(1)),
         "Alt-R should advance the attempt generation before stale cancel/progress events arrive"
     );
@@ -1337,16 +1337,16 @@ fn handle_main_input_alt_r_on_package_verifies_all_files_by_kind() {
         );
     }
     assert_eq!(
-        app.file_attempt_ids.get("file-0.bin"),
+        app.attempt_id("file-0.bin"),
         Some(&crate::tui::event::DownloadAttemptId::new(1)),
         "Alt-R from a package row should also advance the active file generation"
     );
     assert_eq!(
-        app.file_attempt_ids.get("file-1.bin"),
+        app.attempt_id("file-1.bin"),
         Some(&crate::tui::event::DownloadAttemptId::new(1))
     );
     assert_eq!(
-        app.file_attempt_ids.get("file-4.bin"),
+        app.attempt_id("file-4.bin"),
         Some(&crate::tui::event::DownloadAttemptId::new(1))
     );
     for index in [2, 3] {

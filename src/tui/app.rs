@@ -71,7 +71,9 @@ pub type ExpandedPackages = FxHashSet<PackageId>;
 pub type FileIdMap<V> = FxHashMap<FileId, V>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct VerificationRun {
+pub struct FileRuntimeState {
+    pub attempt_id: Option<super::event::DownloadAttemptId>,
+    pub verification_inflight: bool,
     pub operation_id: Option<super::event::VerificationOperationId>,
     pub target: Option<VerificationTarget>,
     pub blocks_shutdown: bool,
@@ -178,7 +180,6 @@ pub struct App {
     pub cancellation_tokens: FileIdMap<CancellationToken>,
     pub(crate) shutdown_pending_files: FileIdSet,
     // Per-file download attempt IDs for retry/reset flows
-    pub file_attempt_ids: HashMap<FileId, super::event::DownloadAttemptId>,
     // Files reset from the UI — used to suppress stale terminal events from the old attempt
     pub reset_pending_files: FileIdSet,
     // Files restored from restart whose first start should preserve restored visible progress.
@@ -188,7 +189,7 @@ pub struct App {
     // Files currently running an explicit verification pass.
     pub verifying_files: FileIdSet,
     // Files allowed to accept verification progress callbacks.
-    pub(crate) verification_runs: FileIdMap<VerificationRun>,
+    pub(crate) file_runtime: FileIdMap<FileRuntimeState>,
     // Session
     session_active: bool,
     pub(crate) session_persistence: SessionPersistence,
@@ -225,24 +226,24 @@ impl App {
         target: Option<VerificationTarget>,
         blocks_shutdown: bool,
     ) {
-        self.verification_runs.insert(
-            id.clone(),
-            VerificationRun {
-                operation_id,
-                target,
-                blocks_shutdown,
-            },
-        );
+        let state = self.file_runtime.entry(id.clone()).or_default();
+        state.verification_inflight = true;
+        state.operation_id = operation_id;
+        state.target = target;
+        state.blocks_shutdown = blocks_shutdown;
     }
 
     #[cfg(test)]
     pub(crate) fn mark_verification_inflight(&mut self, id: FileId) {
-        self.verification_runs.entry(id).or_default();
+        self.file_runtime
+            .entry(id)
+            .or_default()
+            .verification_inflight = true;
     }
 
     #[cfg(test)]
     pub(crate) fn set_verification_target(&mut self, id: &FileId, target: VerificationTarget) {
-        self.verification_runs.entry(id.clone()).or_default().target = Some(target);
+        self.file_runtime.entry(id.clone()).or_default().target = Some(target);
     }
 
     #[cfg(test)]
@@ -251,7 +252,7 @@ impl App {
         id: &FileId,
         operation_id: super::event::VerificationOperationId,
     ) {
-        self.verification_runs
+        self.file_runtime
             .entry(id.clone())
             .or_default()
             .operation_id = Some(operation_id);
@@ -262,15 +263,45 @@ impl App {
         FileId: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.verification_runs.remove(id);
+        if let Some(state) = self.file_runtime.get_mut(id) {
+            state.verification_inflight = false;
+            state.operation_id = None;
+            state.target = None;
+            state.blocks_shutdown = false;
+        }
     }
 
-    pub(crate) fn verification_run<Q>(&self, id: &Q) -> Option<&VerificationRun>
+    pub(crate) fn verification_run<Q>(&self, id: &Q) -> Option<&FileRuntimeState>
     where
         FileId: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.verification_runs.get(id)
+        self.file_runtime.get(id)
+    }
+
+    pub(crate) fn attempt_id<Q>(&self, id: &Q) -> Option<&super::event::DownloadAttemptId>
+    where
+        FileId: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.file_runtime
+            .get(id)
+            .and_then(|state| state.attempt_id.as_ref())
+    }
+
+    pub(crate) fn set_attempt_id(
+        &mut self,
+        id: FileId,
+        attempt_id: super::event::DownloadAttemptId,
+    ) {
+        self.file_runtime.entry(id).or_default().attempt_id = Some(attempt_id);
+    }
+
+    pub(crate) fn attempt_ids_snapshot(&self) -> HashMap<FileId, super::event::DownloadAttemptId> {
+        self.file_runtime
+            .iter()
+            .filter_map(|(id, state)| state.attempt_id.map(|attempt_id| (id.clone(), attempt_id)))
+            .collect()
     }
 
     pub(crate) fn verification_is_inflight<Q>(&self, id: &Q) -> bool
@@ -278,7 +309,16 @@ impl App {
         FileId: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.verification_runs.contains_key(id)
+        self.file_runtime
+            .get(id)
+            .is_some_and(|state| state.verification_inflight)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_inflight_verifications(&self) -> bool {
+        self.file_runtime
+            .values()
+            .any(|state| state.verification_inflight)
     }
 
     fn url_has_remaining_work(&self, url: &str) -> bool {
@@ -642,9 +682,9 @@ impl App {
     }
 
     pub(crate) fn is_verification_active(&self, id: &FileId) -> bool {
-        self.verification_runs
+        self.file_runtime
             .get(id)
-            .is_some_and(|run| run.target.is_some())
+            .is_some_and(|run| run.verification_inflight && run.target.is_some())
     }
 }
 

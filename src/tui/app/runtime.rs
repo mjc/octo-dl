@@ -161,9 +161,9 @@ impl App {
                 .map(|file| file.id().clone()),
         );
         pending.extend(
-            self.verification_runs
+            self.file_runtime
                 .iter()
-                .filter(|(_, run)| run.blocks_shutdown)
+                .filter(|(_, run)| run.verification_inflight && run.blocks_shutdown)
                 .map(|(id, _)| id.clone()),
         );
         pending.extend(self.cancellation_tokens.keys().cloned());
@@ -172,9 +172,9 @@ impl App {
 
     fn skip_nonblocking_shutdown_verifications(&mut self) {
         let file_ids = self
-            .verification_runs
+            .file_runtime
             .iter()
-            .filter(|(_, run)| !run.blocks_shutdown)
+            .filter(|(_, run)| run.verification_inflight && !run.blocks_shutdown)
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         for id in file_ids {
@@ -186,7 +186,12 @@ impl App {
     }
 
     pub(crate) fn skip_all_shutdown_verifications(&mut self) {
-        let file_ids = self.verification_runs.keys().cloned().collect::<Vec<_>>();
+        let file_ids = self
+            .file_runtime
+            .iter()
+            .filter(|(_, run)| run.verification_inflight)
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
         for id in file_ids {
             let completed = self
                 .verification_run(&id)
@@ -720,9 +725,9 @@ impl App {
     pub(crate) fn has_active_dashboard_transfer(&self) -> bool {
         self.iter_visible_files().any(|file| file.is_downloading())
             || self
-                .verification_runs
+                .file_runtime
                 .values()
-                .any(|run| run.target.is_some())
+                .any(|run| run.verification_inflight && run.target.is_some())
     }
 
     pub(crate) fn handle_terminal_tick(
@@ -943,7 +948,7 @@ mod tests {
             },
         });
         let attempt_id = crate::tui::event::DownloadAttemptId::new(1);
-        app.file_attempt_ids.insert(file_id.clone(), attempt_id);
+        app.set_attempt_id(file_id.clone(), attempt_id);
         app.reset_pending_files.insert(file_id.clone());
 
         let token = CancellationToken::new();
@@ -979,7 +984,7 @@ mod tests {
                 collision: None,
             },
         });
-        assert!(!app.file_attempt_ids.contains_key(&file_id));
+        assert!(!app.file_runtime.contains_key(&file_id));
 
         let token = CancellationToken::new();
         app.handle_token_message(TokenMessage {

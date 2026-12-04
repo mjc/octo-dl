@@ -771,8 +771,7 @@ mod property_tests {
     }
 
     fn current_attempt(app: &App, file_id: &FileId) -> crate::tui::event::DownloadAttemptId {
-        app.file_attempt_ids
-            .get(file_id)
+        app.attempt_id(file_id)
             .copied()
             .unwrap_or(crate::tui::event::DownloadAttemptId::new(0))
     }
