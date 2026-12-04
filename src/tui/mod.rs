@@ -64,11 +64,30 @@ use crate::ServiceConfig;
 // Public entry points
 // ---------------------------------------------------------------------------
 
+/// Selects whether the HTTP API is disabled, uses configured binding, or binds to an explicit host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiHostMode {
+    Disabled,
+    Configured,
+    Explicit(String),
+}
+
+impl ApiHostMode {
+    #[must_use]
+    pub fn interactive(host: Option<String>) -> Self {
+        host.map_or(Self::Disabled, Self::Explicit)
+    }
+
+    #[must_use]
+    pub fn headless(host: Option<String>) -> Self {
+        host.map_or(Self::Configured, Self::Explicit)
+    }
+}
+
 /// Run the interactive terminal TUI.
 ///
-/// If `api_host` is `Some`, the HTTP API server is started. When the inner
-/// `Option` is `None`, the host from config (or default) is used. When `Some(host)`,
-/// that explicit host is used.
+/// The API is started when `api_host` is configured or explicit, or when
+/// `tui_listen` publishes the remote TUI stream.
 /// When `tui_listen` is set the remote TUI stream is published alongside the API.
 /// When `config_path` is provided, credentials and download settings are
 /// loaded from the config file.
@@ -77,7 +96,7 @@ use crate::ServiceConfig;
 /// Returns an error if terminal setup fails or TUI operations encounter I/O errors.
 #[allow(clippy::future_not_send, clippy::too_many_lines, clippy::unused_async)]
 pub async fn run(
-    api_host: Option<Option<String>>,
+    api_host: ApiHostMode,
     config_path: Option<&Path>,
     tui_listen: Option<SocketAddr>,
 ) -> io::Result<()> {
@@ -86,7 +105,10 @@ pub async fn run(
     let (mut app, api_bind_host, api_port) =
         App::new_with_optional_service_config(download_tx, true, config_path, DEFAULT_API_PORT)?;
 
-    let api_enabled = api_host.is_some() || tui_listen.is_some();
+    let api_enabled = match api_host {
+        ApiHostMode::Disabled => tui_listen.is_some(),
+        ApiHostMode::Configured | ApiHostMode::Explicit(_) => true,
+    };
     if !api_enabled {
         app.api_port = 0;
     }
@@ -112,14 +134,24 @@ pub async fn run(
             )
             .await?,
         )
-    } else if let Some(explicit_host) = api_host {
-        let host = explicit_host.unwrap_or(api_bind_host);
-        Some(
-            app.start_api_server(host.clone(), api_port, Some(host), shared_state, false)
-                .await?,
-        )
     } else {
-        None
+        match api_host {
+            ApiHostMode::Disabled => None,
+            ApiHostMode::Configured => Some(
+                app.start_api_server(
+                    api_bind_host.clone(),
+                    api_port,
+                    Some(api_bind_host),
+                    shared_state,
+                    false,
+                )
+                .await?,
+            ),
+            ApiHostMode::Explicit(host) => Some(
+                app.start_api_server(host.clone(), api_port, Some(host), shared_state, false)
+                    .await?,
+            ),
+        }
     };
 
     app.prepare_interactive_startup();
@@ -148,7 +180,7 @@ pub async fn run(
 ///
 #[allow(clippy::future_not_send)]
 pub async fn run_api_only(
-    explicit_api_host: Option<Option<String>>,
+    explicit_api_host: ApiHostMode,
     config_path: Option<&Path>,
     tui_listen: Option<SocketAddr>,
 ) -> io::Result<()> {
@@ -183,7 +215,10 @@ pub async fn run_api_only(
             .await?,
         )
     } else {
-        let host = explicit_api_host.flatten().unwrap_or(api_host);
+        let host = match explicit_api_host {
+            ApiHostMode::Disabled | ApiHostMode::Configured => api_host,
+            ApiHostMode::Explicit(host) => host,
+        };
         log::info!("Starting API server on {host}:{api_port}");
         Some(
             app.start_api_server(host.clone(), api_port, Some(host), shared_state, false)

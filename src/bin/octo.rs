@@ -493,16 +493,16 @@ async fn main() -> octo_dl::Result<()> {
             config_path,
             listen,
         } => {
-            let host_param = host.map(Some);
+            let host_mode = octo_dl::tui::ApiHostMode::interactive(host);
             #[cfg(feature = "tui")]
             {
-                octo_dl::tui::run(host_param, config_path.as_deref(), listen)
+                octo_dl::tui::run(host_mode, config_path.as_deref(), listen)
                     .await
                     .map_err(octo_dl::Error::Io)
             }
             #[cfg(not(feature = "tui"))]
             {
-                let _ = host_param;
+                let _ = host_mode;
                 let _ = (config_path, listen);
                 eprintln!("TUI support not compiled in");
                 std::process::exit(1);
@@ -513,16 +513,16 @@ async fn main() -> octo_dl::Result<()> {
             config_path,
             listen,
         } => {
-            let host_param = host.map(Some);
+            let host_mode = octo_dl::tui::ApiHostMode::headless(host);
             #[cfg(feature = "tui")]
             {
-                octo_dl::tui::run_api_only(host_param, config_path.as_deref(), listen)
+                octo_dl::tui::run_api_only(host_mode, config_path.as_deref(), listen)
                     .await
                     .map_err(octo_dl::Error::Io)
             }
             #[cfg(not(feature = "tui"))]
             {
-                let _ = host_param;
+                let _ = host_mode;
                 let _ = (config_path, listen);
                 eprintln!("API support requires the 'tui' feature");
                 std::process::exit(1);
