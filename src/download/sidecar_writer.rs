@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -6,14 +7,77 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use crate::fs::FileFingerprint;
 
-use super::sidecar_store::{ResumeSidecar, save_sidecar_atomic_sync};
+use super::sidecar::{
+    CURRENT_RESUME_SIDECAR_VERSION, ResumeSidecar, VerifiedChunks, save_sidecar_atomic_sync,
+};
 #[cfg(test)]
-use super::sidecar_store::{SidecarFailureInjection, SidecarFailurePoint};
+use super::sidecar::{SidecarFailureInjection, SidecarFailurePoint};
 
 pub(super) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[derive(Debug)]
+pub(super) struct ResumeTracker {
+    file_size: u64,
+    expected_condensed_mac: [u8; 8],
+    chunk_count: usize,
+    verified: BTreeMap<u32, [u8; 16]>,
+    next_generation: u64,
+}
+
+impl ResumeTracker {
+    pub(super) fn new(
+        file_size: u64,
+        expected_condensed_mac: [u8; 8],
+        chunk_macs: &[Option<[u8; 16]>],
+    ) -> Self {
+        let chunk_count = chunk_macs.len();
+        let verified = chunk_macs
+            .iter()
+            .enumerate()
+            .filter_map(|(position, mac)| {
+                let mac = (*mac)?;
+                let index = u32::try_from(position).expect("verified chunk index fits in u32");
+                Some((index, mac))
+            })
+            .collect();
+        Self {
+            file_size,
+            expected_condensed_mac,
+            chunk_count,
+            verified,
+            next_generation: 0,
+        }
+    }
+
+    pub(super) fn mark_verified(&mut self, index: u32, mac: [u8; 16]) -> bool {
+        if (index as usize) >= self.chunk_count {
+            return false;
+        }
+        self.verified.insert(index, mac) != Some(mac)
+    }
+
+    pub(super) const fn next_generation(&mut self) -> SidecarGeneration {
+        self.next_generation = self.next_generation.saturating_add(1);
+        SidecarGeneration::new(self.next_generation)
+    }
+
+    pub(super) const fn current_generation(&self) -> SidecarGeneration {
+        SidecarGeneration::new(self.next_generation)
+    }
+
+    pub(super) fn snapshot(&self) -> ResumeSidecar {
+        ResumeSidecar {
+            version: CURRENT_RESUME_SIDECAR_VERSION,
+            file_size: self.file_size,
+            expected_condensed_mac: self.expected_condensed_mac,
+            verified_chunks: VerifiedChunks::from_map(&self.verified),
+            part_fingerprint: None,
+        }
+    }
 }
 
 fn record_first_failure(slot: &Mutex<Option<io::Error>>, make_error: impl FnOnce() -> io::Error) {
@@ -33,6 +97,7 @@ fn fingerprint_part_sync(path: &Path) -> Option<FileFingerprint> {
 type PersistEventRx = Arc<Mutex<mpsc::Receiver<()>>>;
 #[cfg(test)]
 type PersistEventTx = mpsc::Sender<()>;
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct SidecarGeneration(u64);
 
@@ -42,29 +107,52 @@ impl SidecarGeneration {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SnapshotKind {
+    Incremental,
+    Final,
+}
+
+impl SnapshotKind {
+    const fn allows_equal_generation(self) -> bool {
+        match self {
+            Self::Incremental => false,
+            Self::Final => true,
+        }
+    }
+}
+
 struct SidecarWriteRequest {
     generation: SidecarGeneration,
     snapshot: ResumeSidecar,
-    allow_equal: bool,
+    kind: SnapshotKind,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum QueueState {
+    #[default]
+    Open,
+    Finishing,
+    Aborted,
 }
 
 #[derive(Default)]
 struct CoalescingQueue {
     pending: Option<SidecarWriteRequest>,
-    finish_requested: bool,
-    abort_requested: bool,
+    state: QueueState,
 }
 
 impl CoalescingQueue {
     fn push(&mut self, request: SidecarWriteRequest) {
-        if self.finish_requested || self.abort_requested {
+        if self.state != QueueState::Open {
             return;
         }
         let replace = match &self.pending {
             None => true,
             Some(existing) => {
                 request.generation > existing.generation
-                    || (request.allow_equal && request.generation == existing.generation)
+                    || (request.kind.allows_equal_generation()
+                        && request.generation == existing.generation)
             }
         };
         if replace {
@@ -111,9 +199,9 @@ impl SidecarWriterWorker {
         &mut self,
         generation: SidecarGeneration,
         mut snapshot: ResumeSidecar,
-        allow_equal: bool,
+        kind: SnapshotKind,
     ) -> bool {
-        let stale = if allow_equal {
+        let stale = if kind.allows_equal_generation() {
             self.last_persisted_generation
                 .is_some_and(|last| generation < last)
         } else {
@@ -152,10 +240,10 @@ impl SidecarWriterWorker {
                 let guard = lock_unpoisoned(lock);
                 let mut guard = condvar
                     .wait_while(guard, |queue| {
-                        queue.pending.is_none() && !queue.finish_requested && !queue.abort_requested
+                        queue.pending.is_none() && queue.state == QueueState::Open
                     })
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                (!guard.abort_requested)
+                (guard.state != QueueState::Aborted)
                     .then(|| guard.pending.take())
                     .flatten()
             };
@@ -163,16 +251,16 @@ impl SidecarWriterWorker {
                 break;
             };
             #[cfg(test)]
-            if let Err(error) = super::sidecar_store::inject_failure(
+            if let Err(error) = super::sidecar::inject_failure(
                 self.failure_injection.as_ref(),
                 SidecarFailurePoint::WorkerDisconnect,
             ) {
                 record_first_failure(&self.failure, || error);
-                lock_unpoisoned(&self.queue.0).abort_requested = true;
+                lock_unpoisoned(&self.queue.0).state = QueueState::Aborted;
                 return;
             }
-            if !self.persist_snapshot(request.generation, request.snapshot, request.allow_equal) {
-                lock_unpoisoned(&self.queue.0).abort_requested = true;
+            if !self.persist_snapshot(request.generation, request.snapshot, request.kind) {
+                lock_unpoisoned(&self.queue.0).state = QueueState::Aborted;
                 break;
             }
         }
@@ -260,12 +348,12 @@ impl LazySidecarWriter {
         &self,
         generation: SidecarGeneration,
         snapshot: ResumeSidecar,
-        allow_equal: bool,
+        kind: SnapshotKind,
     ) {
         lock_unpoisoned(&self.queue.0).push(SidecarWriteRequest {
             generation,
             snapshot,
-            allow_equal,
+            kind,
         });
         self.queue.1.notify_one();
     }
@@ -275,7 +363,7 @@ impl LazySidecarWriter {
         generation: SidecarGeneration,
         snapshot: ResumeSidecar,
     ) {
-        self.persist_snapshot(generation, snapshot, false);
+        self.persist_snapshot(generation, snapshot, SnapshotKind::Incremental);
     }
 
     pub(super) fn persist_final_snapshot(
@@ -283,19 +371,19 @@ impl LazySidecarWriter {
         generation: SidecarGeneration,
         snapshot: ResumeSidecar,
     ) {
-        self.persist_snapshot(generation, snapshot, true);
+        self.persist_snapshot(generation, snapshot, SnapshotKind::Final);
     }
 
     pub(super) async fn finish(&self, shutdown: SidecarWriterShutdown) -> io::Result<()> {
         let abort = shutdown == SidecarWriterShutdown::Abort;
         let exited_early = {
             let mut queue = lock_unpoisoned(&self.queue.0);
-            let already_aborted = queue.abort_requested;
+            let already_aborted = queue.state == QueueState::Aborted;
             if abort {
-                queue.abort_requested = true;
+                queue.state = QueueState::Aborted;
                 queue.pending = None;
-            } else {
-                queue.finish_requested = true;
+            } else if !already_aborted {
+                queue.state = QueueState::Finishing;
             }
             drop(queue);
             self.queue.1.notify_all();
@@ -325,7 +413,7 @@ impl LazySidecarWriter {
 impl Drop for LazySidecarWriter {
     fn drop(&mut self) {
         let mut queue = lock_unpoisoned(&self.queue.0);
-        queue.abort_requested = true;
+        queue.state = QueueState::Aborted;
         queue.pending = None;
         self.queue.1.notify_all();
         drop(queue);

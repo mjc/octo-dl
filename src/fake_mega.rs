@@ -1,5 +1,5 @@
 use std::io;
-use std::path::{Path, PathBuf};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::JoinHandle as ThreadJoinHandle;
@@ -29,8 +29,6 @@ const DEFAULT_FILE_NAME: &str = "bench.bin";
 
 #[derive(Debug, Clone)]
 pub struct FakeMegaFixture {
-    root_dir: PathBuf,
-    ciphertext_path: PathBuf,
     ciphertext: Bytes,
     file_name: String,
     handle: String,
@@ -41,16 +39,6 @@ pub struct FakeMegaFixture {
 }
 
 impl FakeMegaFixture {
-    #[must_use]
-    pub fn root_dir(&self) -> &Path {
-        &self.root_dir
-    }
-
-    #[must_use]
-    pub fn ciphertext_path(&self) -> &Path {
-        &self.ciphertext_path
-    }
-
     #[must_use]
     pub fn file_name(&self) -> &str {
         &self.file_name
@@ -99,14 +87,14 @@ impl FakeMegaServer {
         let origin = Url::parse(&format!("http://{addr}/"))
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         let download_failures = Arc::new(AtomicUsize::new(0));
-        let state = FakeMegaState {
+        let state = Arc::new(FakeMegaState {
             handle: fixture.handle.clone(),
             attr: fixture.attr.clone(),
             size: fixture.size,
             ciphertext: fixture.ciphertext.clone(),
             download_base_url: format!("http://{addr}/download/{}", fixture.handle),
             download_failures: Arc::clone(&download_failures),
-        };
+        });
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let server_thread = std::thread::spawn(move || -> io::Result<()> {
             let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -186,39 +174,30 @@ impl Drop for FakeMegaServer {
 
 #[derive(Debug, Clone)]
 pub struct BenchOptions {
-    pub root_dir: PathBuf,
     pub file_name: String,
     pub size_bytes: u64,
     pub seed: u64,
-    pub chunks_per_file: usize,
-    pub server_worker_threads: usize,
-    pub mega_chunks_per_request: usize,
+    pub chunks_per_file: NonZeroUsize,
+    pub server_worker_threads: NonZeroUsize,
+    pub mega_chunks_per_request: NonZeroUsize,
 }
 
-impl BenchOptions {
-    #[expect(
-        clippy::new_without_default,
-        reason = "Each constructor call must choose a unique output directory"
-    )]
-    #[must_use]
-    pub fn new() -> Self {
+impl Default for BenchOptions {
+    fn default() -> Self {
         Self {
-            root_dir: std::env::temp_dir().join(format!("octo-fake-mega-{}", Uuid::new_v4())),
             file_name: DEFAULT_FILE_NAME.to_string(),
             size_bytes: 256 * 1024 * 1024,
             seed: 0x000c_70d1_5eed,
-            chunks_per_file: 1,
-            server_worker_threads: 1,
-            mega_chunks_per_request: 2,
+            chunks_per_file: NonZeroUsize::new(1).expect("one is non-zero"),
+            server_worker_threads: NonZeroUsize::new(1).expect("one is non-zero"),
+            mega_chunks_per_request: NonZeroUsize::new(2).expect("two is non-zero"),
         }
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct BenchResult {
-    pub root_dir: PathBuf,
     pub public_url: String,
-    pub output_path: PathBuf,
     pub bytes: u64,
     pub elapsed: std::time::Duration,
 }
@@ -230,23 +209,11 @@ pub struct BenchResult {
 /// Returns an error when fixture creation, server startup, metadata fetching,
 /// downloading, integrity verification, or server shutdown fails.
 pub async fn run_bench(options: &BenchOptions) -> Result<BenchResult> {
-    let fixture_dir = options.root_dir.join("fixture");
-    let download_dir = options.root_dir.join("download");
-    tokio::fs::create_dir_all(&fixture_dir).await?;
-    tokio::fs::create_dir_all(&download_dir).await?;
-
-    let fixture = create_fake_mega_fixture(
-        &fixture_dir,
-        &options.file_name,
-        options.size_bytes,
-        options.seed,
-    )
-    .await?;
+    let fixture = create_fake_mega_fixture(&options.file_name, options.size_bytes, options.seed)?;
     let public_url = fixture.public_url();
     let handle = fixture.handle().to_string();
-    let output_path = download_dir.join(fixture.file_name());
     let size = fixture.size();
-    let server = FakeMegaServer::spawn(fixture, options.server_worker_threads)?;
+    let server = FakeMegaServer::spawn(fixture, options.server_worker_threads.get())?;
 
     let http = mega::http_client_builder()?.build()?;
     let bench_http = http.clone();
@@ -277,47 +244,23 @@ pub async fn run_bench(options: &BenchOptions) -> Result<BenchResult> {
     server.shutdown().await?;
 
     Ok(BenchResult {
-        root_dir: options.root_dir.clone(),
         public_url,
-        output_path,
         bytes: size,
         elapsed,
     })
 }
 
-/// Runs the benchmark with one server worker and one MEGA chunk per request.
+/// Creates an encrypted in-memory fake MEGA fixture.
 ///
 /// # Errors
 ///
-/// Returns any error produced while running [`run_bench`].
-pub async fn run_single_connection_bench(options: &BenchOptions) -> Result<BenchResult> {
-    let mut single_connection = options.clone();
-    single_connection.chunks_per_file = 1;
-    single_connection.server_worker_threads = 1;
-    single_connection.mega_chunks_per_request = 1;
-    run_bench(&single_connection).await
-}
-
-/// Creates and persists an encrypted fake MEGA fixture.
-///
-/// # Errors
-///
-/// Returns an error when the fixture directory cannot be created or the
-/// encrypted fixture cannot be generated or written.
-pub async fn create_fake_mega_fixture(
-    root_dir: &Path,
-    file_name: &str,
-    size: u64,
-    seed: u64,
-) -> Result<FakeMegaFixture> {
-    tokio::fs::create_dir_all(root_dir).await?;
+/// Returns an error when the encrypted fixture cannot be generated.
+pub fn create_fake_mega_fixture(file_name: &str, size: u64, seed: u64) -> Result<FakeMegaFixture> {
     let handle = BASE64_URL_SAFE_NO_PAD.encode(&Uuid::new_v4().as_bytes()[..8]);
-    let ciphertext_path = root_dir.join("ciphertext.bin");
     let aes_key = derive_bytes::<16>(seed, 0xA5A5_A5A5_A5A5_A5A5);
     let aes_iv = derive_bytes::<8>(seed, 0x5A5A_5A5A_5A5A_5A5A);
     let (ciphertext, condensed_mac) =
         build_ciphertext_fixture(size, seed, &aes_key, aes_iv).map_err(io::Error::other)?;
-    tokio::fs::write(&ciphertext_path, ciphertext.as_ref()).await?;
     let attr = pack_public_attributes(file_name, &aes_key)?;
 
     let mut public_key = [0u8; 32];
@@ -327,8 +270,6 @@ pub async fn create_fake_mega_fixture(
     merge_public_key(&mut public_key);
 
     Ok(FakeMegaFixture {
-        root_dir: root_dir.to_path_buf(),
-        ciphertext_path,
         ciphertext,
         file_name: file_name.to_string(),
         handle,
@@ -339,7 +280,6 @@ pub async fn create_fake_mega_fixture(
     })
 }
 
-#[derive(Clone)]
 struct FakeMegaState {
     handle: String,
     attr: String,
@@ -376,7 +316,7 @@ struct PublicNodeAttributes<'a> {
 }
 
 async fn handle_command_batch(
-    State(state): State<FakeMegaState>,
+    State(state): State<Arc<FakeMegaState>>,
     Json(requests): Json<Vec<ApiRequest>>,
 ) -> Response {
     let Some(request) = requests.first() else {
@@ -388,15 +328,15 @@ async fn handle_command_batch(
     }
 
     Json(vec![ApiDownloadResponse {
-        download_url: state.download_base_url,
+        download_url: state.download_base_url.clone(),
         size: state.size,
-        attr: state.attr,
+        attr: state.attr.clone(),
     }])
     .into_response()
 }
 
 async fn handle_download_range(
-    State(state): State<FakeMegaState>,
+    State(state): State<Arc<FakeMegaState>>,
     AxumPath((handle, range)): AxumPath<(String, String)>,
 ) -> Response {
     if handle != state.handle {
@@ -470,53 +410,26 @@ fn build_ciphertext_fixture(
     Ok((Bytes::from(ciphertext), condensed.finalize()))
 }
 
-#[derive(Clone, Copy)]
-struct MegaChunkRun {
-    start: usize,
-    end: usize,
-}
-
-impl MegaChunkRun {
-    const fn first(self, chunks: &[mega::MegaChunk]) -> mega::MegaChunk {
-        chunks[self.start]
-    }
-
-    const fn last(self, chunks: &[mega::MegaChunk]) -> mega::MegaChunk {
-        chunks[self.end - 1]
-    }
-
-    const fn total_length(self, chunks: &[mega::MegaChunk]) -> u64 {
-        let first = self.first(chunks);
-        let last = self.last(chunks);
-        last.offset + last.length - first.offset
-    }
-}
-
 #[derive(Default)]
 struct ChunkClaimCursor {
     next: AtomicUsize,
 }
 
 impl ChunkClaimCursor {
-    fn claim(
+    fn claim<'a>(
         &self,
-        chunks: &[mega::MegaChunk],
-        max_chunks_per_request: usize,
-    ) -> Option<MegaChunkRun> {
+        chunks: &'a [mega::MegaChunk],
+        max_chunks_per_request: NonZeroUsize,
+    ) -> Option<&'a [mega::MegaChunk]> {
+        let step = max_chunks_per_request.get();
         let start = self
             .next
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-                (next < chunks.len()).then(|| {
-                    chunks
-                        .len()
-                        .min(next.saturating_add(max_chunks_per_request.max(1)))
-                })
+                (next < chunks.len()).then(|| chunks.len().min(next.saturating_add(step)))
             })
             .ok()?;
-        let end = chunks
-            .len()
-            .min(start.saturating_add(max_chunks_per_request.max(1)));
-        Some(MegaChunkRun { start, end })
+        let end = chunks.len().min(start.saturating_add(step));
+        Some(&chunks[start..end])
     }
 }
 
@@ -524,8 +437,8 @@ async fn benchmark_parallel_memory_download(
     http: &reqwest::Client,
     base_url: &str,
     node: &mega::Node,
-    worker_count: usize,
-    max_chunks_per_request: usize,
+    worker_count: NonZeroUsize,
+    max_chunks_per_request: NonZeroUsize,
 ) -> Result<()> {
     if !node.kind().is_file() {
         return Err(Error::Mega(mega::Error::NotAFileNode));
@@ -546,7 +459,7 @@ async fn benchmark_parallel_memory_download(
     aes_iv_16[..8].copy_from_slice(&aes_iv_8);
 
     let chunks = Arc::<[mega::MegaChunk]>::from(mega::mega_chunk_boundaries(node.size()));
-    let worker_count = worker_count.max(1).min(chunks.len().max(1));
+    let worker_count = worker_count.get().min(chunks.len().max(1));
     let claim_cursor = Arc::new(ChunkClaimCursor::default());
     let mac = Arc::new(mega::ParallelMacProcessor::new(
         node.size(),
@@ -569,8 +482,9 @@ async fn benchmark_parallel_memory_download(
                 while let Some(run) = claim_cursor.claim(&chunks, max_chunks_per_request) {
                     use std::fmt::Write as _;
 
-                    let first = run.first(&chunks);
-                    let last = run.last(&chunks);
+                    let first = run[0];
+                    let last = run[run.len() - 1];
+                    let total_length = last.offset + last.length - first.offset;
                     url.clear();
                     let _ = write!(
                         &mut url,
@@ -587,8 +501,7 @@ async fn benchmark_parallel_memory_download(
                         .bytes()
                         .await?;
                     let mut body = Vec::from(body);
-                    let expected_len =
-                        usize::try_from(run.total_length(&chunks)).map_err(io::Error::other)?;
+                    let expected_len = usize::try_from(total_length).map_err(io::Error::other)?;
                     if body.len() != expected_len {
                         return Err(Error::Io(io::Error::new(
                             io::ErrorKind::UnexpectedEof,
@@ -600,7 +513,7 @@ async fn benchmark_parallel_memory_download(
                             ),
                         )));
                     }
-                    for chunk in &chunks[run.start..run.end] {
+                    for chunk in run {
                         let start = usize::try_from(chunk.offset - first.offset)
                             .map_err(io::Error::other)?;
                         let end = start
@@ -638,7 +551,7 @@ async fn benchmark_parallel_memory_download(
 }
 
 fn decrypt_range(key: &[u8; 16], iv: &[u8; 16], offset: u64, data: &mut [u8]) {
-    let mut cipher = ctr::Ctr128BE::<Aes128>::new(key.into(), iv.into());
+    let mut cipher = Aes128Ctr::new(key.into(), iv.into());
     cipher.seek(offset);
     cipher.apply_keystream(data);
 }

@@ -15,7 +15,10 @@ async fn cancellation_returns_when_the_download_future_never_resolves() {
 
     let result = tokio::time::timeout(
         Duration::from_millis(20),
-        super::await_download_or_cancel(future::pending::<Result<(), mega::Error>>(), cancellation),
+        super::await_download_or_cancel(
+            future::pending::<std::result::Result<(), mega::Error>>(),
+            cancellation,
+        ),
     )
     .await
     .expect("cancellation must not wait for a permanently pending download");
@@ -176,7 +179,7 @@ async fn download_file_reuses_verified_part_and_sidecar_without_session_tracking
     let seeded = seed_first_verified_chunk(&harness, &part).await;
     let mut sidecar_data = seeded.sidecar;
     sidecar_data.part_fingerprint = Some(seeded.fingerprint);
-    super::super::sidecar_store::save_sidecar_atomic(&sidecar, &sidecar_data)
+    super::super::sidecar::save_sidecar_atomic(&sidecar, &sidecar_data)
         .await
         .unwrap();
     let progress: Arc<dyn DownloadProgress> = Arc::new(NoProgress);

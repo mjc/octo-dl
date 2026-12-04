@@ -156,10 +156,7 @@ fn test_app() -> App {
 async fn resubmitted_deleted_download_uses_current_file_attempt_through_request_path() {
     let directory = tempdir().unwrap();
     let _guard = StateDirectoryGuard::set(directory.path());
-    let fixture =
-        crate::fake_mega::create_fake_mega_fixture(directory.path(), "resubmit.bin", 32, 8)
-            .await
-            .unwrap();
+    let fixture = crate::fake_mega::create_fake_mega_fixture("resubmit.bin", 32, 8).unwrap();
     let server = crate::fake_mega::FakeMegaServer::spawn(fixture.clone(), 1).unwrap();
     let http = Arc::new(crate::download::build_http_client().unwrap());
     let client = mega::Client::builder()
@@ -317,8 +314,7 @@ async fn register_download_token_reports_closed_application_channel() {
 async fn start_pending_downloads_registers_token_under_uuid_file_id() {
     let dir = tempdir().expect("fixture directory should exist");
     let _guard = StateDirectoryGuard::set(dir.path());
-    let fixture = crate::fake_mega::create_fake_mega_fixture(dir.path(), "remote.bin", 32, 8)
-        .await
+    let fixture = crate::fake_mega::create_fake_mega_fixture("remote.bin", 32, 8)
         .expect("fake MEGA fixture should be created");
     let server = crate::fake_mega::FakeMegaServer::spawn(fixture.clone(), 1)
         .expect("fake MEGA server should start");
@@ -412,11 +408,8 @@ async fn start_pending_downloads_registers_token_under_uuid_file_id() {
 
 #[tokio::test]
 async fn url_submission_attempt_is_not_used_as_a_new_file_attempt() {
-    let directory = tempdir().expect("fixture directory should exist");
-    let fixture =
-        crate::fake_mega::create_fake_mega_fixture(directory.path(), "payload.bin", 32, 8)
-            .await
-            .expect("fake MEGA fixture should be created");
+    let fixture = crate::fake_mega::create_fake_mega_fixture("payload.bin", 32, 8)
+        .expect("fake MEGA fixture should be created");
     let server = crate::fake_mega::FakeMegaServer::spawn(fixture.clone(), 1)
         .expect("fake MEGA server should start");
     let http = mega::http_client_builder()
@@ -526,11 +519,8 @@ async fn panicked_download_task_releases_its_scheduler_slot() {
 
 #[tokio::test]
 async fn finishing_old_attempt_keeps_newer_resolved_download_available() {
-    let directory = tempdir().expect("fixture directory should exist");
-    let fixture =
-        crate::fake_mega::create_fake_mega_fixture(directory.path(), "payload.bin", 32, 7)
-            .await
-            .expect("fake MEGA fixture should be created");
+    let fixture = crate::fake_mega::create_fake_mega_fixture("payload.bin", 32, 7)
+        .expect("fake MEGA fixture should be created");
     let server = crate::fake_mega::FakeMegaServer::spawn(fixture.clone(), 1)
         .expect("fake MEGA server should start");
     let http = mega::http_client_builder()
@@ -660,10 +650,8 @@ async fn panicked_download_task_is_removed_from_available_and_pending_state() {
 )]
 async fn failed_transfer_leaves_scheduler_and_fake_server_usable() {
     let temp = tempdir().expect("test directory should exist");
-    let fixture_dir = temp.path().join("fixture");
     let output_dir = temp.path().join("output");
-    let fixture = crate::fake_mega::create_fake_mega_fixture(&fixture_dir, "payload.bin", 32, 71)
-        .await
+    let fixture = crate::fake_mega::create_fake_mega_fixture("payload.bin", 32, 71)
         .expect("fake fixture should be created");
     let server = crate::fake_mega::FakeMegaServer::spawn(fixture.clone(), 2)
         .expect("fake server should start");
@@ -1786,23 +1774,8 @@ fn cumulative_values_as_deltas_are_capped_at_file_size() {
 
 #[tokio::test]
 async fn colliding_output_path_rename_keeps_remote_file_id_immutable() {
-    let temp = tempdir().unwrap();
-    let first = crate::fake_mega::create_fake_mega_fixture(
-        &temp.path().join("first"),
-        "payload.bin",
-        128,
-        71,
-    )
-    .await
-    .unwrap();
-    let second = crate::fake_mega::create_fake_mega_fixture(
-        &temp.path().join("second"),
-        "payload.bin",
-        64,
-        73,
-    )
-    .await
-    .unwrap();
+    let first = crate::fake_mega::create_fake_mega_fixture("payload.bin", 128, 71).unwrap();
+    let second = crate::fake_mega::create_fake_mega_fixture("payload.bin", 64, 73).unwrap();
     let first_server = crate::fake_mega::FakeMegaServer::spawn(first.clone(), 1).unwrap();
     let second_server = crate::fake_mega::FakeMegaServer::spawn(second.clone(), 1).unwrap();
     let http = mega::http_client_builder().unwrap().build().unwrap();

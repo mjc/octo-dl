@@ -87,25 +87,38 @@ impl<'a> RelativeOutputPath<'a> {
     }
 }
 
+/// Derived `.part` and resume sidecar artifact paths for a direct output path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactPaths {
+    pub part: PathBuf,
+    pub sidecar: PathBuf,
+}
+
+impl ArtifactPaths {
+    #[must_use]
+    pub fn for_output(direct_path: &Path) -> Self {
+        let part = artifact_path_with_suffix(direct_path, ".part");
+        let sidecar = part.with_added_extension("postcard");
+        Self { part, sidecar }
+    }
+}
+
 /// Validated output path paired with its resolved direct filesystem target and
 /// derived `.part` and resume sidecar artifact paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ResolvedOutputTarget<'a> {
     logical: &'a str,
     direct: Cow<'a, Path>,
-    part: PathBuf,
-    sidecar: PathBuf,
+    artifacts: ArtifactPaths,
 }
 
 impl<'a> ResolvedOutputTarget<'a> {
     pub(super) fn from_direct_path(logical_path: &'a str, direct_path: Cow<'a, Path>) -> Self {
-        let part = super::sidecar::part_path_for_path(&direct_path);
-        let sidecar = super::sidecar::sidecar_path_from_part(&part);
+        let artifacts = ArtifactPaths::for_output(&direct_path);
         Self {
             logical: logical_path,
             direct: direct_path,
-            part,
-            sidecar,
+            artifacts,
         }
     }
 
@@ -123,11 +136,11 @@ impl<'a> ResolvedOutputTarget<'a> {
     }
 
     pub(super) fn part_path(&self) -> &Path {
-        &self.part
+        &self.artifacts.part
     }
 
     pub(super) fn sidecar_path(&self) -> &Path {
-        &self.sidecar
+        &self.artifacts.sidecar
     }
 }
 

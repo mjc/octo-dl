@@ -18,16 +18,13 @@
 //! // Create downloader with default config
 //! let downloader = Downloader::new(client, DownloadConfig::default());
 //!
-//! // Fetch nodes from a URL
+//! // Fetch nodes from a URL and download the first file node
 //! let nodes = downloader.client().fetch_public_nodes("https://mega.nz/...").await?;
-//!
-//! // Collect files to download
 //! let progress: Arc<dyn DownloadProgress> = Arc::new(NoProgress);
-//! let collected = downloader.collect_files(&nodes, &progress).await;
-//!
-//! // Download with no progress reporting
-//! let stats = downloader.download_all(&collected.to_download, &progress, collected.skipped).await?;
-//! println!("Downloaded {} files", stats.files_downloaded);
+//! if let Some(node) = nodes.roots().find(|node| node.kind().is_file()) {
+//!     let stats = downloader.download_file(node, node.name(), &progress, None).await?;
+//!     println!("Downloaded {} bytes", stats.size);
+//! }
 //! # Ok(())
 //! # }
 //! ```
@@ -59,9 +56,8 @@ pub use core::{
 };
 pub use dlc::{DlcKeyCache, parse_dlc_data, parse_dlc_file};
 pub use download::{
-    CollectedFiles, CompletedFileVerify, DownloadItem, DownloadProgress, Downloader, FileStatus,
-    NoProgress, OwnedDownloadItem, ResumeReuseSource, ResumeReverify, delete_download_artifacts,
-    delete_resume_artifacts, fetch_public_nodes,
+    CompletedFileVerify, DownloadItem, DownloadProgress, Downloader, NoProgress, OwnedDownloadItem,
+    ResumeReverify, fetch_public_nodes,
 };
 pub use error::{Error, Result};
 pub use format::{format_bytes, format_duration};

@@ -1252,7 +1252,7 @@ async fn collect_verification_items(
                 continue;
             }
         };
-        let pure = crate::download::collect_pure_source(&nodes, |item| {
+        let pure = crate::download::collect_pure_source(&nodes, |item, _, _| {
             resolve_requested_file_id_in_set(
                 &requested,
                 &source.source_url,
@@ -1260,18 +1260,14 @@ async fn collect_verification_items(
                 &item.path,
             )
         });
-        let inspected = runtime
-            .downloader
-            .collect_and_inspect_batch(
-                vec![pure],
-                crate::download::CollisionPolicy::DeduplicateAndRename,
-                progress.as_ref(),
-            )
-            .await
-            .expect("deduplicate-and-rename collision policy never fails")
+        let renamed = crate::download::deduplicate_and_rename_sources(vec![pure])
             .into_iter()
             .next()
-            .expect("single-source inspection produces one source");
+            .expect("single-source deduplication produces one source");
+        let inspected = runtime
+            .downloader
+            .inspect_candidates(renamed.candidates, progress.as_ref())
+            .await;
         let candidates = match target {
             VerificationTarget::Completed => inspected.completed,
             VerificationTarget::Resume => inspected
@@ -1706,7 +1702,7 @@ async fn fetch_node_set(
 }
 
 struct TuiCandidateMeta {
-    resolved: Option<Arc<ResolvedUrl>>,
+    resolved: Arc<ResolvedUrl>,
     file_id: FileId,
     attempt_id: DownloadAttemptId,
 }
@@ -1718,26 +1714,22 @@ async fn collect_batch(
 ) -> CollectedBatch {
     let successful_submitted_urls = successful_submitted_urls(node_sets.iter());
     let pure_sources = build_pure_tui_sources(node_sets);
-    let resolved_sources = crate::download::resolve_source_collisions(
-        crate::download::CollisionPolicy::DeduplicateAndRename,
-        pure_sources,
-    )
-    .expect("deduplicate-and-rename collision policy never fails");
+    let resolved_sources = crate::download::deduplicate_and_rename_sources(pure_sources);
     let progress = collection_progress(event_tx, node_sets, &resolved_sources);
-    let inspected_sources = downloader
-        .inspect_resolved_sources(resolved_sources, progress.as_ref())
-        .await;
 
     let mut queued_items = Vec::new();
     let mut completed_items = Vec::new();
     let mut skipped_count = 0;
     let mut partial_count = 0;
 
-    for source in inspected_sources {
-        skipped_count += source.skipped;
-        partial_count += source.partial;
-        queued_items.extend(source.to_download.into_iter().map(into_queued_download));
-        completed_items.extend(source.completed.into_iter().map(into_queued_download));
+    for source in resolved_sources {
+        let inspected = downloader
+            .inspect_candidates(source.candidates, progress.as_ref())
+            .await;
+        skipped_count += inspected.skipped;
+        partial_count += inspected.partial;
+        queued_items.extend(inspected.to_download.into_iter().map(into_queued_download));
+        completed_items.extend(inspected.completed.into_iter().map(into_queued_download));
     }
 
     CollectedBatch {
@@ -1757,32 +1749,35 @@ fn build_pure_tui_sources(
         let Some(nodes) = node_set.nodes.as_ref() else {
             continue;
         };
-        let mut pure = crate::download::collect_pure_source(nodes, |item| {
-            let file_id = resolve_requested_file_id(
-                &node_set.requested_files,
-                &node_set.resolved.source_url,
-                item.node.handle(),
-                &item.path,
-            )?;
-            let attempt_id = node_set
-                .requested_attempt_ids
-                .get(&file_id)
-                .or_else(|| node_set.requested_attempt_ids.get(item.path.as_str()))
-                .copied()
-                .unwrap_or(DownloadAttemptId::new(0));
-            Some(TuiCandidateMeta {
-                resolved: None,
-                file_id,
-                attempt_id,
-            })
-        });
-        let mut package_resolved = node_set.resolved.clone();
-        package_resolved.package_id = Some(pure.package_id);
-        package_resolved.package_display_name = Some(pure.package_display_name.clone());
-        let package_resolved = Arc::new(package_resolved);
-        for candidate in &mut pure.candidates {
-            candidate.meta.resolved = Some(Arc::clone(&package_resolved));
-        }
+        let mut package_resolved: Option<Arc<ResolvedUrl>> = None;
+        let mut pure = crate::download::collect_pure_source(
+            nodes,
+            |item, package_id, package_display_name| {
+                let file_id = resolve_requested_file_id(
+                    &node_set.requested_files,
+                    &node_set.resolved.source_url,
+                    item.node.handle(),
+                    &item.path,
+                )?;
+                let attempt_id = node_set
+                    .requested_attempt_ids
+                    .get(&file_id)
+                    .or_else(|| node_set.requested_attempt_ids.get(item.path.as_str()))
+                    .copied()
+                    .unwrap_or(DownloadAttemptId::new(0));
+                let resolved = package_resolved.get_or_insert_with(|| {
+                    let mut resolved = node_set.resolved.clone();
+                    resolved.package_id = Some(package_id);
+                    resolved.package_display_name = Some(package_display_name.to_string());
+                    Arc::new(resolved)
+                });
+                Some(TuiCandidateMeta {
+                    resolved: Arc::clone(resolved),
+                    file_id,
+                    attempt_id,
+                })
+            },
+        );
         pure.candidates = order_candidates_by_request(pure.candidates, &node_set.requested_files);
         pure_sources.push(pure);
     }
@@ -1792,7 +1787,7 @@ fn build_pure_tui_sources(
 fn collection_progress(
     event_tx: &DownloadEventSender,
     node_sets: &[FetchedNodeSet],
-    resolved_sources: &[crate::download::ResolvedCollectedSource<'_, TuiCandidateMeta>],
+    resolved_sources: &[crate::download::PureCollectedSource<'_, TuiCandidateMeta>],
 ) -> Arc<dyn DownloadProgress> {
     let default_attempt_id = node_sets
         .first()
@@ -1806,7 +1801,7 @@ fn collection_progress(
         .collect();
     let explicit_ids = resolved_sources
         .iter()
-        .flat_map(|source| source.candidates().iter())
+        .flat_map(|source| source.candidates.iter())
         .map(|candidate| (candidate.item.path.clone(), candidate.meta.file_id.clone()))
         .collect();
     Arc::new(TuiProgress::with_ids(
@@ -1818,23 +1813,21 @@ fn collection_progress(
 }
 
 fn into_queued_download(
-    candidate: crate::download::InspectedCandidate<'_, TuiCandidateMeta>,
+    candidate: crate::download::CollectedCandidate<'_, TuiCandidateMeta>,
 ) -> QueuedDownload {
-    let crate::download::InspectedCandidate { item, meta } = candidate;
+    let crate::download::CollectedCandidate { item, meta } = candidate;
     QueuedDownload {
         file_id: meta.file_id,
-        resolved: meta
-            .resolved
-            .expect("collected TUI candidate should carry its package origin"),
+        resolved: meta.resolved,
         attempt_id: meta.attempt_id,
         item: item.into_owned(),
     }
 }
 
 fn order_candidates_by_request<'a>(
-    candidates: Vec<crate::download::PureCollectedCandidate<'a, TuiCandidateMeta>>,
+    candidates: Vec<crate::download::CollectedCandidate<'a, TuiCandidateMeta>>,
     requested_files: &RequestedFiles,
-) -> Vec<crate::download::PureCollectedCandidate<'a, TuiCandidateMeta>> {
+) -> Vec<crate::download::CollectedCandidate<'a, TuiCandidateMeta>> {
     let RequestedFiles::Only(requested) = requested_files else {
         return candidates;
     };

@@ -94,13 +94,15 @@ where
             continue;
         }
 
-        let rooted_path = path.to_string_lossy();
-        let part_path = crate::download::part_path(&rooted_path);
-        if let Ok(metadata) = std::fs::metadata(&part_path)
+        let artifacts = crate::download::ArtifactPaths::for_output(&path);
+        if let Ok(metadata) = std::fs::metadata(&artifacts.part)
             && metadata.is_file()
         {
-            let resume_sidecar_bytes = if crate::download::has_resume_sidecar(&rooted_path) {
-                Some(crate::download::resume_sidecar_verified_bytes(&rooted_path).unwrap_or(0))
+            let resume_sidecar_bytes = if artifacts.sidecar.exists() {
+                Some(
+                    crate::download::resume_sidecar_verified_bytes_for_path(&artifacts.sidecar)
+                        .unwrap_or(0),
+                )
             } else {
                 None
             };

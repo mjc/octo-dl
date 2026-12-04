@@ -31,60 +31,6 @@ impl DownloadItem<'_> {
     }
 }
 
-/// Result of collecting files from nodes.
-pub struct CollectedFiles<'a> {
-    /// Files that need to be downloaded.
-    pub to_download: Vec<DownloadItem<'a>>,
-    /// Files already complete on disk.
-    pub completed: Vec<DownloadItem<'a>>,
-    /// Number of files skipped (already exist with correct size).
-    pub skipped: usize,
-    /// Number of files with partial `.part` downloads detected.
-    pub partial: usize,
-}
-
-impl CollectedFiles<'_> {
-    /// Returns the total size of files to download in bytes.
-    #[must_use]
-    pub fn total_size(&self) -> u64 {
-        self.to_download.iter().map(|i| i.node.size()).sum()
-    }
-
-    /// Returns true if there are no files to download.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.to_download.is_empty()
-    }
-
-    /// Converts borrowed download items into owned items by cloning the nodes.
-    ///
-    /// This is useful when the items need to be sent to a `tokio::spawn`'d task,
-    /// which requires `'static` data.
-    #[must_use]
-    pub fn into_owned(self) -> Vec<OwnedDownloadItem> {
-        self.to_download
-            .into_iter()
-            .map(DownloadItem::into_owned)
-            .collect()
-    }
-
-    /// Converts both download and already-complete items into owned items.
-    #[must_use]
-    pub fn into_owned_parts(self) -> (Vec<OwnedDownloadItem>, Vec<OwnedDownloadItem>) {
-        let to_download = self
-            .to_download
-            .into_iter()
-            .map(DownloadItem::into_owned)
-            .collect();
-        let completed = self
-            .completed
-            .into_iter()
-            .map(DownloadItem::into_owned)
-            .collect();
-        (to_download, completed)
-    }
-}
-
 /// A file to be downloaded with an owned node (no lifetime parameter).
 ///
 /// Use this instead of [`DownloadItem`] when the items need to cross
@@ -128,32 +74,9 @@ fn root_file_output_path(single_root_file: bool, name: &str) -> String {
     }
 }
 
-/// Policy for resolving colliding output paths across collected packages.
+/// Collected download candidate paired with caller metadata.
 #[cfg(any(feature = "cli", feature = "tui", test))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CollisionPolicy {
-    /// Reject distinct MEGA file handles claiming the same output path.
-    #[cfg_attr(
-        all(feature = "tui", not(feature = "cli"), not(test)),
-        expect(
-            dead_code,
-            reason = "TUI builds only construct DeduplicateAndRename while CLI builds use FailOnDistinctHandles"
-        )
-    )]
-    FailOnDistinctHandles,
-    /// Drop matching remote duplicates and rename smaller colliding files.
-    #[cfg_attr(
-        all(feature = "cli", not(feature = "tui"), not(test)),
-        expect(
-            dead_code,
-            reason = "CLI builds only construct FailOnDistinctHandles while TUI builds use both policies"
-        )
-    )]
-    DeduplicateAndRename,
-}
-
-/// Pure collected download candidate paired with caller metadata before collision resolution.
-pub struct PureCollectedCandidate<'a, M = ()> {
+pub struct CollectedCandidate<'a, M = ()> {
     pub item: DownloadItem<'a>,
     pub meta: M,
 }
@@ -164,67 +87,15 @@ pub struct PureCollectedSource<'a, M = ()> {
     pub package_id: PackageId,
     pub package_display_name: String,
     pub unfiltered_owners: Vec<(String, &'a str)>,
-    pub candidates: Vec<PureCollectedCandidate<'a, M>>,
+    pub candidates: Vec<CollectedCandidate<'a, M>>,
     pub filtered_out: usize,
 }
 
-/// Inspected download candidate paired with caller metadata after collision resolution.
-pub struct InspectedCandidate<'a, M = ()> {
-    pub item: DownloadItem<'a>,
-    #[cfg_attr(
-        not(any(feature = "tui", test)),
-        expect(
-            dead_code,
-            reason = "Library/CLI collect uses unit metadata while TUI consumes per-file candidate metadata"
-        )
-    )]
-    pub meta: M,
-}
-
-/// Result of inspecting post-collision package files on disk.
+/// Result of inspecting collected candidates against local disk state.
 #[cfg(any(feature = "cli", feature = "tui", test))]
-pub struct InspectedSource<'a, M = ()> {
-    #[cfg_attr(
-        all(feature = "tui", not(feature = "cli"), not(test)),
-        expect(
-            dead_code,
-            reason = "CLI consumes post-inspection package identity while TUI uses PureCollectedSource before inspection"
-        )
-    )]
-    pub package_id: PackageId,
-    #[cfg_attr(
-        all(feature = "tui", not(feature = "cli"), not(test)),
-        expect(
-            dead_code,
-            reason = "CLI consumes post-inspection package display names while TUI consumes PureCollectedSource"
-        )
-    )]
-    pub package_display_name: String,
-    pub to_download: Vec<InspectedCandidate<'a, M>>,
-    #[cfg_attr(
-        all(feature = "cli", not(feature = "tui"), not(test)),
-        expect(
-            dead_code,
-            reason = "CLI ignores already-complete files while TUI displays and verifies them"
-        )
-    )]
-    pub completed: Vec<InspectedCandidate<'a, M>>,
-    #[cfg_attr(
-        all(feature = "tui", not(feature = "cli"), not(test)),
-        expect(
-            dead_code,
-            reason = "CLI records unfiltered owner pairs after inspection while TUI records them before collision resolution"
-        )
-    )]
-    pub unfiltered_owners: Vec<(String, &'a str)>,
-    #[cfg_attr(
-        all(feature = "tui", not(feature = "cli"), not(test)),
-        expect(
-            dead_code,
-            reason = "CLI logs filtered_out after inspection while TUI counts it on PureCollectedSource"
-        )
-    )]
-    pub filtered_out: usize,
+pub struct InspectedCandidates<'a, M = ()> {
+    pub to_download: Vec<CollectedCandidate<'a, M>>,
+    pub completed: Vec<CollectedCandidate<'a, M>>,
     pub skipped: usize,
     pub partial: usize,
 }
@@ -233,7 +104,7 @@ pub struct InspectedSource<'a, M = ()> {
 #[cfg(any(feature = "cli", feature = "tui", test))]
 pub fn collect_pure_source<'a, M>(
     nodes: &'a mega::Nodes,
-    mut keep_file: impl FnMut(&DownloadItem<'a>) -> Option<M>,
+    mut keep_file: impl FnMut(&DownloadItem<'a>, PackageId, &str) -> Option<M>,
 ) -> PureCollectedSource<'a, M> {
     let all_items = collect_download_items(nodes);
     let (package_id, package_display_name) = infer_package_identity_from_items(nodes, &all_items);
@@ -244,7 +115,10 @@ pub fn collect_pure_source<'a, M>(
     let total_items = all_items.len();
     let candidates = all_items
         .into_iter()
-        .filter_map(|item| keep_file(&item).map(|meta| PureCollectedCandidate { item, meta }))
+        .filter_map(|item| {
+            keep_file(&item, package_id, &package_display_name)
+                .map(|meta| CollectedCandidate { item, meta })
+        })
         .collect::<Vec<_>>();
     let filtered_out = total_items.saturating_sub(candidates.len());
 
@@ -274,7 +148,7 @@ fn case_insensitive_path_key(path: &str) -> String {
     path.to_lowercase()
 }
 
-#[cfg(any(feature = "cli", feature = "tui", test))]
+#[cfg(any(feature = "cli", test))]
 pub fn validate_distinct_output_owners<'a>(
     owners: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<(), OutputPathCollision> {
@@ -299,37 +173,16 @@ pub fn validate_distinct_output_owners<'a>(
     Ok(())
 }
 
-/// Pure collected source after collision resolution.
-#[cfg(any(feature = "cli", feature = "tui", test))]
-pub struct ResolvedCollectedSource<'a, M = ()>(PureCollectedSource<'a, M>);
-
-#[cfg(any(feature = "tui", test))]
-impl<'a, M> ResolvedCollectedSource<'a, M> {
-    #[must_use]
-    pub fn candidates(&self) -> &[PureCollectedCandidate<'a, M>] {
-        &self.0.candidates
-    }
-}
-
-/// Applies the requested collision policy to pure collected sources before disk inspection.
-#[cfg(any(feature = "cli", feature = "tui", test))]
-pub fn resolve_source_collisions<M>(
-    policy: CollisionPolicy,
-    sources: Vec<PureCollectedSource<'_, M>>,
-) -> Result<Vec<ResolvedCollectedSource<'_, M>>, OutputPathCollision> {
-    let resolved = match policy {
-        CollisionPolicy::FailOnDistinctHandles => {
-            validate_distinct_output_owners(sources.iter().flat_map(|source| {
-                source
-                    .unfiltered_owners
-                    .iter()
-                    .map(|(path, handle)| (path.as_str(), *handle))
-            }))?;
-            sources
-        }
-        CollisionPolicy::DeduplicateAndRename => deduplicate_and_rename_sources(sources),
-    };
-    Ok(resolved.into_iter().map(ResolvedCollectedSource).collect())
+#[cfg(any(feature = "cli", test))]
+pub fn validate_sources_distinct_output_owners<M>(
+    sources: &[PureCollectedSource<'_, M>],
+) -> Result<(), OutputPathCollision> {
+    validate_distinct_output_owners(sources.iter().flat_map(|source| {
+        source
+            .unfiltered_owners
+            .iter()
+            .map(|(path, handle)| (path.as_str(), *handle))
+    }))
 }
 
 #[cfg(any(feature = "cli", feature = "tui", test))]
@@ -391,14 +244,14 @@ fn next_available_duplicate_path(
     unreachable!("unbounded duplicate suffix search should always find a path")
 }
 
-#[cfg(any(feature = "cli", feature = "tui", test))]
-fn deduplicate_and_rename_sources<M>(
+#[cfg(any(feature = "tui", test))]
+pub fn deduplicate_and_rename_sources<M>(
     sources: Vec<PureCollectedSource<'_, M>>,
 ) -> Vec<PureCollectedSource<'_, M>> {
     deduplicate_and_rename_with_metadata(sources, remote_file_metadata)
 }
 
-#[cfg(any(feature = "cli", feature = "tui", test))]
+#[cfg(any(feature = "tui", test))]
 fn deduplicate_and_rename_with_metadata<M>(
     sources: Vec<PureCollectedSource<'_, M>>,
     metadata_for: fn(&mega::Node) -> RemoteFileMetadata,
@@ -472,100 +325,65 @@ fn deduplicate_and_rename_with_metadata<M>(
     resolved
 }
 
-pub(super) async fn collect_files_with_downloader<'a, F: FileSystem>(
-    downloader: &Downloader<F>,
-    nodes: &'a mega::Nodes,
-    progress: &dyn DownloadProgress,
-) -> CollectedFiles<'a> {
-    let candidates = collect_download_items(nodes)
-        .into_iter()
-        .map(|item| PureCollectedCandidate { item, meta: () });
-    let (to_download, completed, skipped, partial) =
-        inspect_candidates(downloader, candidates, progress).await;
-
-    CollectedFiles {
-        to_download: to_download.into_iter().map(|c| c.item).collect(),
-        completed: completed.into_iter().map(|c| c.item).collect(),
-        skipped,
-        partial,
-    }
-}
-
 #[cfg(any(feature = "cli", feature = "tui", test))]
-pub(super) async fn inspect_resolved_sources_with_downloader<'a, F: FileSystem, M>(
+pub(super) async fn inspect_candidates<'a, F: FileSystem, M>(
     downloader: &Downloader<F>,
-    sources: Vec<ResolvedCollectedSource<'a, M>>,
+    candidates: impl IntoIterator<Item = CollectedCandidate<'a, M>>,
     progress: &dyn DownloadProgress,
-) -> Vec<InspectedSource<'a, M>> {
-    let mut inspected = Vec::with_capacity(sources.len());
-    for ResolvedCollectedSource(source) in sources {
-        let (to_download, completed, skipped, partial) =
-            inspect_candidates(downloader, source.candidates, progress).await;
-        inspected.push(InspectedSource {
-            package_id: source.package_id,
-            package_display_name: source.package_display_name,
-            to_download,
-            completed,
-            unfiltered_owners: source.unfiltered_owners,
-            filtered_out: source.filtered_out,
-            skipped,
-            partial,
-        });
-    }
-    inspected
-}
-
-async fn inspect_candidates<'a, F: FileSystem, M>(
-    downloader: &Downloader<F>,
-    candidates: impl IntoIterator<Item = PureCollectedCandidate<'a, M>>,
-    progress: &dyn DownloadProgress,
-) -> (
-    Vec<InspectedCandidate<'a, M>>,
-    Vec<InspectedCandidate<'a, M>>,
-    usize,
-    usize,
-) {
+) -> InspectedCandidates<'a, M> {
     let mut to_download = Vec::new();
     let mut completed = Vec::new();
     let mut skipped = 0;
     let mut partial = 0;
 
     for candidate in candidates {
-        let PureCollectedCandidate { item, meta } = candidate;
-        let Ok(target) = downloader.resolve_output_target(&item.path) else {
-            to_download.push(InspectedCandidate { item, meta });
+        let Ok(target) = downloader.resolve_output_target(&candidate.item.path) else {
+            to_download.push(candidate);
             continue;
         };
         let local = downloader
-            .inspect_local_file_target(&target, item.node.size())
+            .inspect_local_file_target(&target, candidate.item.node.size())
             .await;
         match local {
             InspectedLocalFile::Complete => {
-                if Downloader::<F>::verify_existing_complete_target(item.node, &target, progress)
-                    .await
-                    .is_some()
+                if Downloader::<F>::verify_existing_complete_target(
+                    candidate.item.node,
+                    &target,
+                    progress,
+                )
+                .await
+                .is_some()
                 {
                     skipped += 1;
-                    completed.push(InspectedCandidate { item, meta });
+                    completed.push(candidate);
                 } else {
-                    to_download.push(InspectedCandidate { item, meta });
+                    to_download.push(candidate);
                 }
             }
             InspectedLocalFile::Partial {
                 existing_partial_bytes,
                 ..
             } => {
-                progress.on_partial_detected(&item.path, existing_partial_bytes, item.node.size());
+                progress.on_partial_detected(
+                    &candidate.item.path,
+                    existing_partial_bytes,
+                    candidate.item.node.size(),
+                );
                 partial += 1;
-                to_download.push(InspectedCandidate { item, meta });
+                to_download.push(candidate);
             }
             InspectedLocalFile::Missing => {
-                to_download.push(InspectedCandidate { item, meta });
+                to_download.push(candidate);
             }
         }
     }
 
-    (to_download, completed, skipped, partial)
+    InspectedCandidates {
+        to_download,
+        completed,
+        skipped,
+        partial,
+    }
 }
 
 trait FolderTreeNode {
@@ -731,7 +549,7 @@ fn infer_package_display_name_for_paths<'a>(
 
 #[cfg(any(feature = "cli", feature = "tui", test))]
 #[must_use]
-pub fn infer_package_identity_from_items(
+fn infer_package_identity_from_items(
     nodes: &mega::Nodes,
     items: &[DownloadItem<'_>],
 ) -> (PackageId, String) {
@@ -739,24 +557,6 @@ pub fn infer_package_identity_from_items(
         infer_package_display_name_for_paths(nodes, items.iter().map(|item| item.path.as_str()));
     let package_id = PackageId::for_package_key(&PackageKey::new(display_name.clone()));
     (package_id, display_name)
-}
-
-#[must_use]
-pub fn infer_package_display_name(nodes: &mega::Nodes, collected: &CollectedFiles<'_>) -> String {
-    infer_package_display_name_for_paths(
-        nodes,
-        collected
-            .to_download
-            .iter()
-            .chain(collected.completed.iter())
-            .map(|item| item.path.as_str()),
-    )
-}
-
-#[must_use]
-pub fn infer_package_id(nodes: &mega::Nodes, collected: &CollectedFiles<'_>) -> PackageId {
-    let display_name = infer_package_display_name(nodes, collected);
-    PackageId::for_package_key(&PackageKey::new(display_name))
 }
 
 fn single_file_package_path(file_name: &str) -> String {
@@ -795,18 +595,6 @@ mod tests {
     use super::*;
     use crate::fake_mega::{FakeMegaServer, create_fake_mega_fixture};
     use crate::test_support::CurrentDirGuard;
-
-    #[test]
-    fn collected_files_total_size() {
-        let collected = CollectedFiles {
-            to_download: vec![],
-            completed: vec![],
-            skipped: 5,
-            partial: 0,
-        };
-        assert_eq!(collected.total_size(), 0);
-        assert!(collected.is_empty());
-    }
 
     #[test]
     fn build_relative_path_handles_deep_nesting() {
@@ -867,10 +655,7 @@ mod tests {
         size: u64,
     ) -> (tempfile::TempDir, FakeMegaServer, mega::Nodes) {
         let temp = tempfile::tempdir().unwrap();
-        let fixture_dir = temp.path().join("fixture");
-        let fixture = create_fake_mega_fixture(&fixture_dir, "payload.bin", size, seed)
-            .await
-            .unwrap();
+        let fixture = create_fake_mega_fixture("payload.bin", size, seed).unwrap();
         let server = FakeMegaServer::spawn(fixture, 1).unwrap();
         let client = mega::Client::builder()
             .origin(server.origin().clone())
@@ -884,30 +669,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn collect_files_marks_existing_output_complete() {
+    async fn inspect_candidates_marks_existing_output_complete() {
         let (temp, server, nodes) = single_file_nodes(51).await;
         let _cwd = CurrentDirGuard::set(temp.path());
-        let items = collect_download_items(&nodes);
-        let path = items[0].path.clone();
-        let size = items[0].node.size();
+        let pure = collect_pure_source(&nodes, |_, _, _| Some(()));
+        let path = pure.candidates[0].item.path.clone();
+        let size = pure.candidates[0].item.node.size();
         let output_path = Path::new(&path);
         tokio::fs::create_dir_all(output_path.parent().unwrap())
             .await
             .unwrap();
         let mut bytes = vec![0u8; usize::try_from(size).unwrap()];
         server.fixture().fill_plaintext(0, &mut bytes);
-        tokio::fs::write(output_path, bytes.clone()).await.unwrap();
+        tokio::fs::write(output_path, &bytes).await.unwrap();
         let fs = MockFileSystem::new();
-        fs.add_bytes(&path, bytes);
+        fs.add_file(&path, size);
         let downloader = mock_downloader(fs);
 
-        let collected = collect_files_with_downloader(&downloader, &nodes, &NoProgress).await;
+        let inspected = inspect_candidates(&downloader, pure.candidates, &NoProgress).await;
 
-        assert_eq!(collected.skipped, 1);
-        assert_eq!(collected.partial, 0);
-        assert!(collected.to_download.is_empty());
-        assert_eq!(collected.completed.len(), 1);
-        assert_eq!(collected.completed[0].path, path);
+        assert_eq!(inspected.skipped, 1);
+        assert_eq!(inspected.partial, 0);
+        assert!(inspected.to_download.is_empty());
+        assert_eq!(inspected.completed.len(), 1);
+        assert_eq!(inspected.completed[0].item.path, path);
 
         tokio::fs::remove_dir_all(output_path.parent().unwrap())
             .await
@@ -916,12 +701,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn collect_files_redownloads_same_size_corrupt_output() {
+    async fn inspect_candidates_redownloads_same_size_corrupt_output() {
         let (temp, server, nodes) = single_file_nodes(57).await;
         let _cwd = CurrentDirGuard::set(temp.path());
-        let items = collect_download_items(&nodes);
-        let path = items[0].path.clone();
-        let size = items[0].node.size();
+        let pure = collect_pure_source(&nodes, |_, _, _| Some(()));
+        let path = pure.candidates[0].item.path.clone();
+        let size = pure.candidates[0].item.node.size();
         let output_path = Path::new(&path);
         tokio::fs::create_dir_all(output_path.parent().unwrap())
             .await
@@ -929,17 +714,17 @@ mod tests {
         let mut bytes = vec![0u8; usize::try_from(size).unwrap()];
         server.fixture().fill_plaintext(0, &mut bytes);
         bytes[0] ^= 0xff;
-        tokio::fs::write(output_path, bytes.clone()).await.unwrap();
+        tokio::fs::write(output_path, &bytes).await.unwrap();
         let fs = MockFileSystem::new();
-        fs.add_bytes(&path, bytes);
+        fs.add_file(&path, size);
         let downloader = mock_downloader(fs);
 
-        let collected = collect_files_with_downloader(&downloader, &nodes, &NoProgress).await;
+        let inspected = inspect_candidates(&downloader, pure.candidates, &NoProgress).await;
 
-        assert_eq!(collected.skipped, 0);
-        assert_eq!(collected.partial, 0);
-        assert_eq!(collected.to_download.len(), 1);
-        assert!(collected.completed.is_empty());
+        assert_eq!(inspected.skipped, 0);
+        assert_eq!(inspected.partial, 0);
+        assert_eq!(inspected.to_download.len(), 1);
+        assert!(inspected.completed.is_empty());
 
         tokio::fs::remove_dir_all(output_path.parent().unwrap())
             .await
@@ -948,24 +733,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn collect_files_marks_existing_partials_and_reports_detected_bytes() {
+    async fn inspect_candidates_marks_existing_partials_and_reports_detected_bytes() {
         let (_temp, server, nodes) = single_file_nodes(53).await;
-        let items = collect_download_items(&nodes);
-        let path = items[0].path.clone();
-        let size = items[0].node.size();
+        let pure = collect_pure_source(&nodes, |_, _, _| Some(()));
+        let path = pure.candidates[0].item.path.clone();
+        let size = pure.candidates[0].item.node.size();
         let partial_bytes = size / 3;
         let fs = MockFileSystem::new();
         fs.add_file(part_path(&path), partial_bytes);
         let downloader = mock_downloader(fs);
         let progress = PartialRecordingProgress::default();
 
-        let collected = collect_files_with_downloader(&downloader, &nodes, &progress).await;
+        let inspected = inspect_candidates(&downloader, pure.candidates, &progress).await;
 
-        assert_eq!(collected.skipped, 0);
-        assert_eq!(collected.partial, 1);
-        assert_eq!(collected.to_download.len(), 1);
-        assert_eq!(collected.to_download[0].path, path);
-        assert!(collected.completed.is_empty());
+        assert_eq!(inspected.skipped, 0);
+        assert_eq!(inspected.partial, 1);
+        assert_eq!(inspected.to_download.len(), 1);
+        assert_eq!(inspected.to_download[0].item.path, path);
+        assert!(inspected.completed.is_empty());
         assert_eq!(
             progress.detected.lock().unwrap().as_slice(),
             &[(path, partial_bytes, size)]
@@ -975,22 +760,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn collect_files_force_overwrite_treats_existing_output_as_missing() {
+    async fn inspect_candidates_force_overwrite_treats_existing_output_as_missing() {
         let (_temp, server, nodes) = single_file_nodes(59).await;
-        let items = collect_download_items(&nodes);
-        let path = items[0].path.clone();
-        let size = items[0].node.size();
+        let pure = collect_pure_source(&nodes, |_, _, _| Some(()));
+        let path = pure.candidates[0].item.path.clone();
+        let size = pure.candidates[0].item.node.size();
         let fs = MockFileSystem::new();
         fs.add_file(&path, size);
         let downloader = mock_downloader_force(fs);
 
-        let collected = collect_files_with_downloader(&downloader, &nodes, &NoProgress).await;
+        let inspected = inspect_candidates(&downloader, pure.candidates, &NoProgress).await;
 
-        assert_eq!(collected.skipped, 0);
-        assert_eq!(collected.partial, 0);
-        assert_eq!(collected.to_download.len(), 1);
-        assert_eq!(collected.to_download[0].path, path);
-        assert!(collected.completed.is_empty());
+        assert_eq!(inspected.skipped, 0);
+        assert_eq!(inspected.partial, 0);
+        assert_eq!(inspected.to_download.len(), 1);
+        assert_eq!(inspected.to_download[0].item.path, path);
+        assert!(inspected.completed.is_empty());
 
         server.shutdown().await.unwrap();
     }
@@ -1006,24 +791,22 @@ mod tests {
         let downloader = mock_downloader(fs);
         let progress = PartialRecordingProgress::default();
 
-        let pure = collect_pure_source(&nodes, |_| None::<()>);
-        let resolved =
-            resolve_source_collisions(CollisionPolicy::DeduplicateAndRename, vec![pure]).unwrap();
-        let package = inspect_resolved_sources_with_downloader(&downloader, resolved, &progress)
-            .await
+        let pure = collect_pure_source(&nodes, |_, _, _| None::<()>);
+        let resolved = deduplicate_and_rename_sources(vec![pure])
             .into_iter()
             .next()
-            .expect("single-source inspection returns one entry");
+            .expect("single source");
+        let inspected = inspect_candidates(&downloader, resolved.candidates, &progress).await;
 
-        assert_eq!(package.package_display_name, "payload");
+        assert_eq!(resolved.package_display_name, "payload");
         assert_eq!(
-            package.package_id,
+            resolved.package_id,
             PackageId::for_package_key(&crate::core::PackageKey::new("payload"))
         );
-        assert_eq!(package.filtered_out, 1);
-        assert_eq!(package.unfiltered_owners.len(), 1);
-        assert!(package.to_download.is_empty());
-        assert!(package.completed.is_empty());
+        assert_eq!(resolved.filtered_out, 1);
+        assert_eq!(resolved.unfiltered_owners.len(), 1);
+        assert!(inspected.to_download.is_empty());
+        assert!(inspected.completed.is_empty());
         assert!(progress.detected.lock().unwrap().is_empty());
         assert_eq!(downloader.fs.total_probe_count(), 0);
 
@@ -1090,32 +873,27 @@ mod tests {
         let downloader = mock_downloader(fs);
         let progress = PartialRecordingProgress::default();
 
-        // FailOnDistinctHandles rejects before any filesystem probes happen.
-        let rejected = downloader
-            .collect_and_inspect_batch(
-                vec![
-                    collect_pure_source(&small_nodes, |_| Some(())),
-                    collect_pure_source(&large_nodes, |_| Some(())),
-                ],
-                CollisionPolicy::FailOnDistinctHandles,
-                &progress,
-            )
-            .await;
-        assert!(rejected.is_err());
+        // Distinct-handle validation rejects before any filesystem probes happen.
+        let strict_sources = vec![
+            collect_pure_source(&small_nodes, |_, _, _| Some(())),
+            collect_pure_source(&large_nodes, |_, _, _| Some(())),
+        ];
+        assert!(validate_sources_distinct_output_owners(&strict_sources).is_err());
         assert_eq!(downloader.fs.total_probe_count(), 0);
 
         // DeduplicateAndRename renames the smaller file to `payload (2).bin` BEFORE inspecting disk.
-        let inspected = downloader
-            .collect_and_inspect_batch(
-                vec![
-                    collect_pure_source(&small_nodes, |_| Some("small")),
-                    collect_pure_source(&large_nodes, |_| Some("large")),
-                ],
-                CollisionPolicy::DeduplicateAndRename,
-                &progress,
-            )
-            .await
-            .expect("rename policy should succeed");
+        let renamed = deduplicate_and_rename_sources(vec![
+            collect_pure_source(&small_nodes, |_, _, _| Some("small")),
+            collect_pure_source(&large_nodes, |_, _, _| Some("large")),
+        ]);
+        let mut inspected = Vec::with_capacity(renamed.len());
+        for source in renamed {
+            inspected.push(
+                downloader
+                    .inspect_candidates(source.candidates, &progress)
+                    .await,
+            );
+        }
 
         assert_eq!(inspected.len(), 2);
         assert_eq!(inspected[0].partial, 1);
@@ -1193,9 +971,9 @@ mod tests {
 
         let resolved = deduplicate_and_rename_with_metadata(
             vec![
-                collect_pure_source(&small_nodes, |_| Some(())),
-                collect_pure_source(&large_nodes, |_| Some(())),
-                collect_pure_source(&small_nodes, |_| Some(())),
+                collect_pure_source(&small_nodes, |_, _, _| Some(())),
+                collect_pure_source(&large_nodes, |_, _, _| Some(())),
+                collect_pure_source(&small_nodes, |_, _, _| Some(())),
             ],
             dated_meta,
         );
@@ -1338,9 +1116,9 @@ mod tests {
         let (_small_temp, small_server, small_nodes) = single_file_nodes_sized(67, 128).await;
         let (_large_temp, large_server, large_nodes) = single_file_nodes_sized(130, 262_219).await;
 
-        let mut first_source = collect_pure_source(&small_nodes, |_| Some("small"));
+        let mut first_source = collect_pure_source(&small_nodes, |_, _, _| Some("small"));
         first_source.candidates[0].item.path = "Docs/Readme.txt".to_string();
-        let mut second_source = collect_pure_source(&large_nodes, |_| Some("large"));
+        let mut second_source = collect_pure_source(&large_nodes, |_, _, _| Some("large"));
         second_source.candidates[0].item.path = "docs/readme.txt".to_string();
 
         let resolved = deduplicate_and_rename_with_metadata(

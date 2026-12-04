@@ -55,7 +55,6 @@ pub(crate) fn write_file_atomic(
     sync_directory(parent_or_current_dir(target))
 }
 use std::time::UNIX_EPOCH;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 #[derive(Debug)]
 struct IoContext {
@@ -155,24 +154,11 @@ async fn configure_part_open_nofollow(
     }
 }
 
-async fn open_part_file_inner(
-    path: &Path,
-    size: Option<u64>,
-    preserve_existing: bool,
-) -> std::io::Result<tokio::fs::File> {
+async fn open_part_file_for_resume_inner(path: &Path) -> std::io::Result<tokio::fs::File> {
     let mut options = tokio::fs::OpenOptions::new();
-    options
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(!preserve_existing);
+    options.read(true).write(true).create(true);
     configure_part_open_nofollow(&mut options, path).await?;
-
-    let file = options.open(path).await?;
-    if let Some(size) = size {
-        file.set_len(size).await?;
-    }
-    Ok(file)
+    options.open(path).await
 }
 
 async fn open_existing_part_file_read_inner(
@@ -343,21 +329,6 @@ pub trait FileSystem: Send + Sync {
     /// Creates all directories in the given path.
     fn create_dir_all(&self, path: &Path) -> impl Future<Output = std::io::Result<()>> + Send;
 
-    /// Creates a file at the given path and pre-allocates the specified size.
-    fn create_file(
-        &self,
-        path: &Path,
-        size: u64,
-    ) -> impl Future<Output = std::io::Result<tokio::fs::File>> + Send;
-
-    /// Opens a `.part` file and pre-allocates it to `size`.
-    fn open_part_file(
-        &self,
-        path: &Path,
-        size: u64,
-        preserve_existing: bool,
-    ) -> impl Future<Output = std::io::Result<tokio::fs::File>> + Send;
-
     /// Opens an existing `.part` file read-only without creating one.
     fn open_existing_part_file_read(
         &self,
@@ -371,23 +342,7 @@ pub trait FileSystem: Send + Sync {
         &self,
         path: &Path,
     ) -> impl Future<Output = std::io::Result<tokio::fs::File>> + Send {
-        open_part_file_inner(path, None, true)
-    }
-
-    /// Reads from the already-open part file, so path replacement cannot
-    /// redirect resume validation to a different file.
-    fn read_exact_at_open_file(
-        &self,
-        file: &tokio::fs::File,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> impl Future<Output = std::io::Result<()>> + Send {
-        async move {
-            let mut file = file.try_clone().await?;
-            file.seek(std::io::SeekFrom::Start(offset)).await?;
-            file.read_exact(buf).await?;
-            Ok(())
-        }
+        open_part_file_for_resume_inner(path)
     }
 
     /// Returns metadata for the open part file rather than its current path.
@@ -421,14 +376,6 @@ pub trait FileSystem: Send + Sync {
         }
     }
 
-    /// Reads exactly `buf.len()` bytes at `offset` without trusting file cursor state.
-    fn read_exact_at(
-        &self,
-        path: &Path,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> impl Future<Output = std::io::Result<()>> + Send;
-
     /// Makes a file visible at another path by renaming it.
     fn rename_file(
         &self,
@@ -445,9 +392,6 @@ pub trait FileSystem: Send + Sync {
                 .map_err(std::io::Error::other)?
         }
     }
-
-    /// Flushes a file's contents and metadata to stable storage.
-    fn sync_file(&self, path: &Path) -> impl Future<Output = std::io::Result<()>> + Send;
 
     /// Flushes an already-open file handle's contents and metadata to stable storage.
     fn sync_open_file(
@@ -607,14 +551,6 @@ fn resolve_part_within_download_root(root: &Path, path: &Path) -> std::io::Resul
     Ok(parent.join(name))
 }
 
-fn sync_file_blocking(path: &Path) -> std::io::Result<()> {
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)?;
-    file.sync_all()
-}
-
 impl FileSystem for TokioFileSystem {
     async fn file_exists(&self, path: &Path) -> bool {
         let Ok(path) = self.resolve_download_path_async(path).await else {
@@ -661,23 +597,6 @@ impl FileSystem for TokioFileSystem {
         tokio::fs::create_dir_all(path).await
     }
 
-    async fn create_file(&self, path: &Path, size: u64) -> std::io::Result<tokio::fs::File> {
-        let path = self.resolve_download_path_async(path).await?;
-        let file = tokio::fs::File::create(path).await?;
-        file.set_len(size).await?;
-        Ok(file)
-    }
-
-    async fn open_part_file(
-        &self,
-        path: &Path,
-        size: u64,
-        preserve_existing: bool,
-    ) -> std::io::Result<tokio::fs::File> {
-        let path = self.resolve_part_file_path_async(path).await?;
-        open_part_file_inner(&path, Some(size), preserve_existing).await
-    }
-
     async fn open_existing_part_file_read(
         &self,
         path: &Path,
@@ -688,15 +607,7 @@ impl FileSystem for TokioFileSystem {
 
     async fn open_part_file_for_resume(&self, path: &Path) -> std::io::Result<tokio::fs::File> {
         let path = self.resolve_part_file_path_async(path).await?;
-        open_part_file_inner(&path, None, true).await
-    }
-
-    async fn read_exact_at(&self, path: &Path, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
-        let path = self.resolve_download_path_async(path).await?;
-        let mut file = tokio::fs::File::open(path).await?;
-        file.seek(std::io::SeekFrom::Start(offset)).await?;
-        file.read_exact(buf).await?;
-        Ok(())
+        open_part_file_for_resume_inner(&path).await
     }
 
     async fn rename_file(&self, from: &Path, to: &Path) -> std::io::Result<()> {
@@ -708,13 +619,6 @@ impl FileSystem for TokioFileSystem {
     async fn sync_directory(&self, path: &Path) -> std::io::Result<()> {
         let path = self.resolve_download_path_async(path).await?.into_owned();
         tokio::task::spawn_blocking(move || crate::fs::sync_directory(&path))
-            .await
-            .map_err(std::io::Error::other)?
-    }
-
-    async fn sync_file(&self, path: &Path) -> std::io::Result<()> {
-        let path = self.resolve_download_path_async(path).await?.into_owned();
-        tokio::task::spawn_blocking(move || sync_file_blocking(&path))
             .await
             .map_err(std::io::Error::other)?
     }
@@ -816,19 +720,6 @@ mod tests {
         assert!(nested.exists());
     }
 
-    #[tokio::test]
-    async fn tokio_fs_create_file() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("test.txt");
-
-        let fs = TokioFileSystem::new();
-        let _file = fs.create_file(&path, 1024).await.unwrap();
-
-        // File should exist with pre-allocated size
-        let metadata = std::fs::metadata(&path).unwrap();
-        assert_eq!(metadata.len(), 1024);
-    }
-
     #[cfg(unix)]
     #[tokio::test]
     async fn tokio_fs_fingerprint_reports_sparse_allocation() {
@@ -891,7 +782,7 @@ mod tests {
         symlink(&target, &link).unwrap();
 
         let error = TokioFileSystem::new()
-            .open_part_file(&link, 32, false)
+            .open_part_file_for_resume(&link)
             .await
             .expect_err("a pre-existing part symlink must be rejected");
 
@@ -914,25 +805,12 @@ mod tests {
 
         let error = TokioFileSystem::new()
             .with_download_root(Some(root))
-            .open_part_file(&path, 32, false)
+            .open_part_file_for_resume(&path)
             .await
             .expect_err("write through symlinked parent must remain inside download root");
 
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
         assert!(!outside.join("payload.part").exists());
-    }
-
-    #[tokio::test]
-    async fn tokio_fs_sync_file() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("test.txt");
-        let mut file = std::fs::File::create(&path).unwrap();
-        file.write_all(b"hello").unwrap();
-        file.flush().unwrap();
-        drop(file);
-
-        let fs = TokioFileSystem::new();
-        fs.sync_file(&path).await.unwrap();
     }
 
     #[tokio::test]
@@ -987,94 +865,5 @@ mod tests {
             .expect("removing a leaf symlink inside download_root should unlink the symlink");
         assert!(!link_to_outside.exists() && std::fs::symlink_metadata(&link_to_outside).is_err());
         assert_eq!(std::fs::read(&outside_file).unwrap(), b"keep outside file");
-    }
-
-    mod property_tests {
-        use super::*;
-        use proptest::prelude::*;
-
-        fn block_on_test<T>(future: impl std::future::Future<Output = T>) -> T {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(future)
-        }
-
-        fn read_window_case() -> impl Strategy<Value = (Vec<u8>, usize, usize)> {
-            proptest::collection::vec(any::<u8>(), 0..4097).prop_flat_map(|data| {
-                let len = data.len();
-                (Just(data), 0usize..=len, 0usize..=len).prop_filter(
-                    "offset + read_len must stay within the file",
-                    move |(_, offset, read_len)| offset.saturating_add(*read_len) <= len,
-                )
-            })
-        }
-
-        proptest! {
-            #![proptest_config(ProptestConfig::with_cases(24))]
-
-            #[test]
-            fn create_file_sets_requested_length(
-                size in 0u64..131_073,
-            ) {
-                let actual_len = block_on_test(async {
-                    let dir = tempfile::tempdir().unwrap();
-                    let path = dir.path().join("create.bin");
-                    let fs = TokioFileSystem::new();
-                    let file = fs.create_file(&path, size).await.unwrap();
-                    drop(file);
-                    tokio::fs::metadata(&path).await.unwrap().len()
-                });
-
-                prop_assert_eq!(actual_len, size);
-            }
-
-            #[test]
-            fn read_exact_at_returns_requested_window(
-                (data, offset, read_len) in read_window_case(),
-            ) {
-                let actual = block_on_test(async {
-                    let dir = tempfile::tempdir().unwrap();
-                    let path = dir.path().join("window.bin");
-                    tokio::fs::write(&path, &data).await.unwrap();
-                    let fs = TokioFileSystem::new();
-                    let mut buf = vec![0u8; read_len];
-                    fs.read_exact_at(&path, offset as u64, &mut buf).await.unwrap();
-                    buf
-                });
-
-                prop_assert_eq!(actual, data[offset..offset + read_len].to_vec());
-            }
-
-            #[test]
-            fn open_part_file_preserve_existing_matches_contract(
-                original in proptest::collection::vec(any::<u8>(), 0..4097),
-                target_size in 0usize..4097,
-                preserve_existing in any::<bool>(),
-            ) {
-                let actual = block_on_test(async {
-                    let dir = tempfile::tempdir().unwrap();
-                    let path = dir.path().join("part.bin");
-                    tokio::fs::write(&path, &original).await.unwrap();
-                    let fs = TokioFileSystem::new();
-                    let file = fs
-                        .open_part_file(&path, target_size as u64, preserve_existing)
-                        .await
-                        .unwrap();
-                    drop(file);
-                    tokio::fs::read(&path).await.unwrap()
-                });
-
-                let expected = if preserve_existing {
-                    let mut expected = original[..original.len().min(target_size)].to_vec();
-                    expected.resize(target_size, 0);
-                    expected
-                } else {
-                    vec![0u8; target_size]
-                };
-                prop_assert_eq!(actual, expected);
-            }
-        }
     }
 }

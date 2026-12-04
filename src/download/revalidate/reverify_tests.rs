@@ -1,12 +1,10 @@
 use std::sync::atomic::Ordering;
 
-use super::super::resume_validation::{ResumeReuseSource, ResumeReverify, ResumeValidation};
-use super::super::sidecar::part_path;
-use super::super::sidecar_store::{
-    ResumeSidecar, VerifiedChunkRecord, load_sidecar, save_sidecar_atomic,
+use super::super::sidecar::{
+    ResumeSidecar, VerifiedChunkRecord, load_sidecar, part_path, save_sidecar_atomic,
 };
 use super::super::test_support::*;
-use super::persist_revalidated_sidecar;
+use super::{FastTrustProgress, ResumeReverify, ResumeValidation, persist_revalidated_sidecar};
 use crate::config::DownloadConfig;
 use crate::download::sidecar_path;
 use crate::fs::{FileSystem, TokioFileSystem};
@@ -97,7 +95,16 @@ async fn run_restart_revalidation_and_manual_reverify_parity_test() {
         let automatic = harness
             .base
             .downloader
-            .revalidate_resume_chunks(node, &boundaries, &target, None, condensed_mac, None, None)
+            .revalidate_resume_chunks(
+                node,
+                &boundaries,
+                &target,
+                None,
+                condensed_mac,
+                None,
+                FastTrustProgress::Emit,
+                None,
+            )
             .await
             .unwrap();
         (manual, automatic)
@@ -170,7 +177,6 @@ async fn persist_revalidated_sidecar_writes_verified_chunks_and_current_fingerpr
         trusted_count: 2,
         trusted_bytes: file_size,
         sidecar_loaded: true,
-        source: Some(ResumeReuseSource::Sidecar),
     };
 
     persist_revalidated_sidecar(

@@ -1,19 +1,14 @@
 use std::borrow::Cow;
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
 
 use crate::config::DownloadConfig;
 use crate::error::{Error, Result};
 use crate::fs::{FileSystem, TokioFileSystem};
 
 use super::callbacks::DownloadProgress;
-use super::collect::{CollectedFiles, collect_files_with_downloader};
 #[cfg(any(feature = "cli", feature = "tui", test))]
-use super::collect::{
-    CollisionPolicy, InspectedSource, PureCollectedSource, ResolvedCollectedSource,
-    inspect_resolved_sources_with_downloader, resolve_source_collisions,
-};
+use super::collect::{CollectedCandidate, InspectedCandidates, inspect_candidates};
 use super::inspect::{InspectedLocalFile, inspect_local_file as inspect_local_file_with_fs};
 use super::path::{
     ResolvedOutputTarget, has_reserved_artifact_name, resolve_output_path_under_root,
@@ -99,11 +94,6 @@ impl<F: FileSystem> Downloader<F> {
         &self.client
     }
 
-    /// Returns a mutable reference to the underlying MEGA client.
-    pub const fn client_mut(&mut self) -> &mut mega::Client {
-        &mut self.client
-    }
-
     /// Returns a reference to the download configuration.
     #[must_use]
     pub const fn config(&self) -> &DownloadConfig {
@@ -133,36 +123,14 @@ impl<F: FileSystem> Downloader<F> {
         self.inspect_local_file_target(&target, expected_size).await
     }
 
-    /// Collects files from nodes, checking which need to be downloaded.
-    pub async fn collect_files<'a>(
-        &self,
-        nodes: &'a mega::Nodes,
-        progress: &Arc<dyn DownloadProgress>,
-    ) -> CollectedFiles<'a> {
-        collect_files_with_downloader(self, nodes, progress.as_ref()).await
-    }
-
-    /// Inspects post-collision package sources against the local filesystem.
+    /// Inspects post-collision candidates against the local filesystem.
     #[cfg(any(feature = "cli", feature = "tui", test))]
-    pub(crate) async fn inspect_resolved_sources<'a, M>(
+    pub(crate) async fn inspect_candidates<'a, M>(
         &self,
-        sources: Vec<ResolvedCollectedSource<'a, M>>,
+        candidates: impl IntoIterator<Item = CollectedCandidate<'a, M>>,
         progress: &dyn DownloadProgress,
-    ) -> Vec<InspectedSource<'a, M>> {
-        inspect_resolved_sources_with_downloader(self, sources, progress).await
-    }
-
-    /// Resolves output path collisions across pure collected sources, then inspects
-    /// the surviving items on disk.
-    #[cfg(any(feature = "cli", feature = "tui", test))]
-    pub(crate) async fn collect_and_inspect_batch<'a, M>(
-        &self,
-        sources: Vec<PureCollectedSource<'a, M>>,
-        policy: CollisionPolicy,
-        progress: &dyn DownloadProgress,
-    ) -> std::result::Result<Vec<InspectedSource<'a, M>>, super::OutputPathCollision> {
-        let resolved = resolve_source_collisions(policy, sources)?;
-        Ok(self.inspect_resolved_sources(resolved, progress).await)
+    ) -> InspectedCandidates<'a, M> {
+        inspect_candidates(self, candidates, progress).await
     }
 }
 
@@ -197,7 +165,7 @@ mod tests {
         let outside_output = root.join("linked/payload.bin.part");
         let io_error = downloader
             .fs
-            .open_part_file(&outside_output, 16, false)
+            .open_part_file_for_resume(&outside_output)
             .await
             .expect_err("filesystem must reject writes through an escaping symlink");
         assert_eq!(io_error.kind(), std::io::ErrorKind::PermissionDenied);

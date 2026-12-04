@@ -25,8 +25,7 @@ impl CumulativeProgress {
     }
 }
 
-use super::resume_tracker::ResumeTracker;
-use super::sidecar_writer::{LazySidecarWriter, SidecarWriterShutdown};
+use super::sidecar_writer::{LazySidecarWriter, ResumeTracker, SidecarWriterShutdown};
 
 /// Trait for receiving download progress updates.
 ///
@@ -72,31 +71,6 @@ pub trait DownloadProgress: Send + Sync {
 pub struct NoProgress;
 
 impl DownloadProgress for NoProgress {}
-
-pub(super) struct ResumeValidationStatusProgress<'a> {
-    inner: &'a dyn DownloadProgress,
-}
-
-impl<'a> ResumeValidationStatusProgress<'a> {
-    pub(super) const fn new(inner: &'a dyn DownloadProgress) -> Self {
-        Self { inner }
-    }
-}
-
-impl DownloadProgress for ResumeValidationStatusProgress<'_> {
-    fn on_resume_validation_start(&self, name: &str) {
-        self.inner.on_resume_validation_start(name);
-    }
-
-    fn on_resume_validation_progress(&self, name: &str, checked_bytes: u64, total_bytes: u64) {
-        self.inner
-            .on_resume_validation_progress(name, checked_bytes, total_bytes);
-    }
-
-    fn on_resume_validation_chunk(&self, name: &str, bytes_delta: u64) {
-        self.inner.on_resume_validation_chunk(name, bytes_delta);
-    }
-}
 
 pub(super) struct ProgressCallbackState {
     name: String,

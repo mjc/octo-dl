@@ -5,17 +5,6 @@ use crate::fs::FileSystem;
 use super::path::ResolvedOutputTarget;
 use super::sidecar::resume_sidecar_verified_bytes_for_sidecar_async;
 
-/// Classification of a file's current state on disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileStatus {
-    /// File exists with the expected size — fully downloaded.
-    Complete,
-    /// A `.part` file exists (partial download from a previous run).
-    Partial,
-    /// Neither the final file nor a `.part` file exists.
-    Missing,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ObservedLocalFile {
     pub final_size: Option<u64>,
@@ -33,18 +22,6 @@ pub enum InspectedLocalFile {
         existing_partial_bytes: u64,
         resume_sidecar_bytes: Option<u64>,
     },
-}
-
-impl InspectedLocalFile {
-    #[cfg(test)]
-    #[must_use]
-    pub const fn status(self) -> FileStatus {
-        match self {
-            Self::Missing => FileStatus::Missing,
-            Self::Complete => FileStatus::Complete,
-            Self::Partial { .. } => FileStatus::Partial,
-        }
-    }
 }
 
 pub fn classify_observed_local_file(

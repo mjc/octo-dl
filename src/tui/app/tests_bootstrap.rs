@@ -52,7 +52,7 @@ fn relative_service_download_root_supports_output_io() {
         fs.create_dir_all(std::path::Path::new("package"))
             .await
             .unwrap();
-        fs.open_part_file(std::path::Path::new("package/file.part"), 16, false)
+        fs.open_part_file_for_resume(std::path::Path::new("package/file.part"))
             .await
             .unwrap();
     });

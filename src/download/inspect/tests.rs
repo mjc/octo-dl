@@ -1,16 +1,10 @@
-use super::super::resume_validation::CURRENT_RESUME_SIDECAR_VERSION;
-use super::super::sidecar::{part_path, sidecar_path};
-use super::super::sidecar_store::{ResumeSidecar, VerifiedChunkRecord, save_sidecar_atomic};
+use super::super::sidecar::{
+    CURRENT_RESUME_SIDECAR_VERSION, ResumeSidecar, VerifiedChunkRecord, part_path,
+    save_sidecar_atomic, sidecar_path,
+};
 use super::super::test_support::*;
 use super::*;
 use crate::{DownloadConfig, Downloader};
-
-#[test]
-fn file_status_variants() {
-    assert_ne!(FileStatus::Complete, FileStatus::Partial);
-    assert_ne!(FileStatus::Partial, FileStatus::Missing);
-    assert_ne!(FileStatus::Complete, FileStatus::Missing);
-}
 
 mod property_tests {
     use super::*;
@@ -107,8 +101,8 @@ async fn classify_file_complete() {
     fs.add_file("movie.mkv", 1_000_000);
     let dl = mock_downloader(fs);
     assert_eq!(
-        dl.inspect_local_file("movie.mkv", 1_000_000).await.status(),
-        FileStatus::Complete
+        dl.inspect_local_file("movie.mkv", 1_000_000).await,
+        InspectedLocalFile::Complete
     );
 }
 
@@ -118,8 +112,8 @@ async fn classify_file_size_mismatch_checks_part() {
     fs.add_file("movie.mkv", 500);
     let dl = mock_downloader(fs);
     assert_eq!(
-        dl.inspect_local_file("movie.mkv", 1_000_000).await.status(),
-        FileStatus::Missing
+        dl.inspect_local_file("movie.mkv", 1_000_000).await,
+        InspectedLocalFile::Missing
     );
 }
 
@@ -128,10 +122,10 @@ async fn classify_file_partial() {
     let fs = MockFileSystem::new();
     fs.add_file(part_path("movie.mkv"), 500_000);
     let dl = mock_downloader(fs);
-    assert_eq!(
-        dl.inspect_local_file("movie.mkv", 1_000_000).await.status(),
-        FileStatus::Partial
-    );
+    assert!(matches!(
+        dl.inspect_local_file("movie.mkv", 1_000_000).await,
+        InspectedLocalFile::Partial { .. }
+    ));
 }
 
 #[tokio::test]
@@ -152,8 +146,8 @@ async fn classify_file_missing() {
     let fs = MockFileSystem::new();
     let dl = mock_downloader(fs);
     assert_eq!(
-        dl.inspect_local_file("movie.mkv", 1_000_000).await.status(),
-        FileStatus::Missing
+        dl.inspect_local_file("movie.mkv", 1_000_000).await,
+        InspectedLocalFile::Missing
     );
 }
 
@@ -163,8 +157,8 @@ async fn classify_file_force_overwrite() {
     fs.add_file("movie.mkv", 1_000_000);
     let dl = mock_downloader_force(fs);
     assert_eq!(
-        dl.inspect_local_file("movie.mkv", 1_000_000).await.status(),
-        FileStatus::Missing
+        dl.inspect_local_file("movie.mkv", 1_000_000).await,
+        InspectedLocalFile::Missing
     );
 }
 
@@ -328,7 +322,7 @@ async fn inspect_local_file_short_circuits_probes_for_overwrite_complete_missing
     // 1. force_overwrite = true makes zero filesystem probes.
     let overwrite_fs = MockFileSystem::new();
     let local = inspect_local_file(&overwrite_fs, &target, 1_000, true).await;
-    assert_eq!(local.status(), FileStatus::Missing);
+    assert_eq!(local, InspectedLocalFile::Missing);
     assert!(overwrite_fs.exists_calls().is_empty());
     assert!(overwrite_fs.size_calls().is_empty());
     assert!(overwrite_fs.fingerprint_calls().is_empty());
@@ -337,7 +331,7 @@ async fn inspect_local_file_short_circuits_probes_for_overwrite_complete_missing
     let complete_fs = MockFileSystem::new();
     complete_fs.add_file("movie.mkv", 1_000);
     let local = inspect_local_file(&complete_fs, &target, 1_000, false).await;
-    assert_eq!(local.status(), FileStatus::Complete);
+    assert_eq!(local, InspectedLocalFile::Complete);
     assert_eq!(complete_fs.size_calls().len(), 1);
     assert!(complete_fs.fingerprint_calls().is_empty());
     assert!(complete_fs.exists_calls().is_empty());
@@ -345,7 +339,7 @@ async fn inspect_local_file_short_circuits_probes_for_overwrite_complete_missing
     // 3. Missing final and part file performs zero sidecar existence probes.
     let missing_fs = MockFileSystem::new();
     let local = inspect_local_file(&missing_fs, &target, 1_000, false).await;
-    assert_eq!(local.status(), FileStatus::Missing);
+    assert_eq!(local, InspectedLocalFile::Missing);
     assert!(missing_fs.exists_calls().is_empty());
 
     // 4. Partial file with primary part fingerprint skips redundant part file_size probes.

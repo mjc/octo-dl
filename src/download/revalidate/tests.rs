@@ -1,13 +1,76 @@
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
-use super::super::resume_validation::ResumeReuseSource;
-use super::super::sidecar_store::{
+use super::super::sidecar::{
     ResumeSidecar, VerifiedChunkRecord, VerifiedChunks, save_sidecar_atomic,
 };
 use super::super::test_support::*;
 use super::super::verify::REVALIDATION_BUFFER_BYTES;
 use super::*;
 use crate::fs::{FileSystem, TokioFileSystem};
+
+struct TestSidecarInput<'a> {
+    boundaries: &'a [mega::MegaChunk],
+    part_path: &'a Path,
+    sidecar: &'a ResumeSidecar,
+    expected_condensed_mac: [u8; 8],
+    progress: Option<(&'a str, &'a dyn DownloadProgress)>,
+}
+
+fn sidecar_validation_input<'a>(
+    boundaries: &'a [mega::MegaChunk],
+    part_path: &'a Path,
+    sidecar: &'a ResumeSidecar,
+    progress: Option<(&'a str, &'a dyn DownloadProgress)>,
+) -> TestSidecarInput<'a> {
+    sidecar_validation_input_with_expected(
+        boundaries,
+        part_path,
+        sidecar,
+        sidecar.expected_condensed_mac,
+        progress,
+    )
+}
+
+fn sidecar_validation_input_with_expected<'a>(
+    boundaries: &'a [mega::MegaChunk],
+    part_path: &'a Path,
+    sidecar: &'a ResumeSidecar,
+    expected_condensed_mac: [u8; 8],
+    progress: Option<(&'a str, &'a dyn DownloadProgress)>,
+) -> TestSidecarInput<'a> {
+    TestSidecarInput {
+        boundaries,
+        part_path,
+        sidecar,
+        expected_condensed_mac,
+        progress,
+    }
+}
+
+impl<F: FileSystem> Downloader<F> {
+    async fn revalidate_sidecar_for_test(
+        &self,
+        input: TestSidecarInput<'_>,
+        cancellation_token: Option<&CancellationToken>,
+    ) -> Result<ResumeValidation> {
+        let part_file = tokio::fs::File::open(input.part_path).await.ok();
+        self.revalidate_sidecar_chunks(
+            input.boundaries,
+            input.part_path,
+            part_file.as_ref(),
+            input.sidecar,
+            input.sidecar.file_size,
+            input.expected_condensed_mac,
+            &TEST_AES_KEY,
+            &TEST_AES_IV,
+            input.progress,
+            FastTrustProgress::Emit,
+            cancellation_token,
+        )
+        .await
+    }
+}
 
 #[tokio::test]
 async fn revalidate_sidecar_without_part_fingerprint_recomputes_from_part() {
@@ -24,7 +87,7 @@ async fn revalidate_sidecar_without_part_fingerprint_recomputes_from_part() {
     let sidecar = sidecar_for_chunk(file_size, expected, first.index, mac);
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -54,7 +117,7 @@ async fn revalidate_sidecar_trusts_matching_part_fingerprint_without_reread() {
     fs.add_fingerprint(&part, fingerprint);
 
     let validation = mock_downloader(fs)
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -81,7 +144,7 @@ async fn revalidate_sidecar_rejects_incomplete_fingerprint_without_disk_match() 
     fs.add_fingerprint(&part, fingerprint);
 
     let validation = mock_downloader(fs)
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -112,7 +175,7 @@ async fn revalidate_sidecar_recomputes_old_fingerprint_chunk_from_part() {
     }
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -125,7 +188,6 @@ async fn revalidate_sidecar_recomputes_old_fingerprint_chunk_from_part() {
         validation.trusted_chunks[usize_from_u32(first.index)],
         Some(mac)
     );
-    assert_eq!(validation.source, Some(ResumeReuseSource::Sidecar));
 }
 
 #[tokio::test]
@@ -148,7 +210,7 @@ async fn revalidate_sidecar_recomputes_chunk_index_at_its_offset() {
     }
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -198,7 +260,7 @@ async fn revalidate_sidecar_trusts_matching_fingerprint_even_with_low_allocation
     fs.add_fingerprint(&part, fingerprint);
 
     let validation = mock_downloader(fs)
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -242,7 +304,7 @@ async fn revalidate_sidecar_rejects_multiple_chunks_with_incomplete_fingerprint(
     fs.add_fingerprint(&part, fingerprint_with_allocated_bytes(file_size, Some(1)));
 
     let validation = mock_downloader(fs)
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -274,7 +336,7 @@ async fn revalidate_sidecar_rejects_matching_allocation_when_device_changes() {
     fs.add_fingerprint(&part, actual);
 
     let validation = mock_downloader(fs)
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -301,7 +363,7 @@ async fn revalidate_sidecar_trusts_matching_fingerprint_with_sufficient_allocati
     fs.add_fingerprint(&part, fingerprint);
 
     let validation = mock_downloader(fs)
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -329,7 +391,7 @@ async fn revalidate_sidecar_reports_progress_for_fast_trusted_bytes() {
     let progress = RecordingProgress::default();
 
     let validation = mock_downloader(fs)
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, Some(("file.bin", &progress))),
             None,
         )
@@ -377,7 +439,7 @@ async fn revalidate_sidecar_reports_progress_for_disk_revalidation_reads() {
     let progress = RecordingProgress::default();
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, Some(("file.bin", &progress))),
             None,
         )
@@ -429,7 +491,7 @@ async fn revalidate_sidecar_disk_revalidation_honors_cancellation() {
     };
 
     let err = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, Some(("file.bin", &progress))),
             Some(&token),
         )
@@ -464,7 +526,7 @@ async fn revalidate_sidecar_trusts_nothing_when_part_fingerprint_is_stale() {
     sidecar.part_fingerprint = stale_fingerprint;
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -506,7 +568,7 @@ async fn revalidate_sidecar_trusts_nothing_when_allocated_bytes_hint_is_stale() 
     sidecar.part_fingerprint = Some(stale_fingerprint);
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -545,7 +607,7 @@ async fn revalidate_sidecar_trusts_nothing_when_modified_time_hint_is_stale() {
     sidecar.part_fingerprint = Some(stale_fingerprint);
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -579,7 +641,7 @@ async fn revalidate_sidecar_recomputes_when_later_writes_stale_fingerprint() {
     tokio::fs::write(&part, &data).await.unwrap();
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -612,7 +674,7 @@ async fn revalidate_sidecar_trusts_when_only_modified_time_changes() {
     sidecar.part_fingerprint = Some(stale_fingerprint);
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -648,7 +710,7 @@ async fn revalidate_sidecar_trusts_when_only_allocated_bytes_change() {
     sidecar.part_fingerprint = Some(stale_fingerprint);
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -682,7 +744,7 @@ async fn revalidate_sidecar_revalidates_when_only_modified_time_changes() {
     let progress = RecordingProgress::default();
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, Some(("file.bin", &progress))),
             None,
         )
@@ -738,7 +800,7 @@ async fn revalidate_sidecar_revalidates_when_only_allocated_bytes_change() {
     let progress = RecordingProgress::default();
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, Some(("file.bin", &progress))),
             None,
         )
@@ -795,7 +857,7 @@ async fn revalidate_sidecar_revalidates_when_modified_time_and_allocated_bytes_c
     let progress = RecordingProgress::default();
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, Some(("file.bin", &progress))),
             None,
         )
@@ -849,7 +911,7 @@ async fn revalidate_sidecar_disk_validates_when_saved_fingerprint_lacks_device_a
     let progress = RecordingProgress::default();
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, Some(("file.bin", &progress))),
             None,
         )
@@ -919,7 +981,7 @@ async fn revalidate_sidecar_with_matching_fingerprint_keeps_first_duplicate_chun
     fs.add_fingerprint(&part, fingerprint);
 
     let validation = mock_downloader(fs)
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -944,7 +1006,7 @@ async fn revalidate_sidecar_rejects_bad_chunk_mac() {
     let sidecar = sidecar_for_chunk(file_size, expected, 0, [1u8; 16]);
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -976,7 +1038,7 @@ async fn revalidate_sidecar_rejects_short_part_file() {
         .unwrap();
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -1000,7 +1062,7 @@ async fn revalidate_sidecar_rejects_stale_metadata() {
     let sidecar = sidecar_for_chunk(file_size, [0u8; 8], 0, [1u8; 16]);
 
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &sidecar, None),
             None,
         )
@@ -1043,7 +1105,7 @@ async fn stale_sidecar_without_matching_metadata_trusts_nothing() {
     .unwrap();
     let loaded_sidecar = load_sidecar(&sidecar).await.unwrap();
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input_with_expected(
                 &boundaries,
                 &part,
@@ -1092,7 +1154,7 @@ async fn legacy_v1_sidecar_trusts_nothing() {
 
     assert!(load_sidecar(&sidecar).await.is_none());
     let validation = tokio_downloader()
-        .revalidate_sidecar_chunks(
+        .revalidate_sidecar_for_test(
             sidecar_validation_input(&boundaries, &part, &v1_sidecar, None),
             None,
         )
@@ -1103,4 +1165,288 @@ async fn legacy_v1_sidecar_trusts_nothing() {
     assert_eq!(validation.trusted_count, 0);
     assert_eq!(validation.trusted_bytes, 0);
     assert!(validation.trusted_chunks.iter().all(Option::is_none));
+}
+
+#[tokio::test]
+async fn revalidate_candidates_from_open_file_reads_open_fd_and_emits_live_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let part_path = dir.path().join("open.part");
+    let file_size = 300_000_u64;
+    let mut data = test_incompressible_plaintext(usize_from_u64(file_size));
+    let boundaries = mega::mega_chunk_boundaries(file_size);
+    let first = boundaries[0];
+    let second = boundaries[1];
+    let first_mac =
+        mega::compute_mega_chunk_mac(chunk_data(&data, &first), &TEST_AES_KEY, &TEST_AES_IV);
+    let wrong_second_mac = [0xee; 16];
+    data[usize_from_u64(second.offset)] ^= 0xff;
+    tokio::fs::write(&part_path, &data).await.unwrap();
+
+    let fs = TokioFileSystem::new();
+    let open_file = fs.open_part_file_for_resume(&part_path).await.unwrap();
+    // Replace the directory entry after opening to verify validation reads from the open FD.
+    tokio::fs::remove_file(&part_path).await.unwrap();
+    tokio::fs::write(&part_path, vec![0xaa; usize_from_u64(file_size)])
+        .await
+        .unwrap();
+
+    let progress = RecordingProgress::default();
+    let validation = revalidate_candidates_from_open_file(
+        &part_path,
+        &open_file,
+        &TEST_AES_KEY,
+        &TEST_AES_IV,
+        vec![
+            TrustedResumeChunkCandidate {
+                index: usize_from_u32(first.index),
+                boundary: first,
+                expected_mac: first_mac,
+            },
+            TrustedResumeChunkCandidate {
+                index: usize_from_u32(second.index),
+                boundary: second,
+                expected_mac: wrong_second_mac,
+            },
+        ],
+        ResumeValidation {
+            sidecar_loaded: true,
+            ..ResumeValidation::empty(boundaries.len())
+        },
+        file_size,
+        Some(file_size),
+        Some(("open.part", &progress)),
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(validation.trusted_count, 1);
+    assert_eq!(validation.trusted_bytes, first.length);
+    assert_eq!(
+        validation.trusted_chunks[usize_from_u32(first.index)],
+        Some(first_mac)
+    );
+    assert_eq!(
+        validation.trusted_chunks[usize_from_u32(second.index)],
+        None
+    );
+    assert_eq!(progress.validation_starts.load(Ordering::SeqCst), 1);
+    assert_eq!(progress.total.load(Ordering::SeqCst), file_size);
+    assert_eq!(progress.network.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn revalidate_candidates_from_open_file_cancels_mid_loop() {
+    struct CancelOnFirstBlockProgress {
+        token: CancellationToken,
+        observed_bytes: std::sync::atomic::AtomicU64,
+    }
+
+    impl DownloadProgress for CancelOnFirstBlockProgress {
+        fn on_resume_validation_chunk(&self, _name: &str, bytes_delta: u64) {
+            self.observed_bytes.fetch_add(bytes_delta, Ordering::SeqCst);
+            self.token.cancel();
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let part_path = dir.path().join("cancel.part");
+    let file_size = 524_288_u64;
+    let data = test_incompressible_plaintext(usize_from_u64(file_size));
+    tokio::fs::write(&part_path, &data).await.unwrap();
+    let fs = TokioFileSystem::new();
+    let open_file = fs.open_part_file_for_resume(&part_path).await.unwrap();
+
+    let boundaries = mega::mega_chunk_boundaries(file_size);
+    let candidates = boundaries
+        .iter()
+        .map(|boundary| TrustedResumeChunkCandidate {
+            index: usize_from_u32(boundary.index),
+            boundary: *boundary,
+            expected_mac: mega::compute_mega_chunk_mac(
+                chunk_data(&data, boundary),
+                &TEST_AES_KEY,
+                &TEST_AES_IV,
+            ),
+        })
+        .collect::<Vec<_>>();
+    let token = CancellationToken::new();
+    let progress = CancelOnFirstBlockProgress {
+        token: token.clone(),
+        observed_bytes: std::sync::atomic::AtomicU64::new(0),
+    };
+
+    let error = revalidate_candidates_from_open_file(
+        &part_path,
+        &open_file,
+        &TEST_AES_KEY,
+        &TEST_AES_IV,
+        candidates,
+        ResumeValidation {
+            sidecar_loaded: true,
+            ..ResumeValidation::empty(boundaries.len())
+        },
+        file_size,
+        Some(file_size),
+        Some(("cancel.part", &progress)),
+        Some(&token),
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(error, Error::Cancelled));
+    let observed = progress.observed_bytes.load(Ordering::SeqCst);
+    assert!(observed > 0);
+    assert!(observed < file_size);
+}
+
+mod validation_property_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn matching_fingerprint(
+        len: u64,
+        modified_ns: u128,
+        allocated_bytes: Option<u64>,
+    ) -> FileFingerprint {
+        FileFingerprint {
+            len,
+            modified_ns,
+            allocated_bytes,
+            dev: Some(7),
+            ino: Some(11),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn resume_validation_progress_stays_silent_before_threshold(secs in 0u64..30) {
+            let start = Instant::now();
+            prop_assert!(!should_emit_resume_validation_progress(
+                start,
+                start + Duration::from_secs(secs),
+            ));
+        }
+
+        #[test]
+        fn resume_validation_progress_emits_at_or_after_threshold(secs in 30u64..300) {
+            let start = Instant::now();
+            prop_assert!(should_emit_resume_validation_progress(
+                start,
+                start + Duration::from_secs(secs),
+            ));
+        }
+
+        #[test]
+        fn resume_fingerprint_matches_handles_optional_fields_and_rejects_mismatches(
+            len in any::<u64>(),
+            modified_ns in 1u128..u128::MAX,
+            delta in 1u64..1024,
+        ) {
+            let expected_no_alloc = matching_fingerprint(len, 123, None);
+            prop_assert!(resume_fingerprint_matches(
+                expected_no_alloc,
+                matching_fingerprint(len, 123, Some(512)),
+            ));
+
+            let expected_zero_mtime = matching_fingerprint(len, 0, Some(512));
+            prop_assert!(resume_fingerprint_matches(
+                expected_zero_mtime,
+                matching_fingerprint(len, modified_ns, Some(512)),
+            ));
+
+            let expected = matching_fingerprint(len, modified_ns, Some(512));
+            let mut wrong_mtime = expected;
+            wrong_mtime.modified_ns = wrong_mtime.modified_ns.wrapping_add(u128::from(delta));
+            prop_assert!(!resume_fingerprint_matches(expected, wrong_mtime));
+
+            let mut wrong_len = expected;
+            wrong_len.len = wrong_len.len.wrapping_add(delta);
+            prop_assert!(!resume_fingerprint_matches(expected, wrong_len));
+
+            let mut wrong_alloc = expected;
+            wrong_alloc.allocated_bytes = Some(512u64.wrapping_add(delta));
+            prop_assert!(!resume_fingerprint_matches(expected, wrong_alloc));
+
+            let mut wrong_dev = expected;
+            wrong_dev.dev = Some(7u64.wrapping_add(delta));
+            prop_assert!(!resume_fingerprint_matches(expected, wrong_dev));
+
+            let mut wrong_ino = expected;
+            wrong_ino.ino = Some(11u64.wrapping_add(delta));
+            prop_assert!(!resume_fingerprint_matches(expected, wrong_ino));
+        }
+
+        #[test]
+        fn trust_resume_candidate_counts_each_chunk_once(
+            chunk_count in 1usize..16,
+            candidates in proptest::collection::vec((0usize..32, 0u64..1_000_001, any::<[u8; 16]>()), 0..32),
+        ) {
+            let mut validation = ResumeValidation::empty(chunk_count);
+            let mut expected_chunks = vec![None; chunk_count];
+            let mut expected_count = 0usize;
+            let mut expected_bytes = 0u64;
+
+            for (raw_index, length, expected_mac) in candidates {
+                let index = raw_index % chunk_count;
+                let changed = if expected_chunks[index].is_none() {
+                    expected_chunks[index] = Some(expected_mac);
+                    expected_count = expected_count.saturating_add(1);
+                    expected_bytes = expected_bytes.saturating_add(length);
+                    true
+                } else {
+                    false
+                };
+
+                prop_assert_eq!(
+                    validation.trust_candidate(TrustedResumeChunkCandidate {
+                        index,
+                        boundary: mega::MegaChunk {
+                            index: u32::try_from(index).unwrap(),
+                            offset: 0,
+                            length,
+                        },
+                        expected_mac,
+                    }),
+                    changed
+                );
+            }
+
+            prop_assert_eq!(validation.trusted_chunks, expected_chunks);
+            prop_assert_eq!(validation.trusted_count, expected_count);
+            prop_assert_eq!(validation.trusted_bytes, expected_bytes);
+            prop_assert!(!validation.sidecar_loaded);
+        }
+
+        #[test]
+        fn resume_validation_percent_clamps_checked_bytes(
+            checked_bytes in any::<u64>(),
+            total_bytes in 1u64..u64::MAX,
+        ) {
+            let expected = u64::try_from(
+                (u128::from(checked_bytes.min(total_bytes)) * 100) / u128::from(total_bytes),
+            )
+            .unwrap();
+            prop_assert_eq!(resume_validation_percent(checked_bytes, total_bytes), expected);
+            prop_assert_eq!(resume_validation_percent(checked_bytes, 0), 0);
+        }
+    }
+
+    #[test]
+    fn trust_resume_candidate_rejects_out_of_range_indexes() {
+        let mut validation = ResumeValidation::empty(1);
+
+        assert!(!validation.trust_candidate(TrustedResumeChunkCandidate {
+            index: 1,
+            boundary: mega::MegaChunk {
+                index: 1,
+                offset: 0,
+                length: 99,
+            },
+            expected_mac: [7_u8; 16],
+        }));
+        assert_eq!(validation.trusted_chunks, vec![None]);
+        assert_eq!(validation.trusted_count, 0);
+        assert_eq!(validation.trusted_bytes, 0);
+    }
 }

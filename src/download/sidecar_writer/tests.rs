@@ -1,10 +1,11 @@
-use super::super::sidecar_store::{VerifiedChunkRecord, load_sidecar};
+use super::super::sidecar::{VerifiedChunkRecord, VerifiedChunks, load_sidecar, sidecar_tmp_path};
 use crate::download::test_support::sidecar_for_chunk;
 use crate::download::{part_path, sidecar_path};
 use crate::fs::{FileFingerprint, FileSystem, TokioFileSystem};
+use proptest::prelude::*;
 
 use super::{
-    LazySidecarWriter, ResumeSidecar, SidecarFailurePoint, SidecarGeneration,
+    LazySidecarWriter, ResumeSidecar, ResumeTracker, SidecarFailurePoint, SidecarGeneration,
     SidecarWriterShutdown, fingerprint_part_sync,
 };
 
@@ -186,7 +187,7 @@ async fn sidecar_writer_rejects_preexisting_temp_symlink() {
 
     let dir = tempfile::tempdir().unwrap();
     let sidecar_path = dir.path().join("file.bin.part.postcard");
-    let temp_path = super::super::sidecar_store::sidecar_tmp_path(&sidecar_path);
+    let temp_path = sidecar_tmp_path(&sidecar_path);
     let target_path = dir.path().join("target");
     let part_path = dir.path().join("file.bin.part");
     let snapshot = sidecar_for_chunk(42, [9u8; 8], 0, [1u8; 16]);
@@ -266,4 +267,52 @@ async fn sidecar_publication_failures_are_reported_and_restart_can_persist() {
             "{failpoint:?}"
         );
     }
+}
+
+fn expected_verified_chunks(chunk_macs: &[Option<[u8; 16]>]) -> VerifiedChunks {
+    chunk_macs
+        .iter()
+        .enumerate()
+        .filter_map(|(index, mac)| {
+            mac.map(|mac| VerifiedChunkRecord {
+                index: u32::try_from(index).unwrap(),
+                mac,
+            })
+        })
+        .collect()
+}
+
+proptest! {
+    #[test]
+    fn resume_tracker_snapshot_matches_latest_verified_state(
+        initial in proptest::collection::vec(proptest::option::of(any::<[u8; 16]>()), 0..16),
+        updates in proptest::collection::vec((0usize..32, any::<[u8; 16]>()), 0..32),
+    ) {
+        let mut tracker = ResumeTracker::new(300_000, [9_u8; 8], &initial);
+        let mut expected = initial;
+
+        for (raw_index, mac) in updates {
+            let changed = expected.get_mut(raw_index).is_some_and(|slot| {
+                let changed = slot.as_ref() != Some(&mac);
+                if changed {
+                    *slot = Some(mac);
+                }
+                changed
+            });
+            prop_assert_eq!(tracker.mark_verified(u32::try_from(raw_index).unwrap(), mac), changed);
+        }
+
+        let snapshot = tracker.snapshot();
+        prop_assert_eq!(snapshot.file_size, 300_000);
+        prop_assert_eq!(snapshot.expected_condensed_mac, [9_u8; 8]);
+        prop_assert_eq!(snapshot.verified_chunks, expected_verified_chunks(&expected));
+    }
+}
+
+#[test]
+fn resume_tracker_rejects_out_of_range_chunk_indexes() {
+    let mut tracker = ResumeTracker::new(300_000, [9_u8; 8], &[None; 2]);
+
+    assert!(!tracker.mark_verified(5, [1_u8; 16]));
+    assert!(tracker.snapshot().verified_chunks.is_empty());
 }

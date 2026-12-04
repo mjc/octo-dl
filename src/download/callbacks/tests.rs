@@ -1,14 +1,11 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
-use super::super::sidecar_store::load_sidecar;
+use super::super::sidecar::load_sidecar;
 use super::super::sidecar_writer::wait_for_persist_event;
-use super::super::test_support::RecordingProgress;
 use super::{
-    ChunkVerifiedState, DownloadCallbackState, DownloadProgress, LazySidecarWriter, NoProgress,
-    ProgressCallbackState, ResumeTracker, ResumeValidationStatusProgress, SidecarWriterShutdown,
+    ChunkVerifiedState, DownloadCallbackState, LazySidecarWriter, NoProgress,
+    ProgressCallbackState, ResumeTracker, SidecarWriterShutdown,
 };
-use crate::core::ProgressDelta;
 use crate::download::{part_path, sidecar_path};
 
 #[test]
@@ -31,21 +28,6 @@ fn download_callbacks_request_durable_chunk_syncs() {
     assert!(mega::ParallelDownloadCallbacks::tracks_chunk_verification(
         &callbacks
     ));
-}
-
-#[test]
-fn resume_validation_status_progress_suppresses_regular_progress() {
-    let progress = RecordingProgress::default();
-    let wrapper = ResumeValidationStatusProgress::new(&progress);
-
-    wrapper.on_progress("file.bin", ProgressDelta::local(64));
-    wrapper.on_resume_validation_start("file.bin");
-    wrapper.on_resume_validation_progress("file.bin", 25, 100);
-
-    assert_eq!(progress.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(progress.validation_starts.load(Ordering::SeqCst), 1);
-    assert_eq!(progress.validation_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(progress.validation_checked.load(Ordering::SeqCst), 25);
 }
 
 #[tokio::test]

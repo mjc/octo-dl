@@ -11,8 +11,9 @@ use crate::core::ProgressDelta;
 use crate::fake_mega::{FakeMegaFixture, FakeMegaServer, create_fake_mega_fixture};
 use crate::fs::{FileFingerprint, FileSystem, TokioFileSystem};
 
-use super::resume_validation::{CURRENT_RESUME_SIDECAR_VERSION, SidecarValidationInput};
-use super::sidecar_store::{ResumeSidecar, VerifiedChunkRecord, VerifiedChunks};
+use super::sidecar::{
+    CURRENT_RESUME_SIDECAR_VERSION, ResumeSidecar, VerifiedChunkRecord, VerifiedChunks,
+};
 use super::*;
 
 pub(super) static TEST_AES_KEY: [u8; 16] = [7u8; 16];
@@ -20,7 +21,6 @@ pub(super) static TEST_AES_IV: [u8; 8] = [3u8; 8];
 
 pub(super) struct MockFileSystem {
     files: Mutex<HashMap<PathBuf, u64>>,
-    file_bytes: Mutex<HashMap<PathBuf, Vec<u8>>>,
     fingerprints: Mutex<HashMap<PathBuf, FileFingerprint>>,
     exists_calls: Mutex<Vec<PathBuf>>,
     size_calls: Mutex<Vec<PathBuf>>,
@@ -28,7 +28,6 @@ pub(super) struct MockFileSystem {
     directory_sync_error: Mutex<Option<String>>,
     open_file_sync_error: Mutex<Option<String>>,
     open_file_sync_calls: std::sync::atomic::AtomicUsize,
-    path_sync_calls: std::sync::atomic::AtomicUsize,
     rename_calls: std::sync::atomic::AtomicUsize,
 }
 
@@ -36,7 +35,6 @@ impl MockFileSystem {
     pub(super) fn new() -> Self {
         Self {
             files: Mutex::new(HashMap::new()),
-            file_bytes: Mutex::new(HashMap::new()),
             fingerprints: Mutex::new(HashMap::new()),
             exists_calls: Mutex::new(Vec::new()),
             size_calls: Mutex::new(Vec::new()),
@@ -44,22 +42,12 @@ impl MockFileSystem {
             directory_sync_error: Mutex::new(None),
             open_file_sync_error: Mutex::new(None),
             open_file_sync_calls: std::sync::atomic::AtomicUsize::new(0),
-            path_sync_calls: std::sync::atomic::AtomicUsize::new(0),
             rename_calls: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
     pub(super) fn add_file(&self, path: impl Into<PathBuf>, size: u64) {
         self.files.lock().unwrap().insert(path.into(), size);
-    }
-
-    pub(super) fn add_bytes(&self, path: impl Into<PathBuf>, bytes: Vec<u8>) {
-        let path = path.into();
-        self.files
-            .lock()
-            .unwrap()
-            .insert(path.clone(), u64::try_from(bytes.len()).unwrap());
-        self.file_bytes.lock().unwrap().insert(path, bytes);
     }
 
     pub(super) fn add_fingerprint(&self, path: impl Into<PathBuf>, fingerprint: FileFingerprint) {
@@ -104,11 +92,6 @@ impl MockFileSystem {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    pub(super) fn path_sync_call_count(&self) -> usize {
-        self.path_sync_calls
-            .load(std::sync::atomic::Ordering::SeqCst)
-    }
-
     pub(super) fn rename_call_count(&self) -> usize {
         self.rename_calls.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -148,47 +131,6 @@ impl FileSystem for MockFileSystem {
         std::future::ready(Ok(()))
     }
 
-    fn create_file(
-        &self,
-        _path: &Path,
-        _size: u64,
-    ) -> impl Future<Output = io::Result<tokio::fs::File>> + Send {
-        std::future::ready(Err(io::Error::new(io::ErrorKind::Unsupported, "mock")))
-    }
-
-    fn open_part_file(
-        &self,
-        _path: &Path,
-        _size: u64,
-        _preserve_existing: bool,
-    ) -> impl Future<Output = io::Result<tokio::fs::File>> + Send {
-        std::future::ready(Err(io::Error::new(io::ErrorKind::Unsupported, "mock")))
-    }
-
-    fn read_exact_at(
-        &self,
-        path: &Path,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> impl Future<Output = io::Result<()>> + Send {
-        let result = (|| {
-            let Some(bytes) = self.file_bytes.lock().unwrap().get(path).cloned() else {
-                return Err(io::Error::new(io::ErrorKind::NotFound, "mock"));
-            };
-            let start = usize::try_from(offset)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "mock"))?;
-            let end = start
-                .checked_add(buf.len())
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "mock"))?;
-            let Some(slice) = bytes.get(start..end) else {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "mock"));
-            };
-            buf.copy_from_slice(slice);
-            Ok(())
-        })();
-        std::future::ready(result)
-    }
-
     fn rename_file(&self, _from: &Path, _to: &Path) -> impl Future<Output = io::Result<()>> + Send {
         self.rename_calls
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -203,12 +145,6 @@ impl FileSystem for MockFileSystem {
                 .as_ref()
                 .map_or(Ok(()), |message| Err(io::Error::other(message.clone()))),
         )
-    }
-
-    fn sync_file(&self, _path: &Path) -> impl Future<Output = io::Result<()>> + Send {
-        self.path_sync_calls
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        std::future::ready(Ok(()))
     }
 
     fn sync_open_file(
@@ -251,41 +187,6 @@ pub(super) fn tokio_downloader() -> Downloader<TokioFileSystem> {
     let http = mega::http_client_builder().unwrap().build().unwrap();
     let client = mega::Client::builder().build(http).unwrap();
     Downloader::new(client, DownloadConfig::default())
-}
-
-pub(super) fn sidecar_validation_input<'a>(
-    boundaries: &'a [mega::MegaChunk],
-    part_path: &'a Path,
-    sidecar: &'a ResumeSidecar,
-    progress: Option<(&'a str, &'a dyn DownloadProgress)>,
-) -> SidecarValidationInput<'a> {
-    sidecar_validation_input_with_expected(
-        boundaries,
-        part_path,
-        sidecar,
-        sidecar.expected_condensed_mac,
-        progress,
-    )
-}
-
-pub(super) fn sidecar_validation_input_with_expected<'a>(
-    boundaries: &'a [mega::MegaChunk],
-    part_path: &'a Path,
-    sidecar: &'a ResumeSidecar,
-    expected_condensed_mac: [u8; 8],
-    progress: Option<(&'a str, &'a dyn DownloadProgress)>,
-) -> SidecarValidationInput<'a> {
-    SidecarValidationInput {
-        boundaries,
-        part_path,
-        part_file: None,
-        sidecar,
-        file_size: sidecar.file_size,
-        expected_condensed_mac,
-        aes_key: &TEST_AES_KEY,
-        aes_iv: &TEST_AES_IV,
-        progress,
-    }
 }
 
 pub(super) struct TestDownloadPaths {
@@ -339,14 +240,11 @@ impl FakeMegaDownloadHarness {
         use_output_dir_as_root: bool,
     ) -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let fixture_dir = temp.path().join("fixture");
         let output_dir = temp.path().join("output");
         if use_output_dir_as_root {
             config.path = Some(crate::NonEmptyPath::new(output_dir.to_string_lossy()).unwrap());
         }
-        let fixture = create_fake_mega_fixture(&fixture_dir, "payload.bin", file_size, seed)
-            .await
-            .unwrap();
+        let fixture = create_fake_mega_fixture("payload.bin", file_size, seed).unwrap();
         let server = FakeMegaServer::spawn(fixture, 1).unwrap();
         let client = mega::Client::builder()
             .origin(server.origin().clone())

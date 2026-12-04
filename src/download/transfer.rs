@@ -1,36 +1,310 @@
 use std::future::Future;
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
+use crate::config::DownloadConfig;
+use crate::error::{Error, Result};
 use crate::fs::FileSystem;
-use crate::stats::FileStats;
+use crate::stats::{DownloadStatsTracker, FileStats};
 
-use super::callbacks::DownloadProgress;
+use super::callbacks::{
+    ChunkVerifiedState, DownloadCallbackState, DownloadProgress, ProgressCallbackState,
+};
 use super::downloader::Downloader;
-use super::finalize::DownloadFinishContext;
+use super::path::ResolvedOutputTarget;
+use super::revalidate::{FastTrustProgress, ResumeValidation};
+use super::sidecar::delete_sidecar;
+use super::sidecar_writer::{LazySidecarWriter, ResumeTracker, SidecarWriterShutdown};
+use super::verify::expected_mac;
 
-async fn await_download_or_cancel<T, F>(
-    download: F,
-    token: CancellationToken,
-) -> crate::error::Result<T>
-where
-    F: Future<Output = Result<T, mega::Error>>,
-{
-    tokio::select! {
-        result = download => result.map_err(crate::error::Error::Mega),
-        () = token.cancelled() => Err(crate::error::Error::Cancelled),
+struct OwnedValidatedResume {
+    part_file: tokio::fs::File,
+    callback_state: Arc<DownloadCallbackState>,
+    trusted_for_download: Arc<[Option<[u8; 16]>]>,
+    trusted_bytes: u64,
+}
+
+impl OwnedValidatedResume {
+    async fn prepare_for_transfer(mut self, file_size: u64) -> io::Result<Self> {
+        if self.trusted_bytes == 0 {
+            self.part_file.set_len(0).await?;
+        }
+        self.part_file.set_len(file_size).await?;
+        tokio::io::AsyncSeekExt::seek(&mut self.part_file, io::SeekFrom::Start(0)).await?;
+        Ok(self)
     }
 }
 
+struct DownloadFinishContext<'a, 'b> {
+    node: &'a mega::Node,
+    target: &'a ResolvedOutputTarget<'b>,
+    part_file: &'a tokio::fs::File,
+    reused_bytes: u64,
+    stats: &'a DownloadStatsTracker,
+    chunk_verified: &'a ChunkVerifiedState,
+    progress: &'a dyn DownloadProgress,
+}
+
+async fn await_download_or_cancel<T, F>(download: F, token: CancellationToken) -> Result<T>
+where
+    F: Future<Output = std::result::Result<T, mega::Error>>,
+{
+    tokio::select! {
+        result = download => result.map_err(Error::Mega),
+        () = token.cancelled() => Err(Error::Cancelled),
+    }
+}
+
+async fn finish_sidecar_writer_warn(
+    chunk_verified: &ChunkVerifiedState,
+    shutdown: SidecarWriterShutdown,
+    context: &str,
+) {
+    if let Err(error) = chunk_verified.finish_sidecar_writer(shutdown).await {
+        log::warn!("{context}: {error}");
+    }
+}
+
+const fn is_condensed_mac_mismatch(error: &Error) -> bool {
+    match error {
+        Error::Mega(mega::Error::CondensedMacMismatch) => true,
+        Error::Mega(_)
+        | Error::Dlc(_)
+        | Error::Io(_)
+        | Error::Download(_)
+        | Error::InvalidSessionSnapshot(_)
+        | Error::Http(_)
+        | Error::Cancelled => false,
+    }
+}
+
+const fn should_delete_resume_state_on_error(config: &DownloadConfig, error: &Error) -> bool {
+    is_condensed_mac_mismatch(error) || (config.cleanup_on_error && !error.is_cancelled())
+}
+
 impl<F: FileSystem> Downloader<F> {
-    /// Ensures the parent directory exists for a file path.
-    async fn ensure_parent_dir(&self, path: &Path) -> crate::error::Result<()> {
+    async fn ensure_parent_dir(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             self.fs.create_dir_all(parent).await?;
         }
         Ok(())
+    }
+
+    async fn prepare_transfer_resume(
+        &self,
+        node: &mega::Node,
+        target: &ResolvedOutputTarget<'_>,
+        progress: &Arc<dyn DownloadProgress>,
+        cancellation_token: Option<&CancellationToken>,
+    ) -> Result<OwnedValidatedResume> {
+        let path = target.logical_path();
+        let part_path = target.part_path();
+        let sidecar_path = target.sidecar_path();
+        let expected_condensed_mac = expected_mac(node)?;
+        let part_file = self.fs.open_part_file_for_resume(part_path).await?;
+        let boundaries = mega::mega_chunk_boundaries(node.size());
+        log::debug!(
+            "Download resume setup for {path}: size={} force_overwrite={} part={} sidecar={} chunks={}",
+            node.size(),
+            self.config.force_overwrite,
+            part_path.display(),
+            sidecar_path.display(),
+            boundaries.len()
+        );
+        let resume_validation = if self.config.force_overwrite {
+            ResumeValidation::empty(boundaries.len())
+        } else {
+            self.revalidate_resume_chunks(
+                node,
+                &boundaries,
+                target,
+                Some(&part_file),
+                expected_condensed_mac,
+                Some((path, progress.as_ref())),
+                FastTrustProgress::Suppress,
+                cancellation_token,
+            )
+            .await?
+        };
+        log::debug!(
+            "Download resume validation for {path}: sidecar_loaded={} trusted_chunks={} trusted_bytes={}",
+            resume_validation.sidecar_loaded,
+            resume_validation.trusted_count,
+            resume_validation.trusted_bytes,
+        );
+        if resume_validation.trusted_count == 0 {
+            let _ = delete_sidecar(sidecar_path).await;
+            if resume_validation.sidecar_loaded {
+                log::debug!("Resume sidecar found for {path}, but no chunks were reusable");
+            }
+        }
+        let trusted_bytes = resume_validation.trusted_bytes;
+        if trusted_bytes > 0 {
+            progress.on_resume_reused(path, resume_validation.trusted_count, trusted_bytes);
+        }
+
+        let resume_tracker = ResumeTracker::new(
+            node.size(),
+            expected_condensed_mac,
+            &resume_validation.trusted_chunks,
+        );
+        let trusted_for_download: Arc<[Option<[u8; 16]>]> = resume_validation.trusted_chunks.into();
+        let callback_state = Arc::new(DownloadCallbackState::new(
+            ProgressCallbackState::new(
+                path.to_string(),
+                node.size().saturating_sub(trusted_bytes),
+                trusted_bytes,
+                Arc::clone(progress),
+            ),
+            ChunkVerifiedState::new(
+                resume_tracker,
+                LazySidecarWriter::new(sidecar_path.to_path_buf(), part_path.to_path_buf())?,
+            ),
+        ));
+
+        Ok(OwnedValidatedResume {
+            part_file,
+            callback_state,
+            trusted_for_download,
+            trusted_bytes,
+        })
+    }
+
+    async fn ensure_part_path_matches_handle(
+        &self,
+        path: &Path,
+        file: &tokio::fs::File,
+    ) -> Result<()> {
+        if self.fs.path_matches_open_file(path, file).await? {
+            Ok(())
+        } else {
+            Err(Error::Io(io::Error::other(format!(
+                "part file path was replaced during download: {}",
+                path.display()
+            ))))
+        }
+    }
+
+    async fn publish_verified_download(&self, ctx: &DownloadFinishContext<'_, '_>) -> Result<()> {
+        let logical_path = ctx.target.logical_path();
+        let direct_path = ctx.target.direct_path();
+        let part_path = ctx.target.part_path();
+        let sidecar_path = ctx.target.sidecar_path();
+        self.ensure_part_path_matches_handle(part_path, ctx.part_file)
+            .await?;
+        self.fs
+            .sync_open_file(ctx.part_file)
+            .await
+            .map_err(|error| {
+                Error::Io(crate::fs::contextualize_io_error(
+                    format!("sync partial file before publish for {logical_path}"),
+                    part_path,
+                    error,
+                ))
+            })?;
+        self.fs.rename_file(part_path, direct_path).await?;
+        // Rename publishes the output path; this sync is the separate
+        // durability acknowledgement required before completion.
+        let output_parent = crate::fs::parent_or_current_dir(direct_path);
+        self.fs
+            .sync_directory(output_parent)
+            .await
+            .map_err(|error| {
+                Error::Io(crate::fs::contextualize_io_error(
+                    format!(
+                        "output rename completed but durability acknowledgement failed for {logical_path}"
+                    ),
+                    output_parent,
+                    error,
+                ))
+            })?;
+        delete_sidecar(sidecar_path).await.map_err(|error| {
+            Error::Io(crate::fs::contextualize_io_error(
+                format!("output {logical_path} is durable, but resume sidecar cleanup failed for"),
+                sidecar_path,
+                error,
+            ))
+        })?;
+        Ok(())
+    }
+
+    async fn finish_verified_download(
+        &self,
+        ctx: DownloadFinishContext<'_, '_>,
+    ) -> Result<FileStats> {
+        let logical_path = ctx.target.logical_path();
+        finish_sidecar_writer_warn(
+            ctx.chunk_verified,
+            SidecarWriterShutdown::Abort,
+            "Resume sidecar writer reported an earlier failure",
+        )
+        .await;
+        self.publish_verified_download(&ctx)
+            .await
+            .inspect_err(|error| ctx.progress.on_error(logical_path, &error.to_string()))?;
+
+        let file_stats = ctx.stats.to_file_stats(ctx.node.size(), ctx.reused_bytes);
+        ctx.progress.on_file_complete(logical_path, &file_stats);
+        Ok(file_stats)
+    }
+
+    async fn finish_download_result(
+        &self,
+        ctx: DownloadFinishContext<'_, '_>,
+        download_result: Result<()>,
+    ) -> Result<FileStats> {
+        let part_path = ctx.target.part_path();
+        let sidecar_path = ctx.target.sidecar_path();
+        let logical_path = ctx.target.logical_path();
+        match download_result {
+            Ok(()) => self.finish_verified_download(ctx).await,
+            Err(e) => {
+                if should_delete_resume_state_on_error(&self.config, &e) {
+                    finish_sidecar_writer_warn(
+                        ctx.chunk_verified,
+                        SidecarWriterShutdown::Abort,
+                        "Failed to stop resume sidecar writer",
+                    )
+                    .await;
+                    let _ = self.fs.remove_file(part_path).await;
+                    if let Err(error) = delete_sidecar(sidecar_path).await {
+                        log::warn!(
+                            "Failed to clean resume sidecar after download failure: {error}"
+                        );
+                    }
+                } else {
+                    match self.fs.sync_open_file(ctx.part_file).await {
+                        Ok(()) => {
+                            finish_sidecar_writer_warn(
+                                ctx.chunk_verified,
+                                SidecarWriterShutdown::Flush,
+                                "Failed to flush resume sidecar after download failure",
+                            )
+                            .await;
+                        }
+                        Err(sync_err) => {
+                            finish_sidecar_writer_warn(
+                                ctx.chunk_verified,
+                                SidecarWriterShutdown::Abort,
+                                "Failed to stop resume sidecar writer",
+                            )
+                            .await;
+                            log::warn!(
+                                "Failed to sync partial file {} before saving resume sidecar: {sync_err}",
+                                part_path.display()
+                            );
+                        }
+                    }
+                }
+                if !e.is_cancelled() {
+                    ctx.progress.on_error(logical_path, &e.to_string());
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Downloads a single file using atomic `.part` file semantics.
@@ -54,7 +328,7 @@ impl<F: FileSystem> Downloader<F> {
         path: &str,
         progress: &Arc<dyn DownloadProgress>,
         cancellation_token: Option<CancellationToken>,
-    ) -> crate::error::Result<FileStats> {
+    ) -> Result<FileStats> {
         // A configured root makes the caller's output name a relative,
         // trusted path. With no configured root, preserve the historical
         // direct-path API for library callers.
@@ -74,7 +348,7 @@ impl<F: FileSystem> Downloader<F> {
             .await?;
 
         let prepared = prepared.prepare_for_transfer(node.size()).await?;
-        let super::transfer_prepare::OwnedValidatedResume {
+        let OwnedValidatedResume {
             part_file,
             callback_state,
             trusted_for_download,
@@ -95,7 +369,7 @@ impl<F: FileSystem> Downloader<F> {
             );
         let download_result = match cancellation_token {
             Some(token) => await_download_or_cancel(download_fut, token).await,
-            None => download_fut.await.map_err(crate::error::Error::Mega),
+            None => download_fut.await.map_err(Error::Mega),
         };
         let result = self
             .finish_download_result(
@@ -116,5 +390,9 @@ impl<F: FileSystem> Downloader<F> {
     }
 }
 
+#[cfg(test)]
+mod finalize_tests;
+#[cfg(test)]
+mod prepare_tests;
 #[cfg(test)]
 mod tests;
