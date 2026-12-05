@@ -292,7 +292,7 @@ mod tests {
     #[tokio::test]
     async fn execute_hook_kills_child_when_timeout_elapses() {
         let cmd = HookCommand {
-            program: NonEmptyPath::new("/bin/sleep").unwrap(),
+            program: NonEmptyPath::new("sleep").unwrap(),
             args: vec!["30".to_string()],
         };
         let event = sample_event(WebhookEventKind::PackageFailed);
