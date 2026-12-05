@@ -28,12 +28,13 @@ fn reverify_target_for_core_file(file: &crate::core::FileState) -> Option<Verifi
         FileLifecycle::Complete => Some(VerificationTarget::Completed),
         FileLifecycle::Verifying(_) => None,
         FileLifecycle::Downloading => Some(VerificationTarget::Resume),
-        FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Failed { .. } => {
-            (file.progress.visible_completed_bytes > 0
-                || file.progress.verified_existing_bytes > 0
-                || file.progress.downloaded_network_bytes > 0)
-                .then_some(VerificationTarget::Resume)
-        }
+        FileLifecycle::Planned
+        | FileLifecycle::Queued
+        | FileLifecycle::Staged
+        | FileLifecycle::Failed { .. } => (file.progress.visible_completed_bytes > 0
+            || file.progress.verified_existing_bytes > 0
+            || file.progress.downloaded_network_bytes > 0)
+            .then_some(VerificationTarget::Resume),
     }
 }
 
@@ -385,7 +386,11 @@ impl App {
             self.core_state.remove_url(&file.origin.submitted_url);
             self.forget_visible_file(file.origin.submitted_url.as_str());
         }
-        self.ensure_core_file_in_package(
+        let staged = file.accounting == crate::core::FileAccounting::CurrentRun
+            && (self.config.config.start_staged
+                || self.staged_urls.contains(&file.origin.source_url)
+                || self.staged_urls.contains(&file.origin.submitted_url));
+        self.ensure_core_file_in_package_with_stage(
             &file.id,
             package_id,
             package_display_name,
@@ -393,6 +398,7 @@ impl App {
             &file.path,
             file.size,
             file.accounting,
+            staged,
         );
         true
     }
@@ -427,6 +433,7 @@ impl App {
             );
             return;
         }
+        self.staged_urls.remove(&url);
         self.forget_visible_file(url.as_str());
         self.sync_visible_files();
         self.apply_core_event(CoreEvent::UrlResolved { url });
@@ -1066,6 +1073,34 @@ impl App {
         }
     }
 
+    pub(crate) fn perform_start_file_action(&mut self, id: &FileId) {
+        if !self
+            .core_state
+            .files()
+            .get(id)
+            .is_some_and(|file| file.lifecycle.is_staged())
+        {
+            return;
+        }
+        self.apply_core_event(CoreEvent::FileUnstaged {
+            file_id: id.clone(),
+        });
+        self.set_alert_status(format!("Started staged file {id}"));
+    }
+
+    pub(crate) fn perform_start_package_action(&mut self, package_id: PackageId) {
+        let staged_count = self
+            .core_state
+            .package_files(&package_id)
+            .filter(|file| file.lifecycle.is_staged())
+            .count();
+        if staged_count == 0 {
+            return;
+        }
+        self.apply_core_event(CoreEvent::PackageUnstaged { package_id });
+        self.set_alert_status(format!("Started {staged_count} staged file(s)"));
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "Configuration updates carry optional per-setting overrides from UI and HTTP API"
@@ -1080,6 +1115,7 @@ impl App {
         duplicate_policy: Option<crate::config::DuplicatePolicy>,
         min_free_bytes: Option<u64>,
         max_download_bytes_per_sec: Option<crate::download::RateLimitOverride>,
+        start_staged: Option<bool>,
     ) -> ConfigUpdateOutcome {
         if let Some(value) = chunks_per_file {
             self.config.config.chunks_per_file = value;
@@ -1113,6 +1149,9 @@ impl App {
         }
         if let Some(value) = max_download_bytes_per_sec {
             self.config.config.max_download_bytes_per_sec = value.into_option();
+        }
+        if let Some(value) = start_staged {
+            self.config.config.start_staged = value;
         }
         self.sync_effective_rate_limit();
 
@@ -1151,10 +1190,13 @@ impl App {
     pub(crate) fn handle_ui_action(&mut self, action: UiAction) {
         match action {
             UiAction::AddUrls(urls) => {
-                self.add_urls_and_report(urls, "API");
+                self.add_urls_and_report(urls, "API", false);
             }
             UiAction::AddLocalUrls(urls) => {
-                self.add_urls_and_report(urls, "input");
+                self.add_urls_and_report(urls, "input", false);
+            }
+            UiAction::AddStagedUrls(urls) => {
+                self.add_urls_and_report(urls, "staging", true);
             }
             UiAction::Login {
                 email,
@@ -1171,6 +1213,10 @@ impl App {
                 } else {
                     self.pause_downloads();
                 }
+            }
+            UiAction::Start(super::QueueTarget::File(id)) => self.perform_start_file_action(&id),
+            UiAction::Start(super::QueueTarget::Package(id)) => {
+                self.perform_start_package_action(id);
             }
             UiAction::Delete(super::QueueTarget::File(id)) => self.perform_delete_file_action(&id),
             UiAction::Delete(super::QueueTarget::Package(id)) => {
@@ -1222,6 +1268,7 @@ impl App {
                 duplicate_policy,
                 min_free_bytes,
                 max_download_bytes_per_sec,
+                start_staged,
             } => {
                 let _ = self.apply_config_update(
                     chunks_per_file,
@@ -1232,18 +1279,22 @@ impl App {
                     duplicate_policy,
                     min_free_bytes,
                     max_download_bytes_per_sec,
+                    start_staged,
                 );
             }
         }
     }
 
-    fn add_urls_and_report(&mut self, urls: Vec<String>, source: &str) {
+    fn add_urls_and_report(&mut self, urls: Vec<String>, source: &str, staged: bool) {
         let requested = urls.len();
         let mut added = 0;
         self.with_deferred_batch_updates(|app| {
             for url in urls {
                 if !app.has_tracked_url(&url) {
                     added += 1;
+                    if staged {
+                        app.staged_urls.insert(url.clone());
+                    }
                 }
                 app.submit_url(url);
             }

@@ -66,6 +66,16 @@ pub enum CoreEvent {
         file_id: FileId,
         accounting: FileAccounting,
     },
+    FileStaged {
+        file_id: FileId,
+        accounting: FileAccounting,
+    },
+    FileUnstaged {
+        file_id: FileId,
+    },
+    PackageUnstaged {
+        package_id: PackageId,
+    },
     FileStarted {
         file_id: FileId,
         size: u64,
@@ -424,6 +434,48 @@ fn reduce_impl(
                 true
             });
         }
+        CoreEvent::FileStaged {
+            file_id,
+            accounting,
+        } => {
+            mutate_file(state, &file_id, |file| {
+                if file.lifecycle.is_terminal() {
+                    return false;
+                }
+                file.lifecycle = FileLifecycle::Staged;
+                file.accounting = accounting;
+                true
+            });
+        }
+        CoreEvent::FileUnstaged { file_id } => {
+            if mutate_file(state, &file_id, |file| {
+                if !file.lifecycle.is_staged() {
+                    return false;
+                }
+                file.lifecycle = FileLifecycle::Queued;
+                true
+            }) {
+                effects.push(CoreEffect::EnqueueFileDownload { file_id });
+            }
+        }
+        CoreEvent::PackageUnstaged { package_id } => {
+            let staged_ids: Vec<FileId> = state
+                .package_files(&package_id)
+                .filter(|file| file.lifecycle.is_staged())
+                .map(|file| file.id.clone())
+                .collect();
+            for file_id in staged_ids {
+                if mutate_file(state, &file_id, |file| {
+                    if !file.lifecycle.is_staged() {
+                        return false;
+                    }
+                    file.lifecycle = FileLifecycle::Queued;
+                    true
+                }) {
+                    effects.push(CoreEffect::EnqueueFileDownload { file_id });
+                }
+            }
+        }
         CoreEvent::FileStarted { file_id, size } => {
             mutate_file(state, &file_id, |file| {
                 if file.lifecycle.is_terminal() {
@@ -571,7 +623,9 @@ fn reduce_impl(
         }
         CoreEvent::FileCancelled { file_id } => {
             mutate_file(state, &file_id, |file| match file.lifecycle {
-                FileLifecycle::Complete | FileLifecycle::Failed { .. } => false,
+                FileLifecycle::Complete | FileLifecycle::Failed { .. } | FileLifecycle::Staged => {
+                    false
+                }
                 FileLifecycle::Verifying(VerifyOrigin::Complete {
                     downloaded_network_bytes,
                 }) => {

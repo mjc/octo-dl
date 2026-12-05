@@ -20,7 +20,7 @@ use self::selection::{
     cycle_selected_package_priority, delete_selected, delete_selected_immediately,
     move_file_selection, move_selected_queue_item, reset_selected, retry_selected,
     reverify_selected, select_first_file, select_last_file, select_next_file, select_previous_file,
-    set_selected_package_expanded, toggle_selected_package,
+    set_selected_package_expanded, start_selected_staged, toggle_selected_package,
 };
 use super::app::{App, Popup, UiAction};
 #[cfg(test)]
@@ -245,6 +245,7 @@ fn handle_main_input(app: &mut App, key: KeyEvent) {
         KeyCode::Char('s') => {
             app.popup = Popup::Sort;
         }
+        KeyCode::Char('S') => start_selected_staged(app),
         KeyCode::Char('+' | '=') => move_selected_queue_item(app, -1),
         KeyCode::Char('-') => move_selected_queue_item(app, 1),
         KeyCode::Enter => toggle_selected_package(app),
@@ -295,7 +296,9 @@ fn handle_filter_input(app: &mut App, key: KeyEvent) {
 pub(super) fn handle_url_input(app: &mut App, key: KeyEvent) {
     let add_paused = key.modifiers.contains(KeyModifiers::CONTROL)
         && (key.code == KeyCode::Char('p') || key.code == KeyCode::Char('P'));
-    if key.code == KeyCode::Enter || add_paused {
+    let add_staged = key.modifiers.contains(KeyModifiers::CONTROL)
+        && (key.code == KeyCode::Char('s') || key.code == KeyCode::Char('S'));
+    if key.code == KeyCode::Enter || add_paused || add_staged {
         let trimmed = app.url_input.value().trim();
         let extracted = extract_urls(trimmed)
             .into_iter()
@@ -309,7 +312,11 @@ pub(super) fn handle_url_input(app: &mut App, key: KeyEvent) {
             if add_paused && !app.paused {
                 app.handle_ui_action(UiAction::TogglePause);
             }
-            app.handle_ui_action(UiAction::AddLocalUrls(extracted));
+            if add_staged {
+                app.handle_ui_action(UiAction::AddStagedUrls(extracted));
+            } else {
+                app.handle_ui_action(UiAction::AddLocalUrls(extracted));
+            }
             app.url_input.reset();
             app.popup = Popup::None;
         } else if trimmed.is_empty() {

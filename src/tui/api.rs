@@ -103,6 +103,8 @@ pub(super) struct ApiState {
 #[derive(Deserialize)]
 struct UrlRequest {
     text: String,
+    #[serde(default)]
+    staged: bool,
 }
 
 #[derive(Deserialize)]
@@ -141,6 +143,7 @@ struct TargetRequest {
 
 #[derive(Clone, Copy, Debug)]
 enum TargetAction {
+    Start,
     Delete,
     Retry,
     Reset,
@@ -150,6 +153,7 @@ enum TargetAction {
 impl TargetAction {
     const fn into_ui_action(self, target: QueueTarget) -> UiAction {
         match self {
+            Self::Start => UiAction::Start(target),
             Self::Delete => UiAction::Delete(target),
             Self::Retry => UiAction::Retry(target),
             Self::Reset => UiAction::Reset(target),
@@ -191,6 +195,8 @@ struct ConfigUpdateRequest {
     min_free_bytes: Option<u64>,
     #[serde(default)]
     max_download_bytes_per_sec: Option<u64>,
+    #[serde(default)]
+    start_staged: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -204,13 +210,17 @@ async fn api_health(State(state): State<ApiState>) -> impl IntoResponse {
     })
 }
 
-fn dispatch_and_respond_urls(state: &ApiState, urls: Vec<String>) -> axum::response::Response {
+fn dispatch_and_respond_urls(
+    state: &ApiState,
+    urls: Vec<String>,
+    staged: bool,
+) -> axum::response::Response {
     let response = axum::Json(UrlResponse {
         added: &urls,
         count: urls.len(),
     })
     .into_response();
-    if let Some(error) = helpers::dispatch_urls(state, urls).error_response() {
+    if let Some(error) = helpers::dispatch_urls_with_stage(state, urls, staged).error_response() {
         return error;
     }
 
@@ -221,7 +231,7 @@ async fn api_post_urls(
     State(state): State<ApiState>,
     axum::Json(payload): axum::Json<UrlRequest>,
 ) -> impl IntoResponse {
-    dispatch_and_respond_urls(&state, crate::extract_urls(&payload.text))
+    dispatch_and_respond_urls(&state, crate::extract_urls(&payload.text), payload.staged)
 }
 
 async fn api_parse_page(
@@ -231,6 +241,7 @@ async fn api_parse_page(
     dispatch_and_respond_urls(
         &state,
         helpers::extract_urls_from_parse_payload(&payload.page, &payload.fallback),
+        false,
     )
 }
 
@@ -338,6 +349,14 @@ async fn api_pause(State(state): State<ApiState>) -> impl IntoResponse {
     send_ui_action(&state, UiAction::TogglePause)
 }
 
+/// POST /api/start — promote a staged file or package into the active download queue.
+async fn api_start(
+    State(state): State<ApiState>,
+    axum::Json(payload): axum::Json<TargetRequest>,
+) -> impl IntoResponse {
+    dispatch_target_action(&state, &payload, TargetAction::Start)
+}
+
 /// POST /api/delete — delete a file by name.
 async fn api_delete(
     State(state): State<ApiState>,
@@ -409,6 +428,7 @@ async fn api_config(
             max_download_bytes_per_sec: payload.max_download_bytes_per_sec.map(|bytes| {
                 crate::download::RateLimitOverride::from_option(std::num::NonZeroU64::new(bytes))
             }),
+            start_staged: payload.start_staged,
         },
     )
 }
@@ -466,6 +486,7 @@ fn api_router(state: ApiState) -> Router {
     let mut protected_routes = Router::new()
         .route("/api/login", post(api_login))
         .route("/api/pause", post(api_pause))
+        .route("/api/start", post(api_start))
         .route("/api/delete", post(api_delete))
         .route("/api/retry", post(api_retry))
         .route("/api/reset", post(api_reset))

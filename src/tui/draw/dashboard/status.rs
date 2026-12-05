@@ -444,6 +444,7 @@ pub(super) const fn package_status_style(
         PackageStatus::Downloading | PackageStatus::Partial => ("\u{25cf}", Color::Cyan),
         PackageStatus::Failed => ("\u{2717}", Color::Red),
         PackageStatus::Complete => ("\u{2713}", Color::Green),
+        PackageStatus::Staged => ("\u{25c7}", Color::Magenta),
         PackageStatus::Queued | PackageStatus::Pending => ("\u{00b7}", Color::DarkGray),
     }
 }

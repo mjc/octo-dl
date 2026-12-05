@@ -41,6 +41,9 @@ pub(crate) const fn should_persist_session(event: &CoreEvent) -> bool {
         | CoreEvent::UrlResolved { .. }
         | CoreEvent::UrlFailed { .. }
         | CoreEvent::PackageResolved { .. }
+        | CoreEvent::FileStaged { .. }
+        | CoreEvent::FileUnstaged { .. }
+        | CoreEvent::PackageUnstaged { .. }
         | CoreEvent::FileCompleted { .. }
         | CoreEvent::FileFailed { .. }
         | CoreEvent::FileCancelled { .. }

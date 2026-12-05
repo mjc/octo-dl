@@ -467,6 +467,7 @@ mod tests {
                 downloading: usize::from(downloading),
                 complete: usize::from(complete),
                 failed: usize::from(failed),
+                staged: 0,
             };
 
             prop_assert_eq!(
@@ -491,6 +492,7 @@ mod tests {
                 downloading: usize::from(downloading),
                 complete: usize::from(complete),
                 failed: usize::from(failed),
+                staged: 0,
             };
             let expected = if has_error || failed > 0 {
                 PackageStatus::Failed
@@ -589,6 +591,7 @@ pub enum PackageStatus {
     Partial,
     Complete,
     Failed,
+    Staged,
 }
 
 impl PackageStatus {
@@ -596,7 +599,12 @@ impl PackageStatus {
     pub const fn is_downloading(self) -> bool {
         match self {
             Self::Downloading => true,
-            Self::Pending | Self::Queued | Self::Partial | Self::Complete | Self::Failed => false,
+            Self::Pending
+            | Self::Queued
+            | Self::Partial
+            | Self::Complete
+            | Self::Failed
+            | Self::Staged => false,
         }
     }
 
@@ -604,9 +612,25 @@ impl PackageStatus {
     pub const fn is_failed(self) -> bool {
         match self {
             Self::Failed => true,
-            Self::Pending | Self::Queued | Self::Downloading | Self::Partial | Self::Complete => {
-                false
-            }
+            Self::Pending
+            | Self::Queued
+            | Self::Downloading
+            | Self::Partial
+            | Self::Complete
+            | Self::Staged => false,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_staged(self) -> bool {
+        match self {
+            Self::Staged => true,
+            Self::Pending
+            | Self::Queued
+            | Self::Downloading
+            | Self::Partial
+            | Self::Complete
+            | Self::Failed => false,
         }
     }
 }
@@ -617,12 +641,13 @@ pub struct PackageProgressState {
     pub downloading: usize,
     pub complete: usize,
     pub failed: usize,
+    pub staged: usize,
 }
 
 impl PackageProgressState {
     #[must_use]
     pub const fn file_count(self) -> usize {
-        self.queued + self.downloading + self.complete + self.failed
+        self.queued + self.downloading + self.complete + self.failed + self.staged
     }
 
     pub(crate) const fn merge(&mut self, other: Self) {
@@ -630,6 +655,7 @@ impl PackageProgressState {
         self.downloading = self.downloading.saturating_add(other.downloading);
         self.complete = self.complete.saturating_add(other.complete);
         self.failed = self.failed.saturating_add(other.failed);
+        self.staged = self.staged.saturating_add(other.staged);
     }
 
     #[must_use]
@@ -638,12 +664,14 @@ impl PackageProgressState {
             PackageStatus::Failed
         } else if self.downloading > 0 {
             PackageStatus::Downloading
-        } else if self.complete > 0 && self.queued > 0 {
+        } else if self.complete > 0 && (self.queued > 0 || self.staged > 0) {
             PackageStatus::Partial
         } else if self.complete > 0 && self.file_count() > 0 {
             PackageStatus::Complete
         } else if self.queued > 0 {
             PackageStatus::Queued
+        } else if self.staged > 0 {
+            PackageStatus::Staged
         } else {
             PackageStatus::Pending
         }
@@ -677,6 +705,7 @@ pub enum FileLifecycle {
     Failed {
         message: String,
     },
+    Staged,
 }
 
 impl FileLifecycle {
@@ -684,7 +713,7 @@ impl FileLifecycle {
     /// The reducer and asynchronous event ingress share this rule.
     #[must_use]
     pub const fn accepts_download_attempt_update(&self) -> bool {
-        !self.is_terminal()
+        !self.is_terminal() && !self.is_staged()
     }
 
     #[must_use]
@@ -692,6 +721,7 @@ impl FileLifecycle {
         match self {
             Self::Downloading | Self::Queued | Self::Verifying(VerifyOrigin::Partial) => true,
             Self::Planned
+            | Self::Staged
             | Self::Complete
             | Self::Failed { .. }
             | Self::Verifying(VerifyOrigin::Complete { .. }) => false,
@@ -702,7 +732,11 @@ impl FileLifecycle {
     pub const fn is_terminal(&self) -> bool {
         match self {
             Self::Complete | Self::Failed { .. } => true,
-            Self::Planned | Self::Queued | Self::Downloading | Self::Verifying(_) => false,
+            Self::Planned
+            | Self::Queued
+            | Self::Staged
+            | Self::Downloading
+            | Self::Verifying(_) => false,
         }
     }
 
@@ -712,8 +746,22 @@ impl FileLifecycle {
             Self::Complete => true,
             Self::Planned
             | Self::Queued
+            | Self::Staged
             | Self::Downloading
             | Self::Verifying(_)
+            | Self::Failed { .. } => false,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_staged(&self) -> bool {
+        match self {
+            Self::Staged => true,
+            Self::Planned
+            | Self::Queued
+            | Self::Downloading
+            | Self::Verifying(_)
+            | Self::Complete
             | Self::Failed { .. } => false,
         }
     }
@@ -722,7 +770,7 @@ impl FileLifecycle {
     pub const fn is_pending(&self) -> bool {
         match self {
             Self::Planned | Self::Queued | Self::Verifying(_) => true,
-            Self::Downloading | Self::Complete | Self::Failed { .. } => false,
+            Self::Staged | Self::Downloading | Self::Complete | Self::Failed { .. } => false,
         }
     }
 
@@ -732,6 +780,7 @@ impl FileLifecycle {
             Self::Downloading => true,
             Self::Planned
             | Self::Queued
+            | Self::Staged
             | Self::Verifying(_)
             | Self::Complete
             | Self::Failed { .. } => false,
@@ -744,6 +793,7 @@ impl FileLifecycle {
             Self::Verifying(_) => true,
             Self::Planned
             | Self::Queued
+            | Self::Staged
             | Self::Downloading
             | Self::Complete
             | Self::Failed { .. } => false,
@@ -756,6 +806,7 @@ impl FileLifecycle {
             Self::Failed { .. } => true,
             Self::Planned
             | Self::Queued
+            | Self::Staged
             | Self::Downloading
             | Self::Verifying(_)
             | Self::Complete => false,

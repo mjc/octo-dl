@@ -42,6 +42,7 @@ const REMOTE_ACTION_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RemoteAction {
     Pause,
+    Start,
     Delete,
     Retry,
     Reset,
@@ -52,6 +53,7 @@ impl RemoteAction {
     const fn endpoint(self) -> &'static str {
         match self {
             Self::Pause => "pause",
+            Self::Start => "start",
             Self::Delete => "delete",
             Self::Retry => "retry",
             Self::Reset => "reset",
@@ -696,11 +698,14 @@ fn handle_attached_browsing_key(
         KeyCode::Enter => app.toggle_selected_package(),
         KeyCode::Right => app.set_selected_package_expanded(true),
         KeyCode::Left => app.set_selected_package_expanded(false),
-        KeyCode::Char('p' | ' ' | 'P' | 'a' | 'c' | 'd') | KeyCode::Delete if !connected => {}
+        KeyCode::Char('p' | ' ' | 'P' | 'S' | 'a' | 'c' | 'd') | KeyCode::Delete if !connected => {}
         KeyCode::Char('p' | ' ') => {
             spawn_remote_action(remote_actions, RemoteAction::Pause, None, app);
         }
         KeyCode::Char('P') => cycle_attached_priority(remote_actions, app),
+        KeyCode::Char('S') => {
+            spawn_selected_remote_action(remote_actions, RemoteAction::Start, app);
+        }
         KeyCode::Char('a') => {
             let mut input = tui_input::Input::default();
             input.handle(tui_input::InputRequest::GoToEnd);
@@ -773,12 +778,14 @@ fn handle_attached_url_input(
 ) {
     let add_paused = key.modifiers.contains(KeyModifiers::CONTROL)
         && (key.code == KeyCode::Char('p') || key.code == KeyCode::Char('P'));
-    if key.code == KeyCode::Enter || add_paused {
+    let add_staged = key.modifiers.contains(KeyModifiers::CONTROL)
+        && (key.code == KeyCode::Char('s') || key.code == KeyCode::Char('S'));
+    if key.code == KeyCode::Enter || add_paused || add_staged {
         if let AttachedMode::AddingUrls(input) = std::mem::take(&mut app.mode) {
             if add_paused && !app.state.as_ref().is_some_and(|s| s.paused) {
                 spawn_remote_action(remote_actions, RemoteAction::Pause, None, app);
             }
-            submit_attached_urls(remote_actions, input.value(), app);
+            submit_attached_urls(remote_actions, input.value(), add_staged, app);
         }
         return;
     }
@@ -903,6 +910,7 @@ fn handle_attached_mouse(
 fn submit_attached_urls(
     remote_actions: &mut RemoteActionTarget,
     text: &str,
+    staged: bool,
     app: &mut AttachedDashboard,
 ) {
     if text.trim().is_empty() {
@@ -910,8 +918,12 @@ fn submit_attached_urls(
     }
     remote_actions.spawn_post(
         "urls",
-        Some(serde_json::json!({ "text": text })),
-        Some("Adding URLs".to_string()),
+        Some(serde_json::json!({ "text": text, "staged": staged })),
+        Some(if staged {
+            "Staging URLs".to_string()
+        } else {
+            "Adding URLs".to_string()
+        }),
         "URL submission failed".into(),
         |response| async move {
             match response.json::<serde_json::Value>().await {

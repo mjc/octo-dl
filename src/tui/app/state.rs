@@ -59,6 +59,7 @@ use crate::tui::event::DownloadRequest;
 #[derive(Clone, Copy)]
 pub enum VisibleFileStatusRef<'a> {
     Queued,
+    Staged,
     Downloading,
     Complete,
     Error(&'a str),
@@ -115,6 +116,7 @@ impl<'a> VisibleFileRef<'a> {
                 FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Verifying(_) => {
                     VisibleFileStatusRef::Queued
                 }
+                FileLifecycle::Staged => VisibleFileStatusRef::Staged,
                 FileLifecycle::Downloading => VisibleFileStatusRef::Downloading,
                 FileLifecycle::Complete => VisibleFileStatusRef::Complete,
                 FileLifecycle::Failed { message } => VisibleFileStatusRef::Error(message),
@@ -141,7 +143,8 @@ impl<'a> VisibleFileRef<'a> {
                 FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Verifying(_) => {
                     true
                 }
-                FileLifecycle::Downloading
+                FileLifecycle::Staged
+                | FileLifecycle::Downloading
                 | FileLifecycle::Complete
                 | FileLifecycle::Failed { .. } => false,
             },
@@ -158,6 +161,7 @@ impl<'a> VisibleFileRef<'a> {
                 FileLifecycle::Failed { .. } => true,
                 FileLifecycle::Planned
                 | FileLifecycle::Queued
+                | FileLifecycle::Staged
                 | FileLifecycle::Downloading
                 | FileLifecycle::Verifying(_)
                 | FileLifecycle::Complete => false,
@@ -180,9 +184,10 @@ impl<'a> VisibleFileRef<'a> {
     pub(crate) fn status(&self) -> FileStatus {
         match self {
             Self::Core(file) => match &file.lifecycle {
-                FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Verifying(_) => {
-                    FileStatus::Queued
-                }
+                FileLifecycle::Planned
+                | FileLifecycle::Queued
+                | FileLifecycle::Staged
+                | FileLifecycle::Verifying(_) => FileStatus::Queued,
                 FileLifecycle::Downloading => FileStatus::Downloading,
                 FileLifecycle::Complete => FileStatus::Complete,
                 FileLifecycle::Failed { message } => FileStatus::Error(message.clone()),
@@ -214,6 +219,9 @@ const fn core_event_requires_visible_sync(event: &CoreEvent) -> bool {
         | CoreEvent::UrlFailed { .. }
         | CoreEvent::PackageResolved { .. }
         | CoreEvent::FileQueued { .. }
+        | CoreEvent::FileStaged { .. }
+        | CoreEvent::FileUnstaged { .. }
+        | CoreEvent::PackageUnstaged { .. }
         | CoreEvent::FileStarted { .. }
         | CoreEvent::FileResumeStarted { .. }
         | CoreEvent::FileVerificationStarted { .. }
@@ -238,6 +246,9 @@ const fn core_event_requires_pending_sync(event: &CoreEvent) -> bool {
     match event {
         CoreEvent::PackageResolved { .. }
         | CoreEvent::FileQueued { .. }
+        | CoreEvent::FileStaged { .. }
+        | CoreEvent::FileUnstaged { .. }
+        | CoreEvent::PackageUnstaged { .. }
         | CoreEvent::FileCancelled { .. }
         | CoreEvent::FileDeleted { .. }
         | CoreEvent::PackageDeleted { .. }
@@ -733,6 +744,33 @@ impl App {
         size: u64,
         accounting: FileAccounting,
     ) {
+        self.ensure_core_file_in_package_with_stage(
+            file_id,
+            package_id,
+            package_display_name,
+            source_url,
+            path,
+            size,
+            accounting,
+            false,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The helper applies one complete file identity, staging flag, and accounting record atomically"
+    )]
+    pub(crate) fn ensure_core_file_in_package_with_stage(
+        &mut self,
+        file_id: &FileId,
+        package_id: PackageId,
+        package_display_name: &str,
+        source_url: &str,
+        path: &str,
+        size: u64,
+        accounting: FileAccounting,
+        staged: bool,
+    ) {
         if self.overlay_files.contains_key(file_id) {
             self.forget_visible_file(file_id);
         }
@@ -751,10 +789,17 @@ impl App {
                     }],
                 },
             });
-            app.apply_core_event(CoreEvent::FileQueued {
-                file_id: file_id.clone(),
-                accounting,
-            });
+            if staged {
+                app.apply_core_event(CoreEvent::FileStaged {
+                    file_id: file_id.clone(),
+                    accounting,
+                });
+            } else {
+                app.apply_core_event(CoreEvent::FileQueued {
+                    file_id: file_id.clone(),
+                    accounting,
+                });
+            }
         });
         self.invalidate_visible_rows_cache();
         self.refresh_visible_core_file(file_id);

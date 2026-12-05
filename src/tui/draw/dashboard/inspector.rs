@@ -318,6 +318,8 @@ pub(super) fn package_state_summary(
         Cow::Borrowed("failed")
     } else if status == PackageStatus::Complete {
         Cow::Borrowed("complete")
+    } else if status.is_staged() {
+        Cow::Borrowed("staged")
     } else {
         Cow::Borrowed("queued")
     }

@@ -196,6 +196,9 @@ pub struct DownloadConfig {
     /// Optional time-of-day speed schedule rules overriding `max_download_bytes_per_sec`.
     #[serde(default)]
     pub speed_schedule: Vec<SpeedScheduleRule>,
+    /// Stage newly resolved links for review instead of auto-starting downloads.
+    #[serde(default)]
+    pub start_staged: bool,
 }
 
 /// Validation failures for the configured download output location.
@@ -220,6 +223,7 @@ impl Default for DownloadConfig {
             max_download_bytes_per_sec: None,
             max_connections_per_host: None,
             speed_schedule: Vec::new(),
+            start_staged: false,
         }
     }
 }

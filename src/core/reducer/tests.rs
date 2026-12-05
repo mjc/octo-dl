@@ -1828,3 +1828,47 @@ fn verification_and_reuse_events_are_ignored_on_invalid_lifecycle_states() {
     assert_eq!(state.files[&file_id].progress.verified_existing_bytes, 0);
     assert_eq!(state.files[&file_id].progress.visible_completed_bytes, 100);
 }
+
+#[test]
+fn staged_files_stay_out_of_pending_queue_until_explicitly_started() {
+    let mut state = sample_state();
+    let pkg_id = *state.packages.keys().next().unwrap();
+    let file_id = FileId::from("file.bin");
+
+    let _ = reduce(
+        &mut state,
+        CoreEvent::FileStaged {
+            file_id: file_id.clone(),
+            accounting: FileAccounting::CurrentRun,
+        },
+    );
+    assert_eq!(state.files[&file_id].lifecycle, FileLifecycle::Staged);
+    assert_eq!(state.packages[&pkg_id].status(), PackageStatus::Staged);
+    assert!(state.pending_file_ids().is_empty());
+
+    // Persisting and reconciling a restart keeps staged items staged.
+    let snapshot = snapshot_from_state(&state);
+    let restart = crate::core::reconcile_restart(
+        Some(snapshot),
+        crate::core::FilesystemSnapshot::default(),
+        Vec::new(),
+    );
+    assert!(restart.resume_file_ids.is_empty());
+    assert_eq!(
+        restart.state.files()[&file_id].lifecycle,
+        FileLifecycle::Staged
+    );
+
+    // Unstaging promotes to Queued and emits EnqueueFileDownload.
+    let effects = reduce(
+        &mut state,
+        CoreEvent::PackageUnstaged { package_id: pkg_id },
+    );
+    assert_eq!(state.files[&file_id].lifecycle, FileLifecycle::Queued);
+    assert_eq!(state.packages[&pkg_id].status(), PackageStatus::Queued);
+    assert_eq!(state.pending_file_ids(), vec![file_id.clone()]);
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        CoreEffect::EnqueueFileDownload { file_id: id } if id == &file_id
+    )));
+}

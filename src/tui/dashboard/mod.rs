@@ -205,6 +205,7 @@ pub enum DashboardFileStatus {
     Error {
         message: String,
     },
+    Staged,
 }
 
 impl DashboardFileStatus {
@@ -212,7 +213,11 @@ impl DashboardFileStatus {
     pub const fn is_verifying(&self) -> bool {
         match self {
             Self::Verifying => true,
-            Self::Queued | Self::Downloading | Self::Complete | Self::Error { .. } => false,
+            Self::Queued
+            | Self::Staged
+            | Self::Downloading
+            | Self::Complete
+            | Self::Error { .. } => false,
         }
     }
 }

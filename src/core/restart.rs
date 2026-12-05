@@ -220,6 +220,7 @@ pub fn reconcile_restart(
                 part_allocated_bytes: None,
                 resume_sidecar_bytes: partial.and_then(|(_, sidecar_bytes)| sidecar_bytes),
             };
+            let was_staged = file.lifecycle.is_staged();
             let local = crate::download::classify_observed_local_file(observed, file.size, false);
             match local {
                 crate::download::InspectedLocalFile::Complete => {
@@ -232,7 +233,11 @@ pub fn reconcile_restart(
                     existing_partial_bytes,
                     resume_sidecar_bytes,
                 } => {
-                    file.lifecycle = FileLifecycle::Queued;
+                    file.lifecycle = if was_staged {
+                        FileLifecycle::Staged
+                    } else {
+                        FileLifecycle::Queued
+                    };
                     file.progress = FileProgressState {
                         verified_existing_bytes: 0,
                         downloaded_network_bytes: 0,
@@ -241,13 +246,21 @@ pub fn reconcile_restart(
                             .min(file.size),
                     };
                     file.accounting = FileAccounting::CurrentRun;
-                    resume_file_ids.push(file.id.clone());
+                    if !was_staged {
+                        resume_file_ids.push(file.id.clone());
+                    }
                 }
                 crate::download::InspectedLocalFile::Missing => {
-                    file.lifecycle = FileLifecycle::Queued;
+                    file.lifecycle = if was_staged {
+                        FileLifecycle::Staged
+                    } else {
+                        FileLifecycle::Queued
+                    };
                     file.accounting = FileAccounting::CurrentRun;
                     file.progress = FileProgressState::default();
-                    resume_file_ids.push(file.id.clone());
+                    if !was_staged {
+                        resume_file_ids.push(file.id.clone());
+                    }
                 }
             }
             files.insert(file.id.clone(), file);

@@ -109,7 +109,8 @@ const fn file_lifecycle_rank(lifecycle: &FileLifecycle) -> u8 {
         FileLifecycle::Failed { .. } => 0,
         FileLifecycle::Downloading => 1,
         FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Verifying(_) => 2,
-        FileLifecycle::Complete => 3,
+        FileLifecycle::Staged => 3,
+        FileLifecycle::Complete => 4,
     }
 }
 
@@ -344,7 +345,7 @@ const fn package_status_rank(status: PackageStatus) -> u8 {
     match status {
         PackageStatus::Downloading => 0,
         PackageStatus::Failed => 1,
-        PackageStatus::Queued | PackageStatus::Pending => 2,
+        PackageStatus::Queued | PackageStatus::Pending | PackageStatus::Staged => 2,
         PackageStatus::Partial => 3,
         PackageStatus::Complete => 4,
     }

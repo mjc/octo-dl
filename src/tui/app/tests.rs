@@ -195,6 +195,7 @@ fn config_update_is_explicitly_next_run_and_survives_core_events() {
         duplicate_policy: None,
         min_free_bytes: None,
         max_download_bytes_per_sec: None,
+        start_staged: None,
     });
 
     let expected = crate::DownloadConfig {
@@ -245,6 +246,7 @@ fn config_update_persists_accepted_values_to_service_config() {
         duplicate_policy: None,
         min_free_bytes: None,
         max_download_bytes_per_sec: None,
+        start_staged: None,
     });
 
     let saved = crate::ServiceConfig::load(&config_path).expect("config should be saved");

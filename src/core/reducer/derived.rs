@@ -26,6 +26,7 @@ pub(super) struct FileDerivedState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PackageProgressBucket {
     Queued,
+    Staged,
     Downloading,
     Complete,
     Failed,
@@ -35,14 +36,14 @@ impl PackageProgressBucket {
     const fn is_downloading(self) -> bool {
         match self {
             Self::Downloading => true,
-            Self::Queued | Self::Complete | Self::Failed => false,
+            Self::Queued | Self::Staged | Self::Complete | Self::Failed => false,
         }
     }
 
     const fn is_complete(self) -> bool {
         match self {
             Self::Complete => true,
-            Self::Queued | Self::Downloading | Self::Failed => false,
+            Self::Queued | Self::Staged | Self::Downloading | Self::Failed => false,
         }
     }
 }
@@ -53,6 +54,7 @@ impl PackageProgressBucket {
             FileLifecycle::Planned | FileLifecycle::Queued | FileLifecycle::Verifying(_) => {
                 Self::Queued
             }
+            FileLifecycle::Staged => Self::Staged,
             FileLifecycle::Downloading => Self::Downloading,
             FileLifecycle::Complete => Self::Complete,
             FileLifecycle::Failed { .. } => Self::Failed,
@@ -62,6 +64,7 @@ impl PackageProgressBucket {
     pub(super) const fn add_to(self, progress: &mut PackageProgressState) {
         match self {
             Self::Queued => progress.queued = progress.queued.saturating_add(1),
+            Self::Staged => progress.staged = progress.staged.saturating_add(1),
             Self::Downloading => progress.downloading = progress.downloading.saturating_add(1),
             Self::Complete => progress.complete = progress.complete.saturating_add(1),
             Self::Failed => progress.failed = progress.failed.saturating_add(1),
@@ -71,6 +74,7 @@ impl PackageProgressBucket {
     const fn remove_from(self, progress: &mut PackageProgressState) {
         match self {
             Self::Queued => progress.queued = progress.queued.saturating_sub(1),
+            Self::Staged => progress.staged = progress.staged.saturating_sub(1),
             Self::Downloading => progress.downloading = progress.downloading.saturating_sub(1),
             Self::Complete => progress.complete = progress.complete.saturating_sub(1),
             Self::Failed => progress.failed = progress.failed.saturating_sub(1),

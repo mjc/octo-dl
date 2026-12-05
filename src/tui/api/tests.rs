@@ -352,7 +352,7 @@ fn dispatch_urls_with_shared_state_sends_ui_action() {
     let (state, mut rx) = state_with_snapshot(r#"{"files":[]}"#);
     let urls = vec!["https://mega.nz/folder/abc#key".to_string()];
 
-    helpers::dispatch_urls(&state, urls.clone());
+    helpers::dispatch_urls_with_stage(&state, urls.clone(), false);
 
     match rx.try_recv().expect("UI action should be sent") {
         UiAction::AddUrls(received) => assert_eq!(received, urls),
@@ -1499,4 +1499,78 @@ fn infer_origin_rejects_untrusted_schemes_and_malformed_hosts() {
         helpers::infer_origin(&headers, &state),
         "https://[::1]:9723"
     );
+}
+
+#[tokio::test]
+async fn api_staged_url_submission_start_and_priority_dispatch_actions() {
+    let pkg_id = package_id("staged-pkg", "https://mega.nz/folder/staged");
+    let (state, mut action_rx) = state_with_dashboard(
+        vec![DashboardFileRow {
+            id: "staged-file".to_string(),
+            package_id: Some(pkg_id.to_string()),
+            name: "staged.bin".to_string(),
+            status: DashboardFileStatus::Staged,
+            ..Default::default()
+        }],
+        vec![DashboardPackageRow {
+            id: pkg_id.to_string(),
+            source_url: "https://mega.nz/folder/staged".to_string(),
+            display_name: "staged-pkg".to_string(),
+            status: crate::core::PackageStatus::Staged,
+            file_ids: vec!["staged-file".to_string()],
+            present_files: 1,
+            ..Default::default()
+        }],
+        None,
+        None,
+    );
+
+    let response = api_post_urls(
+        State(state.clone()),
+        axum::Json(UrlRequest {
+            text: "https://mega.nz/file/abc#def".to_string(),
+            staged: true,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(matches!(
+        action_rx.try_recv().unwrap(),
+        UiAction::AddStagedUrls(urls) if urls == vec!["https://mega.nz/file/abc#def"]
+    ));
+
+    let response = api_start(
+        State(state.clone()),
+        axum::Json(TargetRequest {
+            id: Some(pkg_id.to_string()),
+            name: None,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(matches!(
+        action_rx.try_recv().unwrap(),
+        UiAction::Start(QueueTarget::Package(id)) if id == pkg_id
+    ));
+
+    let response = api_priority(
+        State(state),
+        axum::Json(PriorityRequest {
+            id: Some(pkg_id.to_string()),
+            name: None,
+            priority: crate::core::PackagePriority::High,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(matches!(
+        action_rx.try_recv().unwrap(),
+        UiAction::SetPackagePriority {
+            package_id,
+            priority: crate::core::PackagePriority::High,
+        } if package_id == pkg_id
+    ));
 }

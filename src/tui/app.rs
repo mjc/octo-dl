@@ -121,6 +121,8 @@ pub(super) struct App {
     /// URL submissions removed by the user; late resolver events must not
     /// recreate their transient rows.
     pub(super) deleted_url_tombstones: FxHashSet<String>,
+    /// URLs explicitly submitted in staged (Link Grabber) mode.
+    pub(super) staged_urls: FxHashSet<String>,
     pub(super) file_ui: FileUiMap,
     pub(super) queued_file_effects: IndexMap<String, Vec<FileId>>,
     pub(super) pending_url_submissions: rustc_hash::FxHashSet<String>,

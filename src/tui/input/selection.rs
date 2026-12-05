@@ -132,6 +132,12 @@ pub(super) fn move_selected_queue_item(app: &mut App, delta: isize) {
     });
 }
 
+pub(super) fn start_selected_staged(app: &mut App) {
+    if let Some(row) = app.selected_row() {
+        app.handle_ui_action(UiAction::Start(row.into_target()));
+    }
+}
+
 pub(super) fn cycle_selected_package_priority(app: &mut App) {
     let package_id = match app.selected_row() {
         Some(TuiRow::Package(package_id)) => Some(package_id),

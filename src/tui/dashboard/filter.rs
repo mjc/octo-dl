@@ -196,6 +196,7 @@ const fn matches_complete_package(
         PackageStatus::Complete => true,
         PackageStatus::Pending
         | PackageStatus::Queued
+        | PackageStatus::Staged
         | PackageStatus::Downloading
         | PackageStatus::Partial
         | PackageStatus::Failed => present_files > 0 && completed_files == present_files,
@@ -302,7 +303,9 @@ fn snapshot_package_flags(
                     active = true;
                 }
                 DashboardFileStatus::Error { .. } => any_failed = true,
-                DashboardFileStatus::Queued | DashboardFileStatus::Complete => {}
+                DashboardFileStatus::Queued
+                | DashboardFileStatus::Staged
+                | DashboardFileStatus::Complete => {}
             }
         }
     }
@@ -322,7 +325,9 @@ const fn snapshot_file_flags(status: &DashboardFileStatus) -> ItemFilterFlags {
         }
         DashboardFileStatus::Complete => ItemFilterFlags::for_file(false, true, false),
         DashboardFileStatus::Error { .. } => ItemFilterFlags::for_file(false, false, true),
-        DashboardFileStatus::Queued => ItemFilterFlags::for_file(false, false, false),
+        DashboardFileStatus::Queued | DashboardFileStatus::Staged => {
+            ItemFilterFlags::for_file(false, false, false)
+        }
     }
 }
 

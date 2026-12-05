@@ -708,12 +708,14 @@ impl QuitPolicy {
 pub enum UiAction {
     AddUrls(Vec<String>),
     AddLocalUrls(Vec<String>),
+    AddStagedUrls(Vec<String>),
     Login {
         email: String,
         password: String,
         mfa: String,
     },
     TogglePause,
+    Start(QueueTarget),
     Delete(QueueTarget),
     Retry(QueueTarget),
     RetryUrl(String),
@@ -736,6 +738,7 @@ pub enum UiAction {
         duplicate_policy: Option<crate::config::DuplicatePolicy>,
         min_free_bytes: Option<u64>,
         max_download_bytes_per_sec: Option<crate::download::RateLimitOverride>,
+        start_staged: Option<bool>,
     },
 }
 
@@ -744,8 +747,12 @@ impl std::fmt::Debug for UiAction {
         match self {
             Self::AddUrls(urls) => formatter.debug_tuple("AddUrls").field(urls).finish(),
             Self::AddLocalUrls(urls) => formatter.debug_tuple("AddLocalUrls").field(urls).finish(),
+            Self::AddStagedUrls(urls) => {
+                formatter.debug_tuple("AddStagedUrls").field(urls).finish()
+            }
             Self::Login { .. } => formatter.debug_tuple("Login").field(&"[REDACTED]").finish(),
             Self::TogglePause => formatter.write_str("TogglePause"),
+            Self::Start(target) => formatter.debug_tuple("Start").field(target).finish(),
             Self::Delete(target) => formatter.debug_tuple("Delete").field(target).finish(),
             Self::Retry(target) => formatter.debug_tuple("Retry").field(target).finish(),
             Self::RetryUrl(url) => formatter.debug_tuple("RetryUrl").field(url).finish(),
@@ -773,6 +780,7 @@ impl std::fmt::Debug for UiAction {
                 duplicate_policy,
                 min_free_bytes,
                 max_download_bytes_per_sec,
+                start_staged,
             } => formatter
                 .debug_struct("UpdateConfig")
                 .field("chunks_per_file", chunks_per_file)
@@ -783,6 +791,7 @@ impl std::fmt::Debug for UiAction {
                 .field("duplicate_policy", duplicate_policy)
                 .field("min_free_bytes", min_free_bytes)
                 .field("max_download_bytes_per_sec", max_download_bytes_per_sec)
+                .field("start_staged", start_staged)
                 .finish(),
         }
     }

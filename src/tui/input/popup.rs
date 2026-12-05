@@ -192,6 +192,7 @@ fn update_active_config_field(app: &mut App, field: ConfigField, increment: bool
         duplicate_policy: None,
         min_free_bytes: None,
         max_download_bytes_per_sec: None,
+        start_staged: None,
     });
 }
 

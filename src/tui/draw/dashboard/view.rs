@@ -53,6 +53,7 @@ impl DashboardActivityCounts {
 #[derive(Clone, Copy)]
 pub(in crate::tui::draw) enum DashboardFileStatusView<'a> {
     Queued,
+    Staged,
     Downloading,
     Verifying,
     Complete,
@@ -345,12 +346,14 @@ impl App {
             DashboardFileStatusView::Downloading => "downloading",
             DashboardFileStatusView::Complete => "complete",
             DashboardFileStatusView::Error(_) => "failed",
+            DashboardFileStatusView::Staged => "staged",
             DashboardFileStatusView::Queued => "queued",
         };
         let speed = self.file_speed(file_id);
         let error = match status {
             DashboardFileStatusView::Error(msg) => Some(msg.to_owned()),
             DashboardFileStatusView::Queued
+            | DashboardFileStatusView::Staged
             | DashboardFileStatusView::Downloading
             | DashboardFileStatusView::Verifying
             | DashboardFileStatusView::Complete => None,
@@ -370,6 +373,7 @@ impl App {
             completed_files: usize::from(match status {
                 DashboardFileStatusView::Complete => true,
                 DashboardFileStatusView::Queued
+                | DashboardFileStatusView::Staged
                 | DashboardFileStatusView::Downloading
                 | DashboardFileStatusView::Verifying
                 | DashboardFileStatusView::Error(_) => false,
@@ -500,7 +504,9 @@ impl DashboardView for DownloadDashboardState {
                 DashboardFileStatus::Verifying => DashboardActivityKind::Verifying,
                 DashboardFileStatus::Error { .. } => DashboardActivityKind::Error,
                 DashboardFileStatus::Downloading => DashboardActivityKind::Downloading,
-                DashboardFileStatus::Queued => DashboardActivityKind::Queued,
+                DashboardFileStatus::Queued | DashboardFileStatus::Staged => {
+                    DashboardActivityKind::Queued
+                }
                 DashboardFileStatus::Complete => DashboardActivityKind::Complete,
             };
             counts.record(kind);
@@ -518,6 +524,7 @@ impl DashboardView for DownloadDashboardState {
                 .and_then(|file| match &file.status {
                     DashboardFileStatus::Error { message } => Some(message.as_str()),
                     DashboardFileStatus::Queued
+                    | DashboardFileStatus::Staged
                     | DashboardFileStatus::Downloading
                     | DashboardFileStatus::Verifying
                     | DashboardFileStatus::Complete => None,
@@ -572,6 +579,7 @@ impl DashboardView for DownloadDashboardState {
                             .filter(|file| match file.status {
                                 DashboardFileStatus::Downloading => true,
                                 DashboardFileStatus::Queued
+                                | DashboardFileStatus::Staged
                                 | DashboardFileStatus::Verifying
                                 | DashboardFileStatus::Complete
                                 | DashboardFileStatus::Error { .. } => false,
@@ -583,6 +591,8 @@ impl DashboardView for DownloadDashboardState {
                         "verify"
                     } else if package.status.is_downloading() {
                         "active"
+                    } else if package.status.is_staged() {
+                        "staged"
                     } else {
                         ""
                     };
@@ -643,6 +653,7 @@ impl<'a> DashboardFileStatusView<'a> {
         }
         match file.status_ref() {
             crate::tui::app::VisibleFileStatusRef::Queued => Self::Queued,
+            crate::tui::app::VisibleFileStatusRef::Staged => Self::Staged,
             crate::tui::app::VisibleFileStatusRef::Downloading => Self::Downloading,
             crate::tui::app::VisibleFileStatusRef::Complete => Self::Complete,
             crate::tui::app::VisibleFileStatusRef::Error(message) => Self::Error(message),
@@ -652,6 +663,7 @@ impl<'a> DashboardFileStatusView<'a> {
     pub(super) fn from_snapshot(status: &'a DashboardFileStatus) -> Self {
         match status {
             DashboardFileStatus::Queued => Self::Queued,
+            DashboardFileStatus::Staged => Self::Staged,
             DashboardFileStatus::Downloading => Self::Downloading,
             DashboardFileStatus::Verifying => Self::Verifying,
             DashboardFileStatus::Complete => Self::Complete,
@@ -685,6 +697,7 @@ impl DownloadDashboardState {
                 if match file.status {
                     DashboardFileStatus::Downloading => true,
                     DashboardFileStatus::Queued
+                    | DashboardFileStatus::Staged
                     | DashboardFileStatus::Verifying
                     | DashboardFileStatus::Complete
                     | DashboardFileStatus::Error { .. } => false,
@@ -735,6 +748,7 @@ impl DownloadDashboardState {
             DashboardFileStatus::Downloading => ("downloading", None),
             DashboardFileStatus::Verifying => ("verifying", None),
             DashboardFileStatus::Complete => ("complete", None),
+            DashboardFileStatus::Staged => ("staged", None),
             DashboardFileStatus::Queued => ("queued", None),
             DashboardFileStatus::Error { message } => ("failed", Some(message.clone())),
         };
@@ -756,6 +770,7 @@ impl DownloadDashboardState {
             completed_files: usize::from(match file.status {
                 DashboardFileStatus::Complete => true,
                 DashboardFileStatus::Queued
+                | DashboardFileStatus::Staged
                 | DashboardFileStatus::Downloading
                 | DashboardFileStatus::Verifying
                 | DashboardFileStatus::Error { .. } => false,

@@ -544,6 +544,7 @@ pub(super) fn render_file_row(
         DashboardFileStatusView::Downloading => ("\u{25cf}", Color::Cyan),
         DashboardFileStatusView::Verifying => ("\u{25d0}", Color::Yellow),
         DashboardFileStatusView::Queued => ("\u{00b7}", Color::DarkGray),
+        DashboardFileStatusView::Staged => ("\u{25c7}", Color::Magenta),
         DashboardFileStatusView::Complete => ("\u{2713}", Color::Green),
         DashboardFileStatusView::Error(_) => ("\u{2717}", Color::Red),
     };
@@ -597,6 +598,7 @@ pub(super) fn render_file_row(
     let complete = match file.status {
         DashboardFileStatusView::Complete => true,
         DashboardFileStatusView::Queued
+        | DashboardFileStatusView::Staged
         | DashboardFileStatusView::Downloading
         | DashboardFileStatusView::Verifying
         | DashboardFileStatusView::Error(_) => false,
@@ -608,6 +610,7 @@ pub(super) fn render_file_row(
         DashboardFileStatusView::Verifying => Color::Yellow,
         DashboardFileStatusView::Complete => Color::Green,
         DashboardFileStatusView::Error(_) => Color::Red,
+        DashboardFileStatusView::Staged => Color::Magenta,
         DashboardFileStatusView::Queued => Color::DarkGray,
     };
 
@@ -889,6 +892,7 @@ fn format_file_state(file: &DashboardFileView<'_>, narrow: bool) -> String {
             }
         }
         DashboardFileStatusView::Queued => "queued".to_string(),
+        DashboardFileStatusView::Staged => "staged".to_string(),
         DashboardFileStatusView::Complete => "done".to_string(),
         DashboardFileStatusView::Error(message) => {
             if narrow || message.is_empty() {

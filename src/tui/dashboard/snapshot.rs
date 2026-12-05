@@ -35,6 +35,7 @@ fn file_status(app: &App, file: VisibleFileRef<'_>) -> DashboardFileStatus {
     }
     match file.status_ref() {
         VisibleFileStatusRef::Queued => DashboardFileStatus::Queued,
+        VisibleFileStatusRef::Staged => DashboardFileStatus::Staged,
         VisibleFileStatusRef::Downloading => DashboardFileStatus::Downloading,
         VisibleFileStatusRef::Complete => DashboardFileStatus::Complete,
         VisibleFileStatusRef::Error(message) => DashboardFileStatus::Error {

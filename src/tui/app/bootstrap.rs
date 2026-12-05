@@ -140,6 +140,7 @@ impl App {
             dashboard_snapshot_cache: SharedDashboardSnapshot::default(),
             overlay_files: IndexMap::new(),
             deleted_url_tombstones: FxHashSet::default(),
+            staged_urls: FxHashSet::default(),
             file_ui: FileUiMap::default(),
             queued_file_effects: IndexMap::new(),
             pending_url_submissions: rustc_hash::FxHashSet::default(),

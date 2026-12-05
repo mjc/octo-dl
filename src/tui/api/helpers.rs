@@ -51,15 +51,24 @@ pub(super) fn send_ui_action(state: &ApiState, action: UiAction) -> axum::respon
     })
 }
 
-/// Dispatches extracted URLs to the interactive runtime.
-pub(super) fn dispatch_urls(state: &ApiState, urls: Vec<String>) -> DispatchOutcome {
+/// Dispatches extracted URLs to the interactive runtime, optionally staged.
+pub(super) fn dispatch_urls_with_stage(
+    state: &ApiState,
+    urls: Vec<String>,
+    staged: bool,
+) -> DispatchOutcome {
     if urls.is_empty() {
         return DispatchOutcome::Noop;
     }
+    let action = if staged {
+        UiAction::AddStagedUrls(urls)
+    } else {
+        UiAction::AddUrls(urls)
+    };
     state
         .shared
         .action_tx
-        .try_send(UiAction::AddUrls(urls))
+        .try_send(action)
         .map_or(DispatchOutcome::Unavailable, |()| DispatchOutcome::Accepted)
 }
 
