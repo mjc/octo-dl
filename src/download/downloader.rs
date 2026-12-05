@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
-use crate::config::DownloadConfig;
+use crate::config::{DownloadConfig, DuplicatePolicy};
 use crate::error::{Error, Result};
 use crate::fs::{FileSystem, TokioFileSystem};
 
@@ -13,8 +14,10 @@ use super::collect::{CollectedCandidate, InspectedCandidates, inspect_candidates
 #[cfg(any(feature = "cli", feature = "tui", test))]
 use super::inspect::{InspectedLocalFile, inspect_local_file as inspect_local_file_with_fs};
 use super::path::{
-    ResolvedOutputTarget, has_reserved_artifact_name, resolve_output_path_under_root,
+    ResolvedOutputTarget, has_reserved_artifact_name, renamed_collision_candidate,
+    resolve_output_path_under_root,
 };
+use super::throttle::BandwidthLimiter;
 
 /// Fetches public-link metadata with a fresh anonymous MEGA client.
 ///
@@ -36,17 +39,20 @@ pub struct Downloader<F: FileSystem = TokioFileSystem> {
     pub(super) client: mega::Client,
     pub(super) config: DownloadConfig,
     pub(super) fs: F,
+    pub(super) limiter: Arc<BandwidthLimiter>,
 }
 
 impl Downloader<TokioFileSystem> {
     /// Creates a new downloader with the default file system.
     #[must_use]
     pub fn new(client: mega::Client, config: DownloadConfig) -> Self {
+        let limiter = Arc::new(BandwidthLimiter::new(config.max_download_bytes_per_sec));
         Self {
             client,
             fs: TokioFileSystem::new()
                 .with_download_root(config.path.as_deref().map(std::path::PathBuf::from)),
             config,
+            limiter,
         }
     }
 }
@@ -84,10 +90,59 @@ impl<F: FileSystem> Downloader<F> {
         Ok(ResolvedOutputTarget::from_direct_path(path, direct_path))
     }
 
+    /// Resolves an output target, disambiguating existing destination filenames when
+    /// `DuplicatePolicy::Rename` is configured.
+    pub(super) async fn resolve_output_target_for_download(
+        &self,
+        path: &str,
+    ) -> Result<(String, ResolvedOutputTarget<'static>)> {
+        let mut chosen = path.to_string();
+        if self.config.effective_duplicate_policy() == DuplicatePolicy::Rename {
+            let initial = self.resolve_output_target(&chosen)?;
+            if self.fs.file_exists(initial.direct_path()).await {
+                let mut found = None;
+                for attempt in 1..=10_000_usize {
+                    let candidate = renamed_collision_candidate(path, attempt);
+                    let resolved = self.resolve_output_target(&candidate)?;
+                    if !self.fs.file_exists(resolved.direct_path()).await {
+                        found = Some(candidate);
+                        break;
+                    }
+                }
+                chosen = found.ok_or_else(|| {
+                    Error::Download(format!(
+                        "exhausted duplicate rename attempts for output path {path}"
+                    ))
+                })?;
+            }
+        }
+        let target = self.resolve_output_target(&chosen)?.into_owned();
+        Ok((chosen, target))
+    }
+
     /// Creates a new downloader with a custom file system implementation.
     #[must_use]
-    pub const fn with_fs(client: mega::Client, config: DownloadConfig, fs: F) -> Self {
-        Self { client, config, fs }
+    pub fn with_fs(client: mega::Client, config: DownloadConfig, fs: F) -> Self {
+        let limiter = Arc::new(BandwidthLimiter::new(config.max_download_bytes_per_sec));
+        Self {
+            client,
+            config,
+            fs,
+            limiter,
+        }
+    }
+
+    /// Attaches a shared bandwidth limiter across multiple downloads or tasks.
+    #[must_use]
+    pub fn with_limiter(mut self, limiter: Arc<BandwidthLimiter>) -> Self {
+        self.limiter = limiter;
+        self
+    }
+
+    /// Returns the shared bandwidth limiter used by this downloader.
+    #[must_use]
+    pub const fn limiter(&self) -> &Arc<BandwidthLimiter> {
+        &self.limiter
     }
 
     /// Returns a reference to the underlying MEGA client.
@@ -109,8 +164,13 @@ impl<F: FileSystem> Downloader<F> {
         target: &ResolvedOutputTarget<'_>,
         expected_size: u64,
     ) -> InspectedLocalFile {
-        inspect_local_file_with_fs(&self.fs, target, expected_size, self.config.force_overwrite)
-            .await
+        inspect_local_file_with_fs(
+            &self.fs,
+            target,
+            expected_size,
+            self.config.should_overwrite_existing(),
+        )
+        .await
     }
 
     /// Classifies a file's current status on disk.

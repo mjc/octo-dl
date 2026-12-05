@@ -135,6 +135,10 @@ pub(super) struct App {
     pub(super) paused: bool,
     // Config
     pub(super) config: ConfigState,
+    // Bandwidth & disk space runtime controls
+    pub(super) bandwidth_limiter: std::sync::Arc<crate::download::BandwidthLimiter>,
+    pub(super) disk_available_bytes: Option<u64>,
+    pub(super) low_disk_paused: bool,
     // Channels
     pub(super) event_tx: super::event::DownloadEventSender,
     /// Always valid — URLs buffer in the channel until the download task starts.

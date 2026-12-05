@@ -155,7 +155,7 @@ impl<F: FileSystem> Downloader<F> {
         target: &ResolvedOutputTarget<'_>,
         progress: &dyn DownloadProgress,
     ) -> Option<FileStats> {
-        if self.config.force_overwrite
+        if self.config.should_overwrite_existing()
             || self
                 .fs
                 .file_size(target.direct_path())

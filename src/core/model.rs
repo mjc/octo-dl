@@ -311,6 +311,62 @@ mod tests {
     }
 
     #[test]
+    fn pending_file_ids_prioritize_high_over_normal_over_low_stably() {
+        let mut state = DownloadState::new(SessionMeta::new());
+        let low_id = PackageId::new_v4();
+        let normal_id = PackageId::new_v4();
+        let high_id = PackageId::new_v4();
+        for (id, name, priority) in [
+            (low_id, "low", super::PackagePriority::Low),
+            (normal_id, "normal", super::PackagePriority::Normal),
+            (high_id, "high", super::PackagePriority::High),
+        ] {
+            state.packages.insert(
+                id,
+                super::PackageState {
+                    id,
+                    key: PackageKey::new(name),
+                    display_name: name.to_string(),
+                    progress: PackageProgressState::default(),
+                    error: None,
+                    priority,
+                },
+            );
+        }
+        for (file_id, package_id) in [
+            ("low-1", low_id),
+            ("norm-1", normal_id),
+            ("high-1", high_id),
+            ("norm-2", normal_id),
+            ("high-2", high_id),
+        ] {
+            state.files.insert(
+                FileId::from(file_id),
+                FileState {
+                    id: FileId::from(file_id),
+                    package_id,
+                    source_url: "https://example.invalid/file".to_string(),
+                    path: file_id.to_string(),
+                    size: 10,
+                    lifecycle: FileLifecycle::Queued,
+                    progress: FileProgressState::default(),
+                    accounting: FileAccounting::CurrentRun,
+                },
+            );
+        }
+
+        let ordered: Vec<_> = state
+            .pending_file_ids()
+            .into_iter()
+            .map(|id| id.as_str().to_string())
+            .collect();
+        assert_eq!(
+            ordered,
+            vec!["high-1", "high-2", "norm-1", "norm-2", "low-1"]
+        );
+    }
+
+    #[test]
     fn package_progress_status_preserves_status_precedence() {
         assert_eq!(
             PackageProgressState::default().status(false),
@@ -727,6 +783,44 @@ pub fn visible_completed_bytes_for_display(file: &FileState) -> u64 {
     file.progress.visible_completed_bytes.min(file.size)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackagePriority {
+    High,
+    #[default]
+    Normal,
+    Low,
+}
+
+impl PackagePriority {
+    #[must_use]
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::High => 2,
+            Self::Normal => 1,
+            Self::Low => 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn cycle(self) -> Self {
+        match self {
+            Self::Normal => Self::High,
+            Self::High => Self::Low,
+            Self::Low => Self::Normal,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::High => "HIGH",
+            Self::Normal => "NORM",
+            Self::Low => "LOW",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageState {
     pub id: PackageId,
@@ -734,6 +828,7 @@ pub struct PackageState {
     pub display_name: String,
     pub progress: PackageProgressState,
     pub error: Option<String>,
+    pub priority: PackagePriority,
 }
 
 impl PackageState {
@@ -983,11 +1078,22 @@ impl DownloadState {
     pub fn pending_file_ids(&self) -> Vec<FileId> {
         #[cfg(test)]
         PENDING_FILE_IDS_CALLS.with(|count| count.set(count.get().saturating_add(1)));
-        self.files
+        let mut pending: Vec<(u8, FileId)> = self
+            .files
             .values()
             .filter(|file| file.lifecycle.is_pending())
-            .map(|file| file.id.clone())
-            .collect()
+            .map(|file| {
+                let rank = self
+                    .packages
+                    .get(&file.package_id)
+                    .map_or(PackagePriority::Normal.rank(), |package| {
+                        package.priority.rank()
+                    });
+                (rank, file.id.clone())
+            })
+            .collect();
+        pending.sort_by(|(a, _), (b, _)| b.cmp(a));
+        pending.into_iter().map(|(_, id)| id).collect()
     }
 
     #[must_use]

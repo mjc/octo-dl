@@ -23,6 +23,7 @@ fn insert_package(
                 ..PackageProgressState::default()
             },
             error: None,
+            priority: PackagePriority::Normal,
         },
     );
     for (file_id, size) in files {
@@ -56,6 +57,7 @@ fn sample_state() -> DownloadState {
                 ..PackageProgressState::default()
             },
             error: None,
+            priority: PackagePriority::Normal,
         },
     );
     state.files.insert(
@@ -352,6 +354,7 @@ fn package_resolved_reuses_existing_nonempty_package_for_same_source_url() {
                 ..PackageProgressState::default()
             },
             error: None,
+            priority: PackagePriority::Normal,
         },
     );
     state.files.insert(
@@ -415,6 +418,7 @@ fn package_resolved_placeholder_refresh_does_not_clobber_resolved_display_name()
                 ..PackageProgressState::default()
             },
             error: None,
+            priority: PackagePriority::Normal,
         },
     );
     state.files.insert(
@@ -484,6 +488,7 @@ fn package_resolved_reassigns_existing_files_to_new_package_id_for_same_url() {
                 ..PackageProgressState::default()
             },
             error: None,
+            priority: PackagePriority::Normal,
         },
     );
     state.files.insert(
@@ -595,6 +600,7 @@ fn deleting_middle_source_url_preserves_other_resume_urls_in_order() {
                     ..PackageProgressState::default()
                 },
                 error: None,
+                priority: PackagePriority::Normal,
             },
         );
         state.files.insert(
@@ -653,6 +659,7 @@ fn insert_file_state_places_files_into_package_group_order() {
                 display_name: label.to_string(),
                 progress: PackageProgressState::default(),
                 error: None,
+                priority: PackagePriority::Normal,
             },
         );
     }

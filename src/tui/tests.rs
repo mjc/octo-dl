@@ -210,6 +210,7 @@ fn save_rejects_empty_synthetic_package_placeholders() {
         display_name: "Batch Folder".to_string(),
         files: Vec::new(),
         error: Some("boom".to_string()),
+        priority: crate::core::PackagePriority::Normal,
     });
     assert!(session.save().is_err());
     assert!(SessionSnapshot::latest().is_none());
@@ -420,6 +421,7 @@ fn resume_session_requeues_each_source_url_for_merged_package() {
         display_name: "Merged Folder".to_string(),
         files: Vec::new(),
         error: None,
+        priority: crate::core::PackagePriority::Normal,
     });
     session.packages[0].files = vec![
         crate::core::FileState {
@@ -813,6 +815,7 @@ fn ui_retry_empty_failed_package_requeues_source_url() {
             display_name: "Retry Folder".to_string(),
             progress: crate::core::model::PackageProgressState::default(),
             error: Some("boom".to_string()),
+            priority: crate::core::PackagePriority::Normal,
         });
     app.sync_visible_files();
 

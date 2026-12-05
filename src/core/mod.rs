@@ -6,8 +6,8 @@ pub mod session;
 
 pub use model::{
     DownloadState, FileAccounting, FileId, FileLifecycle, FileProgressState, FileState, PackageId,
-    PackageKey, PackageProgressState, PackageState, PackageStatus, SessionMeta, SessionRunStatus,
-    TotalsState, UrlId, VerifyOrigin, visible_completed_bytes_for_display,
+    PackageKey, PackagePriority, PackageProgressState, PackageState, PackageStatus, SessionMeta,
+    SessionRunStatus, TotalsState, UrlId, VerifyOrigin, visible_completed_bytes_for_display,
 };
 pub use progress::{ProgressDelta, RateEstimator};
 #[cfg(test)]

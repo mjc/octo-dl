@@ -723,12 +723,19 @@ pub enum UiAction {
         target: QueueTarget,
         delta: isize,
     },
+    SetPackagePriority {
+        package_id: PackageId,
+        priority: crate::core::PackagePriority,
+    },
     UpdateConfig {
         chunks_per_file: Option<std::num::NonZeroUsize>,
         mega_chunks_per_request: Option<std::num::NonZeroUsize>,
         concurrent_files: Option<std::num::NonZeroUsize>,
         force_overwrite: Option<bool>,
         cleanup_on_error: Option<bool>,
+        duplicate_policy: Option<crate::config::DuplicatePolicy>,
+        min_free_bytes: Option<u64>,
+        max_download_bytes_per_sec: Option<crate::download::RateLimitOverride>,
     },
 }
 
@@ -749,12 +756,23 @@ impl std::fmt::Debug for UiAction {
                 .field("target", target)
                 .field("delta", delta)
                 .finish(),
+            Self::SetPackagePriority {
+                package_id,
+                priority,
+            } => formatter
+                .debug_struct("SetPackagePriority")
+                .field("package_id", package_id)
+                .field("priority", priority)
+                .finish(),
             Self::UpdateConfig {
                 chunks_per_file,
                 mega_chunks_per_request,
                 concurrent_files,
                 force_overwrite,
                 cleanup_on_error,
+                duplicate_policy,
+                min_free_bytes,
+                max_download_bytes_per_sec,
             } => formatter
                 .debug_struct("UpdateConfig")
                 .field("chunks_per_file", chunks_per_file)
@@ -762,6 +780,9 @@ impl std::fmt::Debug for UiAction {
                 .field("concurrent_files", concurrent_files)
                 .field("force_overwrite", force_overwrite)
                 .field("cleanup_on_error", cleanup_on_error)
+                .field("duplicate_policy", duplicate_policy)
+                .field("min_free_bytes", min_free_bytes)
+                .field("max_download_bytes_per_sec", max_download_bytes_per_sec)
                 .finish(),
         }
     }

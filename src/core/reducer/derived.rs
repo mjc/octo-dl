@@ -228,6 +228,7 @@ mod tests {
                 display_name: "pkg".to_string(),
                 progress: PackageProgressState::default(),
                 error: None,
+                priority: crate::core::PackagePriority::Normal,
             },
         );
         state.files.insert(
@@ -285,6 +286,7 @@ mod tests {
                 display_name: "pkg".to_string(),
                 progress: PackageProgressState::default(),
                 error: None,
+                priority: crate::core::PackagePriority::Normal,
             },
         );
         state.files.insert(

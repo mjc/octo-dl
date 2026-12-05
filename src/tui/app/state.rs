@@ -228,6 +228,7 @@ const fn core_event_requires_visible_sync(event: &CoreEvent) -> bool {
         | CoreEvent::FileRetryRequested { .. }
         | CoreEvent::FileResetRequested { .. }
         | CoreEvent::PackageMoveRequested { .. }
+        | CoreEvent::PackagePriorityUpdated { .. }
         | CoreEvent::FileMoveRequested { .. }
         | CoreEvent::RestartReconciled { .. } => true,
     }
@@ -243,6 +244,7 @@ const fn core_event_requires_pending_sync(event: &CoreEvent) -> bool {
         | CoreEvent::FileRetryRequested { .. }
         | CoreEvent::FileResetRequested { .. }
         | CoreEvent::PackageMoveRequested { .. }
+        | CoreEvent::PackagePriorityUpdated { .. }
         | CoreEvent::FileMoveRequested { .. }
         | CoreEvent::RestartReconciled { .. } => true,
         CoreEvent::UrlSubmitted { .. }
@@ -1068,6 +1070,7 @@ mod shutdown_tests {
                     accounting: FileAccounting::CurrentRun,
                 }],
                 error: None,
+                priority: crate::core::PackagePriority::Normal,
             }],
         };
 

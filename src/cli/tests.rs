@@ -110,6 +110,7 @@ fn resume_config_uses_saved_values_unless_cli_overrides_them() {
         concurrent_files: std::num::NonZeroUsize::new(9).unwrap(),
         force_overwrite: true,
         cleanup_on_error: true,
+        ..DownloadConfig::default()
     };
     let defaults = parse_args(std::iter::empty()).expect("defaults should parse");
     let resumed = effective_resume_config(&saved, defaults.overrides);
@@ -458,6 +459,7 @@ fn duplicate_session_package_registration_is_deduplicated() {
             128,
         )],
         error: None,
+        priority: crate::core::PackagePriority::Normal,
     });
 
     let package_entry = session
@@ -597,4 +599,32 @@ async fn download_all_persists_completed_file_incrementally() {
     );
 
     good_server.shutdown().await.unwrap();
+}
+
+#[test]
+fn parse_args_supports_rate_limit_disk_floor_and_duplicate_policy() {
+    let parsed = parse_args(
+        [
+            "--max-rate",
+            "10M",
+            "--min-free-bytes",
+            "2G",
+            "--duplicate-policy",
+            "rename",
+            "https://mega.nz/file/abc#def",
+        ]
+        .map(str::to_string),
+    )
+    .expect("new runway flags should parse");
+    let config = parsed.overrides.to_download_config();
+    assert_eq!(
+        config.max_download_bytes_per_sec,
+        std::num::NonZeroU64::new(10 * 1024 * 1024)
+    );
+    assert_eq!(config.min_free_bytes, 2 * 1024 * 1024 * 1024);
+    assert_eq!(
+        config.duplicate_policy,
+        crate::config::DuplicatePolicy::Rename
+    );
+    assert!(!config.force_overwrite);
 }

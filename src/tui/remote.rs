@@ -696,10 +696,11 @@ fn handle_attached_browsing_key(
         KeyCode::Enter => app.toggle_selected_package(),
         KeyCode::Right => app.set_selected_package_expanded(true),
         KeyCode::Left => app.set_selected_package_expanded(false),
-        KeyCode::Char('p' | ' ' | 'a' | 'c' | 'd') | KeyCode::Delete if !connected => {}
+        KeyCode::Char('p' | ' ' | 'P' | 'a' | 'c' | 'd') | KeyCode::Delete if !connected => {}
         KeyCode::Char('p' | ' ') => {
             spawn_remote_action(remote_actions, RemoteAction::Pause, None, app);
         }
+        KeyCode::Char('P') => cycle_attached_priority(remote_actions, app),
         KeyCode::Char('a') => {
             let mut input = tui_input::Input::default();
             input.handle(tui_input::InputRequest::GoToEnd);
@@ -918,6 +919,42 @@ fn submit_attached_urls(
                 Err(error) => format!("URL submission failed: {error}"),
             }
         },
+        app,
+    );
+}
+
+fn cycle_attached_priority(remote_actions: &mut RemoteActionTarget, app: &mut AttachedDashboard) {
+    let Some((package_id, next_priority)) = app.visible_state().and_then(|visible| {
+        let row = visible.rows.get(app.list_state.selected()?)?;
+        let package_id = match row {
+            super::dashboard::DashboardRow::Package { package_id }
+            | super::dashboard::DashboardRow::File {
+                package_id: Some(package_id),
+                ..
+            } => package_id.clone(),
+            super::dashboard::DashboardRow::File {
+                package_id: None, ..
+            } => return None,
+        };
+        let current = visible
+            .packages
+            .iter()
+            .find(|package| package.id == package_id)
+            .map_or(crate::core::PackagePriority::Normal, |package| {
+                package.priority
+            });
+        Some((package_id, current.cycle()))
+    }) else {
+        set_attached_status(app, "Select a package row first".to_string());
+        return;
+    };
+    let label = next_priority.label();
+    remote_actions.spawn_post(
+        "priority",
+        Some(serde_json::json!({ "id": package_id, "priority": next_priority })),
+        Some(format!("Setting priority to {label}")),
+        "Priority update failed".into(),
+        move |_response| async move { format!("Package priority set to {label}") },
         app,
     );
 }

@@ -257,6 +257,13 @@ fn header_right_parts<V: DashboardView + ?Sized>(
         speed.push_str("/s");
         parts.push((speed, Color::Cyan));
     }
+    if let Some(cap) = metrics.effective_rate_limit {
+        let mut cap_label = String::with_capacity(18);
+        cap_label.push_str("cap ");
+        push_byte_label(&mut cap_label, cap);
+        cap_label.push_str("/s");
+        parts.push((cap_label, Color::Yellow));
+    }
 
     let active = counts.downloading + counts.verifying;
     if active > 0 || counts.queued > 0 || counts.error_count > 0 {
@@ -287,9 +294,14 @@ fn header_right_parts<V: DashboardView + ?Sized>(
     }
 
     if !narrow && width >= 100 {
-        let mut sys_label = String::with_capacity(24);
+        let mut sys_label = String::with_capacity(36);
         let _ = write!(sys_label, "{}% cpu · ", (metrics.cpu_usage as u16).min(999));
         push_byte_label(&mut sys_label, metrics.memory_rss);
+        if let Some(free) = metrics.disk_available_bytes {
+            sys_label.push_str(" · ");
+            push_byte_label(&mut sys_label, free);
+            sys_label.push_str(" free");
+        }
         parts.push((sys_label, Color::DarkGray));
     }
     parts

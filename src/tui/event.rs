@@ -419,6 +419,7 @@ pub struct DownloadChannels {
     pub token_tx: mpsc::Sender<TokenMessage>,
     pub pause_rx: tokio::sync::watch::Receiver<bool>,
     pub task_cancellation: CancellationToken,
+    pub bandwidth_limiter: Arc<crate::download::BandwidthLimiter>,
 }
 
 #[derive(Debug)]

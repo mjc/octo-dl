@@ -404,6 +404,7 @@ fn dashboard_projection_hides_empty_failed_packages() {
             display_name: "Failed".to_string(),
             progress: crate::core::model::PackageProgressState::default(),
             error: Some("boom".to_string()),
+            priority: crate::core::PackagePriority::Normal,
         });
 
     let state = app.dashboard_state(DashboardUiMode::Tui);

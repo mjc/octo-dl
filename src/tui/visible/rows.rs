@@ -760,6 +760,7 @@ mod tests {
             display_name: "Package".to_string(),
             progress: crate::core::model::PackageProgressState::default(),
             error: None,
+            priority: crate::core::PackagePriority::Normal,
         };
         core.insert_package_for_test(package);
         for core_file in [
@@ -807,6 +808,7 @@ mod tests {
             display_name: "Package".to_string(),
             progress: crate::core::model::PackageProgressState::default(),
             error: None,
+            priority: crate::core::PackagePriority::Normal,
         });
         for core_file in [
             core_file_for_test(package_id, "f10", "file-10.mkv", 100, FileLifecycle::Queued),
@@ -884,6 +886,7 @@ mod tests {
                 display_name: name.to_string(),
                 progress: crate::core::model::PackageProgressState::default(),
                 error: None,
+                priority: crate::core::PackagePriority::Normal,
             });
             core.insert_file_for_test(core_file_for_test(id, name, path, 100, lifecycle));
         }

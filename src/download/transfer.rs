@@ -13,6 +13,7 @@ use crate::stats::{DownloadStatsTracker, FileStats};
 use super::callbacks::{
     ChunkVerifiedState, DownloadCallbackState, DownloadProgress, ProgressCallbackState,
 };
+use super::disk::ensure_disk_space;
 use super::downloader::Downloader;
 use super::path::ResolvedOutputTarget;
 use super::revalidate::{FastTrustProgress, ResumeValidation};
@@ -114,7 +115,7 @@ impl<F: FileSystem> Downloader<F> {
             sidecar_path.display(),
             boundaries.len()
         );
-        let resume_validation = if self.config.force_overwrite {
+        let resume_validation = if self.config.should_overwrite_existing() {
             ResumeValidation::empty(boundaries.len())
         } else {
             self.revalidate_resume_chunks(
@@ -158,7 +159,8 @@ impl<F: FileSystem> Downloader<F> {
                 node.size().saturating_sub(trusted_bytes),
                 trusted_bytes,
                 Arc::clone(progress),
-            ),
+            )
+            .with_throttling(Arc::clone(&self.limiter), cancellation_token.cloned()),
             ChunkVerifiedState::new(
                 resume_tracker,
                 LazySidecarWriter::new(sidecar_path.to_path_buf(), part_path.to_path_buf())?,
@@ -332,7 +334,7 @@ impl<F: FileSystem> Downloader<F> {
         // A configured root makes the caller's output name a relative,
         // trusted path. With no configured root, preserve the historical
         // direct-path API for library callers.
-        let target = self.resolve_output_target(path)?;
+        let (_chosen_path, target) = self.resolve_output_target_for_download(path).await?;
         if let Some(stats) = self
             .complete_existing_file(node, &target, progress.as_ref())
             .await
@@ -346,6 +348,13 @@ impl<F: FileSystem> Downloader<F> {
         let prepared = self
             .prepare_transfer_resume(node, &target, progress, cancellation_token.as_ref())
             .await?;
+
+        let remaining_bytes = node.size().saturating_sub(prepared.trusted_bytes);
+        ensure_disk_space(
+            target.direct_path(),
+            remaining_bytes,
+            self.config.min_free_bytes,
+        )?;
 
         let prepared = prepared.prepare_for_transfer(node.size()).await?;
         let OwnedValidatedResume {

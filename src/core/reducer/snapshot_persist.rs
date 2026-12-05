@@ -49,6 +49,7 @@ pub(crate) const fn should_persist_session(event: &CoreEvent) -> bool {
         | CoreEvent::FileRetryRequested { .. }
         | CoreEvent::FileResetRequested { .. }
         | CoreEvent::PackageMoveRequested { .. }
+        | CoreEvent::PackagePriorityUpdated { .. }
         | CoreEvent::FileMoveRequested { .. }
         | CoreEvent::RestartReconciled { .. } => true,
     }
@@ -118,6 +119,7 @@ pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
             display_name: package.display_name.clone(),
             files,
             error: package.error.clone(),
+            priority: package.priority,
         });
     }
     let urls = state
@@ -174,6 +176,7 @@ pub fn state_from_snapshot(snapshot: &SessionSnapshot) -> DownloadState {
                 display_name: package.display_name.clone(),
                 progress: PackageProgressState::default(),
                 error: package.error.clone(),
+                priority: package.priority,
             },
         );
         for file in &package.files {
@@ -210,6 +213,7 @@ mod tests {
                     ..PackageProgressState::default()
                 },
                 error: None,
+                priority: crate::core::PackagePriority::Normal,
             },
         );
         state.files.insert(
@@ -266,6 +270,7 @@ mod tests {
                     ..PackageProgressState::default()
                 },
                 error: None,
+                priority: crate::core::PackagePriority::Normal,
             },
         );
         state.files.insert(
@@ -349,6 +354,7 @@ mod tests {
                     ..PackageProgressState::default()
                 },
                 error: Some("boom".to_string()),
+                priority: crate::core::PackagePriority::Normal,
             },
         );
         state.files.insert(
@@ -390,6 +396,7 @@ mod tests {
                     ..PackageProgressState::default()
                 },
                 error: None,
+                priority: crate::core::PackagePriority::Normal,
             },
         );
         state.files.insert(
@@ -440,6 +447,7 @@ mod tests {
                         ..PackageProgressState::default()
                     },
                     error: None,
+                    priority: crate::core::PackagePriority::Normal,
                 },
             );
         }

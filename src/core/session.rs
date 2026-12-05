@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::DownloadConfig;
 use crate::core::model::{
     FileAccounting, FileId, FileLifecycle, FileProgressState, PackageId, PackageKey,
-    SessionRunStatus, UrlId,
+    PackagePriority, SessionRunStatus, UrlId,
 };
 
 const SESSION_VERSION: u32 = 6;
@@ -81,6 +81,8 @@ pub struct PackageSnapshot {
     pub files: Vec<crate::core::model::FileState>,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
+    pub priority: PackagePriority,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -777,6 +779,7 @@ mod tests {
             display_name: "Folder".to_string(),
             files: Vec::new(),
             error: None,
+            priority: PackagePriority::Normal,
         });
         paused.packages[0]
             .files
@@ -890,6 +893,7 @@ mod tests {
             display_name: "Folder".to_string(),
             files: Vec::new(),
             error: None,
+            priority: PackagePriority::Normal,
         });
         session.packages[0].files = vec![
             crate::core::model::FileState {
@@ -1049,6 +1053,7 @@ packages = []
                 ),
             ],
             error: None,
+            priority: PackagePriority::Normal,
         });
 
         session.mark_file_complete_by_id_or_path(remote_id.as_str(), "pkg/renamed (2).bin");

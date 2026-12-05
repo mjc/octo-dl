@@ -189,6 +189,9 @@ fn update_active_config_field(app: &mut App, field: ConfigField, increment: bool
         concurrent_files,
         force_overwrite,
         cleanup_on_error,
+        duplicate_policy: None,
+        min_free_bytes: None,
+        max_download_bytes_per_sec: None,
     });
 }
 

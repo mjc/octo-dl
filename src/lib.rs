@@ -67,7 +67,6 @@ pub(crate) use download::DownloadItem;
 pub(crate) use download::fetch_public_nodes;
 #[cfg(any(feature = "tui", test))]
 pub(crate) use download::{OwnedDownloadItem, ResumeReverify};
-#[cfg(any(feature = "cli", feature = "tui", test))]
 pub(crate) use format::format_bytes;
 #[cfg(any(feature = "cli", test))]
 pub(crate) use format::format_duration;

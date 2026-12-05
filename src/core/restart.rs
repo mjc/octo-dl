@@ -204,6 +204,7 @@ pub fn reconcile_restart(
                 display_name: package.display_name,
                 progress: PackageProgressState::default(),
                 error: package.error,
+                priority: package.priority,
             },
         );
 
@@ -306,6 +307,7 @@ mod tests {
                     accounting: FileAccounting::CurrentRun,
                 }],
                 error: None,
+                priority: crate::core::PackagePriority::Normal,
             }],
             config: crate::config::DownloadConfig::default(),
             credentials: crate::test_support::test_credentials(),
@@ -622,6 +624,7 @@ mod tests {
                     accounting: FileAccounting::CurrentRun,
                 }],
                 error: None,
+                priority: crate::core::PackagePriority::Normal,
             },
             PackageSnapshot {
                 id: package_id("batch-dup", &source_url),
@@ -638,6 +641,7 @@ mod tests {
                     accounting: FileAccounting::CurrentRun,
                 }],
                 error: None,
+                priority: crate::core::PackagePriority::Normal,
             },
         ];
         snapshot.prune_empty_packages();
@@ -653,6 +657,7 @@ mod tests {
             display_name: "Batch Folder".to_string(),
             files: Vec::new(),
             error: Some("boom".to_string()),
+            priority: crate::core::PackagePriority::Normal,
         });
         assert!(crate::core::session::validate_snapshot(&snapshot).is_err());
     }
@@ -666,6 +671,7 @@ mod tests {
             display_name: "Stale Package".to_string(),
             files: Vec::new(),
             error: Some("boom".to_string()),
+            priority: crate::core::PackagePriority::Normal,
         });
 
         assert!(crate::core::validate_snapshot(&snapshot).is_err());

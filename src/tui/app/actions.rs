@@ -212,6 +212,7 @@ impl App {
         if !self.paused {
             return;
         }
+        self.low_disk_paused = false;
         self.set_paused(false);
         self.set_status("Resuming downloads...");
     }
@@ -1065,6 +1066,10 @@ impl App {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Configuration updates carry optional per-setting overrides from UI and HTTP API"
+    )]
     pub(crate) fn apply_config_update(
         &mut self,
         chunks_per_file: Option<std::num::NonZeroUsize>,
@@ -1072,6 +1077,9 @@ impl App {
         concurrent_files: Option<std::num::NonZeroUsize>,
         force_overwrite: Option<bool>,
         cleanup_on_error: Option<bool>,
+        duplicate_policy: Option<crate::config::DuplicatePolicy>,
+        min_free_bytes: Option<u64>,
+        max_download_bytes_per_sec: Option<crate::download::RateLimitOverride>,
     ) -> ConfigUpdateOutcome {
         if let Some(value) = chunks_per_file {
             self.config.config.chunks_per_file = value;
@@ -1082,12 +1090,31 @@ impl App {
         if let Some(value) = concurrent_files {
             self.config.config.concurrent_files = value;
         }
+        if let Some(value) = duplicate_policy {
+            self.config.config.duplicate_policy = value;
+            self.config.config.force_overwrite = match value {
+                crate::config::DuplicatePolicy::Overwrite => true,
+                crate::config::DuplicatePolicy::Skip | crate::config::DuplicatePolicy::Rename => {
+                    false
+                }
+            };
+        }
         if let Some(value) = force_overwrite {
             self.config.config.force_overwrite = value;
+            if value {
+                self.config.config.duplicate_policy = crate::config::DuplicatePolicy::Overwrite;
+            }
         }
         if let Some(value) = cleanup_on_error {
             self.config.config.cleanup_on_error = value;
         }
+        if let Some(value) = min_free_bytes {
+            self.config.config.min_free_bytes = value;
+        }
+        if let Some(value) = max_download_bytes_per_sec {
+            self.config.config.max_download_bytes_per_sec = value.into_option();
+        }
+        self.sync_effective_rate_limit();
 
         self.core_state
             .session_meta
@@ -1176,12 +1203,25 @@ impl App {
             } => {
                 self.apply_core_event(CoreEvent::PackageMoveRequested { package_id, delta });
             }
+            UiAction::SetPackagePriority {
+                package_id,
+                priority,
+            } => {
+                self.apply_core_event(CoreEvent::PackagePriorityUpdated {
+                    package_id,
+                    priority,
+                });
+                self.set_alert_status(format!("Package priority set to {}", priority.label()));
+            }
             UiAction::UpdateConfig {
                 chunks_per_file,
                 mega_chunks_per_request,
                 concurrent_files,
                 force_overwrite,
                 cleanup_on_error,
+                duplicate_policy,
+                min_free_bytes,
+                max_download_bytes_per_sec,
             } => {
                 let _ = self.apply_config_update(
                     chunks_per_file,
@@ -1189,6 +1229,9 @@ impl App {
                     concurrent_files,
                     force_overwrite,
                     cleanup_on_error,
+                    duplicate_policy,
+                    min_free_bytes,
+                    max_download_bytes_per_sec,
                 );
             }
         }

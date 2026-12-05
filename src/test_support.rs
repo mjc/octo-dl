@@ -143,6 +143,7 @@ pub fn push_file(
             display_name: package_display_name,
             files: Vec::new(),
             error: None,
+            priority: crate::core::PackagePriority::Normal,
         });
         package_id
     };

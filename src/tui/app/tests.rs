@@ -192,6 +192,9 @@ fn config_update_is_explicitly_next_run_and_survives_core_events() {
         concurrent_files: std::num::NonZeroUsize::new(3),
         force_overwrite: Some(true),
         cleanup_on_error: None,
+        duplicate_policy: None,
+        min_free_bytes: None,
+        max_download_bytes_per_sec: None,
     });
 
     let expected = crate::DownloadConfig {
@@ -239,6 +242,9 @@ fn config_update_persists_accepted_values_to_service_config() {
         concurrent_files: std::num::NonZeroUsize::new(2),
         force_overwrite: Some(true),
         cleanup_on_error: Some(true),
+        duplicate_policy: None,
+        min_free_bytes: None,
+        max_download_bytes_per_sec: None,
     });
 
     let saved = crate::ServiceConfig::load(&config_path).expect("config should be saved");
@@ -2873,6 +2879,7 @@ fn visible_rows_hide_empty_failed_packages() {
             display_name: "Failed".to_string(),
             progress: crate::core::model::PackageProgressState::default(),
             error: Some("boom".to_string()),
+            priority: crate::core::PackagePriority::Normal,
         });
 
     assert!(app.visible_rows().is_empty());

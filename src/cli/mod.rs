@@ -34,6 +34,9 @@ struct CliDownloadOverrides {
     chunks_per_file: Option<std::num::NonZeroUsize>,
     concurrent_files: Option<std::num::NonZeroUsize>,
     force_overwrite: bool,
+    duplicate_policy: Option<crate::config::DuplicatePolicy>,
+    max_download_bytes_per_sec: Option<crate::download::RateLimitOverride>,
+    min_free_bytes: Option<u64>,
 }
 
 impl CliDownloadOverrides {
@@ -50,8 +53,24 @@ impl CliDownloadOverrides {
         if let Some(concurrent) = self.concurrent_files {
             config.concurrent_files = concurrent;
         }
+        if let Some(policy) = self.duplicate_policy {
+            config.duplicate_policy = policy;
+            config.force_overwrite = match policy {
+                crate::config::DuplicatePolicy::Overwrite => true,
+                crate::config::DuplicatePolicy::Skip | crate::config::DuplicatePolicy::Rename => {
+                    false
+                }
+            };
+        }
         if self.force_overwrite {
             config.force_overwrite = true;
+            config.duplicate_policy = crate::config::DuplicatePolicy::Overwrite;
+        }
+        if let Some(max_rate) = self.max_download_bytes_per_sec {
+            config.max_download_bytes_per_sec = max_rate.into_option();
+        }
+        if let Some(min_free) = self.min_free_bytes {
+            config.min_free_bytes = min_free;
         }
     }
 }
@@ -518,6 +537,7 @@ fn register_cli_package_in_session(
             display_name: package.display_name.clone(),
             files: Vec::new(),
             error: None,
+            priority: crate::core::PackagePriority::Normal,
         });
         session.packages.len() - 1
     };
@@ -737,6 +757,29 @@ where
             "-f" | "--force" => {
                 overrides.force_overwrite = true;
             }
+            "--duplicate-policy" => {
+                let raw = args.next().ok_or_else(|| {
+                    "--duplicate-policy requires skip, rename, or overwrite".to_string()
+                })?;
+                overrides.duplicate_policy = Some(parse_duplicate_policy(&raw)?);
+            }
+            "--max-rate" => {
+                let raw = args.next().ok_or_else(|| {
+                    "--max-rate requires a byte rate (e.g. 10M, 500K, 0)".to_string()
+                })?;
+                overrides.max_download_bytes_per_sec =
+                    Some(crate::download::RateLimitOverride::from_option(
+                        crate::download::parse_rate_limit(&raw)?,
+                    ));
+            }
+            "--min-free-bytes" => {
+                let raw = args.next().ok_or_else(|| {
+                    "--min-free-bytes requires a byte size (e.g. 2G, 500M, 0)".to_string()
+                })?;
+                overrides.min_free_bytes = Some(
+                    crate::download::parse_rate_limit(&raw)?.map_or(0, std::num::NonZeroU64::get),
+                );
+            }
             "-r" | "--resume" => {
                 resume = true;
             }
@@ -770,6 +813,17 @@ where
     Ok(CliOptions { action, overrides })
 }
 
+fn parse_duplicate_policy(value: &str) -> Result<crate::config::DuplicatePolicy, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "skip" => Ok(crate::config::DuplicatePolicy::Skip),
+        "rename" => Ok(crate::config::DuplicatePolicy::Rename),
+        "overwrite" => Ok(crate::config::DuplicatePolicy::Overwrite),
+        _ => Err(format!(
+            "--duplicate-policy requires skip, rename, or overwrite, got {value:?}"
+        )),
+    }
+}
+
 fn parse_positive_number<I>(args: &mut I, flag: &str) -> Result<std::num::NonZeroUsize, String>
 where
     I: Iterator<Item = String>,
@@ -799,6 +853,11 @@ fn print_usage() {
         defaults.concurrent_files
     );
     eprintln!("  -f, --force         Overwrite existing files");
+    eprintln!("  --duplicate-policy <skip|rename|overwrite>");
+    eprintln!("                      Collision policy for existing files (default: skip)");
+    eprintln!("  --max-rate <RATE>   Download speed cap (e.g. 10M, 500K, unlimited)");
+    eprintln!("  --min-free-bytes <SIZE>");
+    eprintln!("                      Minimum free disk space required (e.g. 2G, 0 to disable)");
     eprintln!("  -r, --resume        Resume a previous incomplete session");
     eprintln!("  --tui               Launch interactive TUI mode");
     eprintln!("  --ui tui            Equivalent explicit form");

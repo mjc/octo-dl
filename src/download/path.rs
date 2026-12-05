@@ -87,6 +87,26 @@ impl<'a> RelativeOutputPath<'a> {
     }
 }
 
+/// Derives a collision-avoiding relative path candidate such as `dir/file (1).ext`.
+#[must_use]
+pub(super) fn renamed_collision_candidate(path: &str, attempt: usize) -> String {
+    let p = Path::new(path);
+    let parent = p.parent().filter(|parent| !parent.as_os_str().is_empty());
+    let stem = p
+        .file_stem()
+        .map_or_else(|| "file".to_string(), |s| s.to_string_lossy().into_owned());
+    let renamed = match p.extension() {
+        Some(ext) if !ext.is_empty() => {
+            format!("{stem} ({attempt}).{}", ext.to_string_lossy())
+        }
+        _ => format!("{stem} ({attempt})"),
+    };
+    match parent {
+        Some(dir) => format!("{}/{renamed}", dir.to_string_lossy()),
+        None => renamed,
+    }
+}
+
 /// Derived `.part` and resume sidecar artifact paths for a direct output path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactPaths {
@@ -107,7 +127,7 @@ impl ArtifactPaths {
 /// derived `.part` and resume sidecar artifact paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ResolvedOutputTarget<'a> {
-    logical: &'a str,
+    logical: Cow<'a, str>,
     direct: Cow<'a, Path>,
     artifacts: ArtifactPaths,
 }
@@ -116,9 +136,17 @@ impl<'a> ResolvedOutputTarget<'a> {
     pub(super) fn from_direct_path(logical_path: &'a str, direct_path: Cow<'a, Path>) -> Self {
         let artifacts = ArtifactPaths::for_output(&direct_path);
         Self {
-            logical: logical_path,
+            logical: Cow::Borrowed(logical_path),
             direct: direct_path,
             artifacts,
+        }
+    }
+
+    pub(super) fn into_owned(self) -> ResolvedOutputTarget<'static> {
+        ResolvedOutputTarget {
+            logical: Cow::Owned(self.logical.into_owned()),
+            direct: Cow::Owned(self.direct.into_owned()),
+            artifacts: self.artifacts,
         }
     }
 
@@ -127,8 +155,8 @@ impl<'a> ResolvedOutputTarget<'a> {
         Self::from_direct_path(logical_path, Cow::Borrowed(Path::new(logical_path)))
     }
 
-    pub(super) const fn logical_path(&self) -> &'a str {
-        self.logical
+    pub(super) fn logical_path(&self) -> &str {
+        self.logical.as_ref()
     }
 
     pub(super) fn direct_path(&self) -> &Path {

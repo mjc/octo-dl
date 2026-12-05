@@ -354,6 +354,7 @@ impl App {
             token_tx,
         } = self.download_task.take_pending_channels()?;
 
+        self.sync_effective_rate_limit();
         self.ensure_download_session(&config);
         let task_cancellation = CancellationToken::new();
 
@@ -364,6 +365,7 @@ impl App {
             token_tx,
             pause_rx,
             task_cancellation: task_cancellation.clone(),
+            bandwidth_limiter: std::sync::Arc::clone(&self.bandwidth_limiter),
         };
 
         let join = tokio::spawn(async move {
@@ -693,6 +695,45 @@ impl App {
         );
     }
 
+    pub(crate) fn sync_effective_rate_limit(&self) {
+        let now = chrono::Local::now();
+        let effective = crate::download::effective_rate_at(
+            self.config.config.max_download_bytes_per_sec,
+            &self.config.config.speed_schedule,
+            &now,
+        );
+        self.bandwidth_limiter.set_rate(effective);
+    }
+
+    pub(crate) fn refresh_disk_and_rate_policy(&mut self) -> bool {
+        self.sync_effective_rate_limit();
+        let dir = self.config.config.path.as_deref().unwrap_or(".");
+        let available = crate::download::available_disk_bytes(std::path::Path::new(dir));
+        let changed = self.disk_available_bytes != available;
+        self.disk_available_bytes = available;
+
+        let min_free = self.config.config.min_free_bytes;
+        if min_free > 0
+            && let Some(free_bytes) = available
+            && free_bytes < min_free
+            && !self.paused
+            && (self.has_active_dashboard_transfer()
+                || !self.core_state.pending_file_ids().is_empty())
+        {
+            self.pause_downloads();
+            self.low_disk_paused = true;
+            let message = format!(
+                "Paused: low disk space ({} free < {} min)",
+                format_bytes(free_bytes),
+                format_bytes(min_free)
+            );
+            log::warn!("{message}");
+            self.set_alert_status(message);
+            return true;
+        }
+        changed
+    }
+
     pub(crate) fn refresh_resource_usage(&mut self, sys: &mut System, pid: Option<sysinfo::Pid>) {
         if let Some(pid) = pid {
             sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), false);
@@ -701,6 +742,7 @@ impl App {
                 self.memory_rss = proc.memory();
             }
         }
+        let _ = self.refresh_disk_and_rate_policy();
     }
 
     pub(crate) fn publish_snapshot_if_observed(
@@ -887,6 +929,9 @@ impl App {
                 }
                 _ = progress_interval.tick() => {
                     self.update_speeds();
+                    if self.refresh_disk_and_rate_policy() {
+                        self.publish_headless_snapshot(state_tx, true);
+                    }
                     self.log_progress_summary();
                 }
                 _ = speed_interval.tick() => {

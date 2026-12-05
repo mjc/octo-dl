@@ -131,3 +131,26 @@ pub(super) fn move_selected_queue_item(app: &mut App, delta: isize) {
         "Moved selection toward the end of the queue"
     });
 }
+
+pub(super) fn cycle_selected_package_priority(app: &mut App) {
+    let package_id = match app.selected_row() {
+        Some(TuiRow::Package(package_id)) => Some(package_id),
+        Some(TuiRow::File { package_id, .. }) => package_id,
+        None => None,
+    };
+    let Some(package_id) = package_id else {
+        return;
+    };
+    let Some(next_priority) = app
+        .core_state
+        .packages()
+        .get(&package_id)
+        .map(|package| package.priority.cycle())
+    else {
+        return;
+    };
+    app.handle_ui_action(UiAction::SetPackagePriority {
+        package_id,
+        priority: next_priority,
+    });
+}

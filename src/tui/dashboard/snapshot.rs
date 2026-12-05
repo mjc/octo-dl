@@ -79,6 +79,7 @@ fn build_package_rows(app: &App) -> Vec<DashboardPackageRow> {
                 folder_label: stats.folder_label().map(str::to_owned),
                 error: package.error.clone(),
                 source_kind: SourceKind::Mega,
+                priority: package.priority,
             })
         })
         .collect()
@@ -186,6 +187,11 @@ impl App {
                 cpu_usage: self.cpu_usage,
                 memory_rss: self.memory_rss,
                 api_port: self.active_api_port(),
+                disk_available_bytes: self.disk_available_bytes,
+                effective_rate_limit: self
+                    .bandwidth_limiter
+                    .rate_bps()
+                    .map(std::num::NonZeroU64::get),
             },
             config: self.config.config.clone(),
             download_dir,

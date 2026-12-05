@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap;
 
 use super::inspector::{join_destination, package_state_summary, source_kind_for_display};
 use super::table::format_compact_bytes;
-use crate::core::PackageStatus;
+use crate::core::{PackagePriority, PackageStatus};
 use crate::format::percent;
 use crate::tui::app::{App, Popup, VisibleFileRef};
 use crate::tui::dashboard::{
@@ -86,6 +86,7 @@ pub(in crate::tui::draw) struct DashboardPackageView<'a> {
     pub(super) speed: u64,
     pub(super) expanded: bool,
     pub(super) speed_label: &'a str,
+    pub(super) priority: PackagePriority,
 }
 
 pub(in crate::tui::draw) enum DashboardRowView<'a> {
@@ -179,6 +180,11 @@ impl DashboardView for App {
             cpu_usage: self.cpu_usage,
             memory_rss: self.memory_rss,
             api_port: self.active_api_port(),
+            disk_available_bytes: self.disk_available_bytes,
+            effective_rate_limit: self
+                .bandwidth_limiter
+                .rate_bps()
+                .map(std::num::NonZeroU64::get),
         }
     }
 
@@ -403,6 +409,7 @@ impl App {
             speed: stats.speed,
             expanded,
             speed_label: stats.activity_label(package_status),
+            priority: package.priority,
         }))
     }
 
@@ -596,6 +603,7 @@ impl DashboardView for DownloadDashboardState {
                             speed: package_speed,
                             expanded: package.expanded,
                             speed_label,
+                            priority: package.priority,
                         })),
                     );
                 }

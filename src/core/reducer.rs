@@ -3,8 +3,8 @@ use std::collections::HashMap;
 
 use crate::core::model::{
     DownloadState, FileAccounting, FileId, FileLifecycle, FileProgressState, FileState,
-    FileStateIndex, PackageId, PackageKey, PackageProgressState, PackageState, PackageStatus,
-    SessionRunStatus, UrlId, VerifyOrigin,
+    FileStateIndex, PackageId, PackageKey, PackagePriority, PackageProgressState, PackageState,
+    PackageStatus, SessionRunStatus, UrlId, VerifyOrigin,
 };
 use crate::core::restart::RestartSnapshot;
 use crate::core::session::{SessionCompletionFacts, SessionSnapshot};
@@ -123,6 +123,10 @@ pub enum CoreEvent {
         package_id: PackageId,
         delta: isize,
     },
+    PackagePriorityUpdated {
+        package_id: PackageId,
+        priority: PackagePriority,
+    },
     FileMoveRequested {
         file_id: FileId,
         delta: isize,
@@ -132,6 +136,10 @@ pub enum CoreEvent {
     },
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Core effects carry snapshots by value to preserve reducer effect ownership"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreEffect {
     PersistSession(SessionSnapshot),
@@ -311,11 +319,13 @@ fn reduce_impl(
                     });
 
                 let mut preserved_display_name = None;
+                let mut preserved_priority = None;
                 if let Some((previous_package_id, preserve_display_name)) = previous_package
                     && previous_package_id != incoming_package_id
                     && let Some(previous_state) = state.packages.shift_remove(&previous_package_id)
                 {
                     reordered_files = previous_state.progress.file_count() > 0;
+                    preserved_priority = Some(previous_state.priority);
                     if preserve_display_name {
                         preserved_display_name = Some(previous_state.display_name);
                     }
@@ -339,6 +349,9 @@ fn reduce_impl(
                         if !keep_existing_name {
                             package_entry.display_name = package_display_name;
                         }
+                        if let Some(priority) = preserved_priority {
+                            package_entry.priority = priority;
+                        }
                         package_entry.progress.merge(reassigned_progress);
                     }
                     indexmap::map::Entry::Vacant(entry) => {
@@ -348,6 +361,7 @@ fn reduce_impl(
                             display_name: package_display_name,
                             progress: reassigned_progress,
                             error: None,
+                            priority: preserved_priority.unwrap_or_default(),
                         });
                     }
                 }
@@ -666,6 +680,14 @@ fn reduce_impl(
         }
         CoreEvent::PackageMoveRequested { package_id, delta } => {
             let _ = state.move_package_by(&package_id, delta);
+        }
+        CoreEvent::PackagePriorityUpdated {
+            package_id,
+            priority,
+        } => {
+            if let Some(package) = state.packages.get_mut(&package_id) {
+                package.priority = priority;
+            }
         }
         CoreEvent::FileMoveRequested { file_id, delta } => {
             let _ = state.move_file_within_package_by(&file_id, delta);

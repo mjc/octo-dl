@@ -6,6 +6,7 @@ use std::time::Duration;
 mod callbacks;
 #[cfg(any(feature = "cli", feature = "tui", test))]
 mod collect;
+pub mod disk;
 mod downloader;
 mod inspect;
 mod path;
@@ -14,6 +15,7 @@ mod sidecar;
 mod sidecar_writer;
 #[cfg(test)]
 mod test_support;
+pub mod throttle;
 mod transfer;
 mod verify;
 
@@ -57,6 +59,7 @@ pub(crate) use self::collect::validate_sources_distinct_output_owners;
 pub(crate) use self::collect::{CollectedCandidate, PureCollectedSource};
 #[cfg(any(feature = "cli", feature = "tui", test))]
 pub use self::collect::{DownloadItem, OwnedDownloadItem};
+pub use self::disk::{DiskSpaceStatus, available_disk_bytes, ensure_disk_space};
 pub use self::downloader::{Downloader, fetch_public_nodes};
 pub(crate) use self::inspect::{
     InspectedLocalFile, ObservedLocalFile, classify_observed_local_file,
@@ -69,6 +72,10 @@ pub(crate) use self::sidecar::resume_sidecar_verified_bytes_for_path;
 pub(crate) use self::sidecar::{delete_output_artifact_sync, delete_resume_artifacts_sync};
 #[cfg(test)]
 pub(crate) use self::sidecar::{part_path, sidecar_path};
+pub use self::throttle::{
+    BandwidthLimiter, PerHostConcurrencyGuard, RateLimitOverride, ScheduleWeekday,
+    SpeedScheduleRule, effective_rate_at, parse_rate_limit,
+};
 
 #[cfg(test)]
 mod tests {

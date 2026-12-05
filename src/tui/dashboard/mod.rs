@@ -12,7 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::DownloadConfig;
-use crate::core::{FileId, PackageId, PackageStatus};
+use crate::core::{FileId, PackageId, PackagePriority, PackageStatus};
 
 use super::app::{ExpansionOverride, FileStatus, Popup, QueueTarget, StatusBanner};
 
@@ -236,6 +236,8 @@ pub struct DashboardPackageRow {
     pub error: Option<String>,
     #[serde(default)]
     pub source_kind: SourceKind,
+    #[serde(default)]
+    pub priority: PackagePriority,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,6 +292,10 @@ pub struct DashboardMetrics {
     pub cpu_usage: f32,
     pub memory_rss: u64,
     pub api_port: Option<u16>,
+    #[serde(default)]
+    pub disk_available_bytes: Option<u64>,
+    #[serde(default)]
+    pub effective_rate_limit: Option<u64>,
 }
 
 impl DashboardMetrics {
@@ -299,6 +305,8 @@ impl DashboardMetrics {
             cpu_usage: 0.0,
             memory_rss: 0,
             api_port,
+            disk_available_bytes: None,
+            effective_rate_limit: None,
         }
     }
 }

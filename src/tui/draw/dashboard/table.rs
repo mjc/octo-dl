@@ -399,6 +399,46 @@ pub(super) fn render_table_header(frame: &mut Frame, area: Rect, narrow: bool) {
     }
 }
 
+fn render_priority_badge(
+    frame: &mut Frame,
+    priority: crate::core::PackagePriority,
+    cursor: &mut u16,
+    y: u16,
+    available_width: usize,
+    selected: bool,
+) -> usize {
+    match priority {
+        crate::core::PackagePriority::High if available_width > 7 => {
+            render_text(
+                frame,
+                cursor,
+                y,
+                "[HIGH] ",
+                selected_style(
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                    selected,
+                ),
+            );
+            available_width.saturating_sub(7)
+        }
+        crate::core::PackagePriority::Low if available_width > 6 => {
+            render_text(
+                frame,
+                cursor,
+                y,
+                "[LOW] ",
+                selected_style(Style::default().fg(Color::DarkGray), selected),
+            );
+            available_width.saturating_sub(6)
+        }
+        crate::core::PackagePriority::High
+        | crate::core::PackagePriority::Normal
+        | crate::core::PackagePriority::Low => available_width,
+    }
+}
+
 pub(super) fn render_package_row(
     frame: &mut Frame,
     package: &DashboardPackageView<'_>,
@@ -435,14 +475,15 @@ pub(super) fn render_package_row(
     let item_style = selected_style(Style::default().fg(color), selected);
     let name = PackageName::new(package.display_name, package.folder_label);
     let mut name_cursor = x.saturating_add(u16::try_from(cols.item_start).unwrap_or(u16::MAX));
-    render_package_name(
+    let name_width = render_priority_badge(
         frame,
-        &name,
+        package.priority,
         &mut name_cursor,
         y,
         cols.item_width,
-        item_style,
+        selected,
     );
+    render_package_name(frame, &name, &mut name_cursor, y, name_width, item_style);
 
     let src = if cols.mode == TableLayoutMode::Compact {
         package.source_kind.compact_badge()

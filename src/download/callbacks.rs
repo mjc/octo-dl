@@ -25,7 +25,10 @@ impl CumulativeProgress {
     }
 }
 
+use tokio_util::sync::CancellationToken;
+
 use super::sidecar_writer::{LazySidecarWriter, ResumeTracker, SidecarWriterShutdown};
+use super::throttle::BandwidthLimiter;
 
 /// Trait for receiving download progress updates.
 ///
@@ -77,6 +80,8 @@ pub(super) struct ProgressCallbackState {
     pub(super) stats: DownloadStatsTracker,
     cumulative: CumulativeProgress,
     progress: Arc<dyn DownloadProgress>,
+    limiter: Option<Arc<BandwidthLimiter>>,
+    cancel: Option<CancellationToken>,
 }
 
 impl ProgressCallbackState {
@@ -91,13 +96,28 @@ impl ProgressCallbackState {
             stats: DownloadStatsTracker::new(expected_network_bytes),
             cumulative: CumulativeProgress::with_high_water(trusted_bytes),
             progress,
+            limiter: None,
+            cancel: None,
         }
+    }
+
+    pub(super) fn with_throttling(
+        mut self,
+        limiter: Arc<BandwidthLimiter>,
+        cancel: Option<CancellationToken>,
+    ) -> Self {
+        self.limiter = Some(limiter);
+        self.cancel = cancel;
+        self
     }
 
     fn record_cumulative(&self, cumulative_bytes: u64) {
         let delta = self.cumulative.delta(cumulative_bytes);
         if delta == 0 {
             return;
+        }
+        if let Some(limiter) = &self.limiter {
+            limiter.pace_callback(delta, self.cancel.as_ref());
         }
         let _ = self.stats.record_bytes(delta);
         self.progress

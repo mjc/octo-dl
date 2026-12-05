@@ -626,6 +626,7 @@ pub(super) async fn run_download(channels: DownloadChannels, config: DownloadCon
         token_tx,
         pause_rx,
         task_cancellation,
+        bandwidth_limiter,
     } = channels;
 
     // Receive the pre-authenticated client from the login task
@@ -654,7 +655,9 @@ pub(super) async fn run_download(channels: DownloadChannels, config: DownloadCon
     let _ = tx.send(DownloadEvent::StatusMessage("Ready".to_string()));
 
     let runtime = DownloadRuntime {
-        downloader: Arc::new(crate::Downloader::new(mega_client, config.clone())),
+        downloader: Arc::new(
+            crate::Downloader::new(mega_client, config.clone()).with_limiter(bandwidth_limiter),
+        ),
         http: Arc::new(http),
         dlc_cache: Arc::new(dlc_cache),
         concurrent_files: config.concurrent_files.get(),

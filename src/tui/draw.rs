@@ -1220,6 +1220,8 @@ mod tests {
                 cpu_usage: 0.0,
                 memory_rss: 0,
                 api_port: Some(9723),
+                disk_available_bytes: None,
+                effective_rate_limit: None,
             },
             config: crate::DownloadConfig::default(),
             download_dir: String::new(),

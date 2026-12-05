@@ -170,12 +170,27 @@ fn dispatch_target_action(
 }
 
 #[derive(Deserialize)]
+struct PriorityRequest {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    priority: crate::core::PackagePriority,
+}
+
+#[derive(Deserialize)]
 struct ConfigUpdateRequest {
     chunks_per_file: Option<std::num::NonZeroUsize>,
     mega_chunks_per_request: Option<std::num::NonZeroUsize>,
     concurrent_files: Option<std::num::NonZeroUsize>,
     force_overwrite: Option<bool>,
     cleanup_on_error: Option<bool>,
+    #[serde(default)]
+    duplicate_policy: Option<crate::config::DuplicatePolicy>,
+    #[serde(default)]
+    min_free_bytes: Option<u64>,
+    #[serde(default)]
+    max_download_bytes_per_sec: Option<u64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -355,6 +370,27 @@ async fn api_reverify(
     dispatch_target_action(&state, &payload, TargetAction::Reverify)
 }
 
+/// POST /api/priority — update download priority lane for a package.
+async fn api_priority(
+    State(state): State<ApiState>,
+    axum::Json(payload): axum::Json<PriorityRequest>,
+) -> impl IntoResponse {
+    match resolve_action_target(&state, payload.id.as_deref(), payload.name.as_deref()) {
+        Ok(QueueTarget::Package(package_id)) => send_ui_action(
+            &state,
+            UiAction::SetPackagePriority {
+                package_id,
+                priority: payload.priority,
+            },
+        ),
+        Ok(QueueTarget::File(_)) => helpers::json_error(
+            axum::http::StatusCode::BAD_REQUEST,
+            "priority can only be set on a package target",
+        ),
+        Err(response) => *response,
+    }
+}
+
 /// POST /api/config — update download configuration.
 async fn api_config(
     State(state): State<ApiState>,
@@ -368,6 +404,11 @@ async fn api_config(
             concurrent_files: payload.concurrent_files,
             force_overwrite: payload.force_overwrite,
             cleanup_on_error: payload.cleanup_on_error,
+            duplicate_policy: payload.duplicate_policy,
+            min_free_bytes: payload.min_free_bytes,
+            max_download_bytes_per_sec: payload.max_download_bytes_per_sec.map(|bytes| {
+                crate::download::RateLimitOverride::from_option(std::num::NonZeroU64::new(bytes))
+            }),
         },
     )
 }
@@ -429,6 +470,7 @@ fn api_router(state: ApiState) -> Router {
         .route("/api/retry", post(api_retry))
         .route("/api/reset", post(api_reset))
         .route("/api/reverify", post(api_reverify))
+        .route("/api/priority", post(api_priority))
         .route("/api/config", post(api_config));
 
     if state.remote_tui_stream {

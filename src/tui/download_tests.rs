@@ -24,6 +24,7 @@ async fn download_supervisor_cancellation_interrupts_client_wait() {
             token_tx,
             pause_rx,
             task_cancellation,
+            bandwidth_limiter: std::sync::Arc::new(crate::download::BandwidthLimiter::new(None)),
         },
         DownloadConfig::default(),
     ));

@@ -1,13 +1,15 @@
 //! Configuration types for download operations.
 
 use std::fmt;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize, de};
 use thiserror::Error;
+
+use crate::download::SpeedScheduleRule;
 
 const fn default_mega_chunks_per_request() -> NonZeroUsize {
     NonZeroUsize::new(2).expect("two is non-zero")
@@ -145,6 +147,19 @@ impl<'de> Deserialize<'de> for NonEmptyPath {
     }
 }
 
+/// How to handle an existing file at a resolved download destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicatePolicy {
+    /// Reuse or skip an already-complete matching file (default).
+    #[default]
+    Skip,
+    /// Save the incoming download under a disambiguated name (`file (1).ext`).
+    Rename,
+    /// Overwrite any existing file at the destination path.
+    Overwrite,
+}
+
 /// Configuration for download operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadConfig {
@@ -160,12 +175,27 @@ pub struct DownloadConfig {
     /// Number of concurrent file downloads.
     #[serde(default = "default_concurrent_files")]
     pub concurrent_files: NonZeroUsize,
-    /// Whether to overwrite existing files.
+    /// Whether to overwrite existing files (legacy alias for `duplicate_policy = "overwrite"`).
     #[serde(default)]
     pub force_overwrite: bool,
+    /// Policy when a destination file already exists (`skip`, `rename`, or `overwrite`).
+    #[serde(default)]
+    pub duplicate_policy: DuplicatePolicy,
     /// Whether to clean up `.part` files on recoverable download errors.
     #[serde(default)]
     pub cleanup_on_error: bool,
+    /// Minimum free bytes required on the download filesystem (`0` disables the guard).
+    #[serde(default)]
+    pub min_free_bytes: u64,
+    /// Global download bandwidth ceiling in bytes/sec (`None` = unlimited).
+    #[serde(default)]
+    pub max_download_bytes_per_sec: Option<NonZeroU64>,
+    /// Maximum concurrent transfers allowed per destination host (`None` = unlimited).
+    #[serde(default)]
+    pub max_connections_per_host: Option<NonZeroUsize>,
+    /// Optional time-of-day speed schedule rules overriding `max_download_bytes_per_sec`.
+    #[serde(default)]
+    pub speed_schedule: Vec<SpeedScheduleRule>,
 }
 
 /// Validation failures for the configured download output location.
@@ -184,12 +214,35 @@ impl Default for DownloadConfig {
             mega_chunks_per_request: default_mega_chunks_per_request(),
             concurrent_files: default_concurrent_files(),
             force_overwrite: false,
+            duplicate_policy: DuplicatePolicy::Skip,
             cleanup_on_error: false,
+            min_free_bytes: 0,
+            max_download_bytes_per_sec: None,
+            max_connections_per_host: None,
+            speed_schedule: Vec::new(),
         }
     }
 }
 
 impl DownloadConfig {
+    /// Returns the effective duplicate-file policy, honoring legacy `force_overwrite`.
+    #[must_use]
+    pub const fn effective_duplicate_policy(&self) -> DuplicatePolicy {
+        if self.force_overwrite {
+            DuplicatePolicy::Overwrite
+        } else {
+            self.duplicate_policy
+        }
+    }
+
+    /// Returns whether existing destination files should be overwritten.
+    #[must_use]
+    pub const fn should_overwrite_existing(&self) -> bool {
+        match self.effective_duplicate_policy() {
+            DuplicatePolicy::Overwrite => true,
+            DuplicatePolicy::Skip | DuplicatePolicy::Rename => false,
+        }
+    }
     /// Sets the number of chunks per file.
     #[must_use]
     pub const fn with_chunks_per_file(mut self, chunks: NonZeroUsize) -> Self {
@@ -286,6 +339,7 @@ mod tests {
                     concurrent_files: NonZeroUsize::new(usize::from(concurrent_files)).unwrap(),
                     force_overwrite,
                     cleanup_on_error,
+                    ..DownloadConfig::default()
                 },
             )
     }
