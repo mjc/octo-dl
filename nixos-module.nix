@@ -289,7 +289,7 @@ in {
               keep = ($0 ~ /^\[\[notifications(\.|\]\])/ || $0 ~ /^\[\[download\.speed_schedule\]\]/)
             }
             /^\[[^[]/ {
-              keep = ($0 ~ /^\[hooks(\.|\])/ || $0 ~ /^\[notifications(\.|\])/)
+              keep = ($0 ~ /^\[notifications(\.|\])/)
             }
             keep { print }
           ' "$file"

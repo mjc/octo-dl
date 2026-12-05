@@ -42,7 +42,7 @@ indicatif = { version = "0.18.6", features = ["tokio", "improved_unicode"], opti
 log = "0.4.27"
 mega = { version = "0.8.0", git = "https://github.com/mjc/mega-rs.git", rev = "f109210a34e756851da506e302e71faf2c7ce6b3", default-features = false, features = ["rustls-tls", "http2", "parallel"] }
 reqwest = { version = "0.12.19", default-features = false, features = ["charset", "http2", "macos-system-configuration"] }
-tokio = { version = "1.33.0", features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.33.0", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7.10", features = ["rt"] }
 futures-util = "0.3"
 base64 = "0.22"

@@ -155,7 +155,7 @@ impl App {
             watch_config: crate::config::WatchConfig::default(),
             archive_config: crate::config::ArchiveConfig::default(),
             archive_passwords: std::sync::Arc::new(Vec::new()),
-            hook_runner: None,
+            webhook_runner: None,
             notified_package_outcomes: rustc_hash::FxHashMap::default(),
             package_extraction_status: rustc_hash::FxHashMap::default(),
             bandwidth_limiter: std::sync::Arc::new(crate::download::BandwidthLimiter::new(None)),
@@ -560,11 +560,9 @@ impl App {
                 .archives
                 .decrypt_passwords_with_key(Some(key)),
         );
-        self.hook_runner = crate::hooks::HookRunner::from_config(
-            service_config.hooks.clone(),
-            service_config.notifications.clone(),
-        )
-        .map(std::sync::Arc::new);
+        self.webhook_runner =
+            crate::webhooks::WebhookRunner::from_config(service_config.notifications.clone())
+                .map(std::sync::Arc::new);
         self.api_key.clone_from(&service_config.api.api_key);
         encrypted_archives
     }

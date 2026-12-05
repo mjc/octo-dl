@@ -861,54 +861,12 @@ impl Default for WatchConfig {
     }
 }
 
-const fn default_hook_timeout_secs() -> u64 {
-    60
-}
-
-const fn default_hook_max_concurrent() -> NonZeroUsize {
+const fn default_webhook_max_concurrent() -> NonZeroUsize {
     NonZeroUsize::new(2).expect("two is non-zero")
 }
 
 const fn default_webhook_timeout_secs() -> u64 {
     10
-}
-
-/// Safe argv-array executable specification for post-download hooks (never passed through a shell).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HookCommand {
-    /// Executable path or binary name resolved via `PATH`.
-    pub program: NonEmptyPath,
-    /// Explicit positional arguments passed directly to `execve` without shell expansion.
-    #[serde(default)]
-    pub args: Vec<String>,
-}
-
-/// Post-download hook configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HooksConfig {
-    /// Command invoked once when a package transitions to `Complete`.
-    #[serde(default)]
-    pub on_package_complete: Option<HookCommand>,
-    /// Command invoked once when a package transitions to `Failed`.
-    #[serde(default)]
-    pub on_package_failed: Option<HookCommand>,
-    /// Maximum runtime in seconds before a hook process is killed.
-    #[serde(default = "default_hook_timeout_secs")]
-    pub timeout_secs: u64,
-    /// Maximum number of hook/webhook jobs allowed to run concurrently.
-    #[serde(default = "default_hook_max_concurrent")]
-    pub max_concurrent: NonZeroUsize,
-}
-
-impl Default for HooksConfig {
-    fn default() -> Self {
-        Self {
-            on_package_complete: None,
-            on_package_failed: None,
-            timeout_secs: default_hook_timeout_secs(),
-            max_concurrent: default_hook_max_concurrent(),
-        }
-    }
 }
 
 /// Event types emitted to HTTP webhooks.
@@ -1086,10 +1044,22 @@ impl fmt::Debug for ArchiveConfig {
 }
 
 /// Notification channels configured for the daemon.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationsConfig {
     #[serde(default)]
     pub webhooks: Vec<WebhookConfig>,
+    /// Maximum number of webhook delivery batches allowed to run concurrently.
+    #[serde(default = "default_webhook_max_concurrent")]
+    pub max_concurrent: NonZeroUsize,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            webhooks: Vec::new(),
+            max_concurrent: default_webhook_max_concurrent(),
+        }
+    }
 }
 
 /// Top-level service configuration loaded from a TOML file.
@@ -1105,8 +1075,6 @@ pub struct ServiceConfig {
     pub download: DownloadConfig,
     #[serde(default)]
     pub watch: WatchConfig,
-    #[serde(default)]
-    pub hooks: HooksConfig,
     #[serde(default)]
     pub notifications: NotificationsConfig,
     #[serde(default)]
@@ -1125,7 +1093,6 @@ impl fmt::Debug for ServiceConfig {
             .field("api", &self.api)
             .field("download", &self.download)
             .field("watch", &self.watch)
-            .field("hooks", &self.hooks)
             .field("notifications", &self.notifications)
             .field("archives", &self.archives)
             .finish()
@@ -1191,7 +1158,6 @@ impl ServiceConfig {
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
             watch: WatchConfig::default(),
-            hooks: HooksConfig::default(),
             notifications: NotificationsConfig::default(),
             archives: ArchiveConfig::default(),
         };

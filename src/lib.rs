@@ -42,11 +42,11 @@ pub mod error;
 pub mod fake_mega;
 pub mod format;
 pub mod fs;
-pub mod hooks;
 pub mod stats;
 #[cfg(test)]
 mod test_support;
 pub mod url;
+pub mod webhooks;
 
 // Public library API used by the binary, integration tests, benchmarks, and doctests.
 pub use config::DownloadConfig;

@@ -140,8 +140,8 @@ pub(super) struct App {
     pub(super) watch_config: crate::config::WatchConfig,
     pub(super) archive_config: crate::config::ArchiveConfig,
     pub(super) archive_passwords: std::sync::Arc<Vec<String>>,
-    // Post-download hooks and webhook notifications
-    pub(super) hook_runner: Option<std::sync::Arc<crate::hooks::HookRunner>>,
+    // Post-download HTTP webhook notifications
+    pub(super) webhook_runner: Option<std::sync::Arc<crate::webhooks::WebhookRunner>>,
     pub(super) notified_package_outcomes: FxHashMap<PackageId, crate::core::PackageStatus>,
     pub(super) package_extraction_status: FxHashMap<PackageId, String>,
     // Bandwidth & disk space runtime controls

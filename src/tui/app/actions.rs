@@ -322,7 +322,7 @@ impl App {
             message: error,
         });
         if let Some(package_id) = package_id {
-            self.maybe_dispatch_package_hook(package_id);
+            self.maybe_dispatch_package_webhook(package_id);
         }
         self.update_download_status_message();
     }
@@ -741,7 +741,7 @@ impl App {
         });
         self.reset_file_ui_rate(&id);
         if let Some(package_id) = package_id {
-            self.maybe_dispatch_package_hook(package_id);
+            self.maybe_dispatch_package_webhook(package_id);
         }
         self.update_download_status_message();
     }
@@ -1340,7 +1340,7 @@ impl App {
         ));
     }
 
-    pub(crate) fn maybe_dispatch_package_hook(&mut self, package_id: PackageId) {
+    pub(crate) fn maybe_dispatch_package_webhook(&mut self, package_id: PackageId) {
         let Some(package) = self.core_state.packages().get(&package_id) else {
             return;
         };
@@ -1371,7 +1371,7 @@ impl App {
                 false
             }
         };
-        let runner = self.hook_runner.clone();
+        let runner = self.webhook_runner.clone();
         if runner.is_none() && !should_auto_extract {
             return;
         }
@@ -1401,17 +1401,19 @@ impl App {
             .unwrap_or(".")
             .to_string();
         let package_name = package.display_name.clone();
-        let hook_event = runner.as_ref().map(|_| crate::hooks::PackageHookEvent {
-            event: event_kind,
-            package_id: package_id.to_string(),
-            package_name: package_name.clone(),
-            source_kind: "mega",
-            output_dir: output_dir.clone(),
-            status: status_label,
-            file_count,
-            total_bytes,
-            error: first_error,
-        });
+        let webhook_event = runner
+            .as_ref()
+            .map(|_| crate::webhooks::PackageWebhookEvent {
+                event: event_kind,
+                package_id: package_id.to_string(),
+                package_name: package_name.clone(),
+                source_kind: "mega",
+                output_dir: output_dir.clone(),
+                status: status_label,
+                file_count,
+                total_bytes,
+                error: first_error,
+            });
 
         #[cfg(feature = "archives")]
         if should_auto_extract
@@ -1422,13 +1424,13 @@ impl App {
                 std::path::PathBuf::from(&output_dir),
                 package_name,
                 runner.clone(),
-                hook_event.clone(),
+                webhook_event.clone(),
             )
         {
             return;
         }
 
-        if let (Some(runner), Some(event)) = (runner, hook_event) {
+        if let (Some(runner), Some(event)) = (runner, webhook_event) {
             runner.dispatch(event);
         }
     }
@@ -1440,8 +1442,8 @@ impl App {
         completed_paths: Vec<std::path::PathBuf>,
         dest_root: std::path::PathBuf,
         package_name: String,
-        runner: Option<std::sync::Arc<crate::hooks::HookRunner>>,
-        hook_event: Option<crate::hooks::PackageHookEvent>,
+        runner: Option<std::sync::Arc<crate::webhooks::WebhookRunner>>,
+        webhook_event: Option<crate::webhooks::PackageWebhookEvent>,
     ) -> bool {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return false;
@@ -1508,7 +1510,7 @@ impl App {
                     log::warn!("Archive extraction task failed: {join_err}");
                 }
             }
-            if let (Some(runner), Some(event)) = (runner, hook_event) {
+            if let (Some(runner), Some(event)) = (runner, webhook_event) {
                 runner.dispatch(event);
             }
         });
