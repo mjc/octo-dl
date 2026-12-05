@@ -80,6 +80,8 @@ fn state_with_snapshot_and_sender(
             remote_tui_stream: false,
             bookmarklet_host: None,
             api_key: None,
+            http: crate::download::build_http_client().expect("test HTTP client should build"),
+            dlc_cache: Arc::new(crate::DlcKeyCache::new()),
             shutdown: CancellationToken::new(),
         },
         action_rx,
@@ -115,6 +117,8 @@ fn state_with_dashboard(
             remote_tui_stream: false,
             bookmarklet_host,
             api_key,
+            http: crate::download::build_http_client().expect("test HTTP client should build"),
+            dlc_cache: Arc::new(crate::DlcKeyCache::new()),
             shutdown: CancellationToken::new(),
         },
         action_rx,
@@ -175,6 +179,8 @@ fn state_with_snapshot_options(
             remote_tui_stream: false,
             bookmarklet_host,
             api_key,
+            http: crate::download::build_http_client().expect("test HTTP client should build"),
+            dlc_cache: Arc::new(crate::DlcKeyCache::new()),
             shutdown: CancellationToken::new(),
         },
         action_rx,
@@ -1116,6 +1122,8 @@ fn resolve_action_target_uses_target_index_without_decoding_postcard() {
         remote_tui_stream: false,
         bookmarklet_host: None,
         api_key: None,
+        http: crate::download::build_http_client().expect("test HTTP client should build"),
+        dlc_cache: Arc::new(crate::DlcKeyCache::new()),
         shutdown: CancellationToken::new(),
     };
 
@@ -1573,4 +1581,32 @@ async fn api_staged_url_submission_start_and_priority_dispatch_actions() {
             priority: crate::core::PackagePriority::High,
         } if package_id == pkg_id
     ));
+}
+
+#[tokio::test]
+async fn api_upload_dlc_rejects_oversized_and_malformed_containers() {
+    let (state, mut action_rx) = state_with_dashboard(Vec::new(), Vec::new(), None, None);
+
+    let too_large = api_upload_dlc(
+        State(state.clone()),
+        axum::Json(DlcUploadRequest {
+            content: "A".repeat(MAX_DLC_UPLOAD_BYTES + 1),
+            staged: false,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    let invalid = api_upload_dlc(
+        State(state),
+        axum::Json(DlcUploadRequest {
+            content: "too-short".to_string(),
+            staged: true,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert!(action_rx.try_recv().is_err());
 }

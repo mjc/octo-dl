@@ -301,6 +301,7 @@ mod tests {
             credentials,
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
+            ..ServiceConfig::default()
         };
         let config_debug = format!("{config:?}");
         assert!(!config_debug.contains("private-key"));
@@ -809,8 +810,40 @@ impl Default for ApiConfig {
     }
 }
 
+const fn default_watch_poll_interval_secs() -> u64 {
+    2
+}
+
+/// Watch folder daemon configuration for auto-importing `.dlc` and `.urls`/`.txt` files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchConfig {
+    /// Directory to watch for dropped `.dlc` or `.urls`/`.txt` files (`None` disables watching).
+    #[serde(default)]
+    pub dir: Option<NonEmptyPath>,
+    /// Polling interval in seconds (also provides two-tick write-stability debouncing).
+    #[serde(default = "default_watch_poll_interval_secs")]
+    pub poll_interval_secs: u64,
+    /// Stage imported links in the Link Grabber instead of starting downloads immediately.
+    #[serde(default)]
+    pub start_staged: bool,
+    /// Delete successfully ingested files instead of moving them to `processed/`.
+    #[serde(default)]
+    pub delete_processed: bool,
+}
+
+impl Default for WatchConfig {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            poll_interval_secs: default_watch_poll_interval_secs(),
+            start_staged: false,
+            delete_processed: false,
+        }
+    }
+}
+
 /// Top-level service configuration loaded from a TOML file.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct ServiceConfig {
     pub credentials: ServiceCredentials,
     /// Random per-config key used for service credentials.
@@ -820,6 +853,8 @@ pub struct ServiceConfig {
     pub api: ApiConfig,
     #[serde(default)]
     pub download: DownloadConfig,
+    #[serde(default)]
+    pub watch: WatchConfig,
 }
 
 impl fmt::Debug for ServiceConfig {
@@ -833,6 +868,7 @@ impl fmt::Debug for ServiceConfig {
             )
             .field("api", &self.api)
             .field("download", &self.download)
+            .field("watch", &self.watch)
             .finish()
     }
 }
@@ -895,6 +931,7 @@ impl ServiceConfig {
             credential_key: Some(CredentialKey::generate()),
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
+            watch: WatchConfig::default(),
         };
         template.save(path)?;
         Ok(template)
@@ -1157,6 +1194,7 @@ mod service_config_tests {
             credential_key: None,
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
+            ..ServiceConfig::default()
         };
 
         let toml_str = toml::to_string(&config).unwrap();
@@ -1185,6 +1223,7 @@ mod service_config_tests {
             credential_key: None,
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
+            ..ServiceConfig::default()
         };
 
         let error = config
@@ -1256,6 +1295,7 @@ mod service_config_tests {
             credential_key: None,
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
+            ..ServiceConfig::default()
         };
 
         config.save(&path).unwrap();
@@ -1274,6 +1314,7 @@ mod service_config_tests {
             credential_key: Some(credential_key),
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
+            ..ServiceConfig::default()
         };
 
         config.save(&path).unwrap();
@@ -1304,6 +1345,7 @@ mod service_config_tests {
             credential_key: Some(CredentialKey::generate()),
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
+            ..ServiceConfig::default()
         };
 
         assert!(config.save(&path).is_err());
@@ -1323,6 +1365,7 @@ mod service_config_tests {
             credential_key: None,
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
+            ..ServiceConfig::default()
         };
         initial.save(&path).unwrap();
         let original = std::fs::read(&path).unwrap();
@@ -1333,6 +1376,7 @@ mod service_config_tests {
             credential_key: Some(CredentialKey::generate()),
             api: initial.api,
             download: initial.download,
+            ..ServiceConfig::default()
         };
         assert!(replacement.save(&path).is_err());
         assert_eq!(std::fs::read(path).unwrap(), original);
@@ -1413,6 +1457,7 @@ path = "/tmp/downloads"
             credential_key: None,
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
+            ..ServiceConfig::default()
         };
 
         config.save(&path).unwrap();

@@ -137,6 +137,7 @@ pub(super) struct App {
     pub(super) paused: bool,
     // Config
     pub(super) config: ConfigState,
+    pub(super) watch_config: crate::config::WatchConfig,
     // Bandwidth & disk space runtime controls
     pub(super) bandwidth_limiter: std::sync::Arc<crate::download::BandwidthLimiter>,
     pub(super) disk_available_bytes: Option<u64>,

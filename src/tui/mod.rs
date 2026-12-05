@@ -14,6 +14,7 @@ mod remote;
 mod terminal;
 mod terminal_support;
 mod visible;
+mod watch;
 
 use std::future::Future;
 use std::io;
@@ -179,20 +180,26 @@ pub async fn run(
 
     let bind_target = resolve_api_bind_target(api_host, api_bind_host, api_port, tui_listen, false);
     let api_enabled = bind_target.is_some();
+    let watch_enabled = app.watch_config.dir.is_some();
     let app::SharedStateChannels {
         mut action_rx,
         state_tx,
         shared_state,
     } = app
-        .shared_state_channels(api_enabled, DashboardUiMode::Tui)
+        .shared_state_channels(api_enabled || watch_enabled, DashboardUiMode::Tui)
         .map_err(io::Error::other)?;
 
+    let watch_handle = shared_state
+        .as_ref()
+        .map(|shared| watch::start_watch_folder(&app.watch_config, shared.action_tx.clone()))
+        .transpose()?
+        .flatten();
     let api_server =
         start_configured_api_server(&mut app, bind_target, shared_state, false).await?;
 
     app.prepare_interactive_startup();
 
-    run_with_api_server(api_server, async move {
+    let result = run_with_api_server(api_server, async move {
         let result = terminal::run_interactive_tui(
             &mut app,
             &mut download_rx,
@@ -204,7 +211,11 @@ pub async fn run(
         drop(state_tx);
         result
     })
-    .await
+    .await;
+    if let Some(handle) = watch_handle {
+        handle.shutdown().await;
+    }
+    result
 }
 
 /// Run the API server in headless mode (no TUI, no CLI).
@@ -235,6 +246,11 @@ pub async fn run_api_only(
         .shared_state_channels(true, DashboardUiMode::Headless)
         .map_err(io::Error::other)?;
 
+    let watch_handle = shared_state
+        .as_ref()
+        .map(|shared| watch::start_watch_folder(&app.watch_config, shared.action_tx.clone()))
+        .transpose()?
+        .flatten();
     let api_server = start_configured_api_server(&mut app, bind_target, shared_state, true).await?;
 
     log::info!("Entering headless event loop");
@@ -250,6 +266,9 @@ pub async fn run_api_only(
         Ok(())
     })
     .await;
+    if let Some(handle) = watch_handle {
+        handle.shutdown().await;
+    }
     app.sync_session_for_shutdown_async().await;
     log::info!("Shutdown complete");
     result

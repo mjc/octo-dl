@@ -60,7 +60,7 @@ pub(crate) use config::ServiceCredentials;
 #[cfg(any(feature = "cli", feature = "tui", test))]
 pub(crate) use config::{NonEmptyPath, ServiceConfig};
 #[cfg(any(feature = "cli", feature = "tui", test))]
-pub(crate) use dlc::{DlcKeyCache, parse_dlc_file};
+pub(crate) use dlc::{DlcKeyCache, parse_dlc_data, parse_dlc_file};
 #[cfg(any(feature = "cli", test))]
 pub(crate) use download::DownloadItem;
 #[cfg(any(feature = "cli", feature = "tui", test))]

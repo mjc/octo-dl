@@ -152,6 +152,7 @@ impl App {
             status: super::StatusBanner::default(),
             paused: false,
             config: super::ConfigState::new(),
+            watch_config: crate::config::WatchConfig::default(),
             bandwidth_limiter: std::sync::Arc::new(crate::download::BandwidthLimiter::new(None)),
             disk_available_bytes: None,
             low_disk_paused: false,
@@ -561,6 +562,8 @@ impl App {
             .map(|path| crate::NonEmptyPath::new(path.to_string_lossy()))
             .transpose()
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        self.sync_effective_rate_limit();
+        self.watch_config = service_config.watch.clone();
         self.api_key.clone_from(&service_config.api.api_key);
 
         let mut credentials_from_config = false;

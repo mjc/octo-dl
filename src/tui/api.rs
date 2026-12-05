@@ -20,6 +20,7 @@ mod tests;
 
 use std::io;
 use std::net::IpAddr;
+use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -40,6 +41,7 @@ use super::bookmarklet;
 use crate::config::ApiKey;
 pub const DEFAULT_API_PORT: u16 = 9723;
 const API_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_DLC_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
 
 pub(super) struct ApiServerHandle {
     shutdown: CancellationToken,
@@ -97,7 +99,16 @@ pub(super) struct ApiState {
     remote_tui_stream: bool,
     bookmarklet_host: Option<String>,
     api_key: Option<ApiKey>,
+    http: reqwest::Client,
+    dlc_cache: Arc<crate::DlcKeyCache>,
     shutdown: CancellationToken,
+}
+
+#[derive(Deserialize)]
+struct DlcUploadRequest {
+    content: String,
+    #[serde(default)]
+    staged: bool,
 }
 
 #[derive(Deserialize)]
@@ -329,6 +340,26 @@ async fn send_dashboard_snapshot(
     socket.send(WsMessage::Binary(snapshot)).await
 }
 
+/// POST /api/dlc (and /api/containers) — parse an uploaded DLC container and enqueue its URLs.
+async fn api_upload_dlc(
+    State(state): State<ApiState>,
+    axum::Json(payload): axum::Json<DlcUploadRequest>,
+) -> impl IntoResponse {
+    if payload.content.len() > MAX_DLC_UPLOAD_BYTES {
+        return helpers::json_error(
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+            "DLC payload exceeds 2 MiB limit",
+        );
+    }
+    match crate::parse_dlc_data(&payload.content, &state.http, &state.dlc_cache).await {
+        Ok(urls) => dispatch_and_respond_urls(&state, urls, payload.staged),
+        Err(error) => helpers::json_error(
+            axum::http::StatusCode::BAD_REQUEST,
+            format!("failed to parse DLC container: {error}"),
+        ),
+    }
+}
+
 /// POST /api/login — submit login credentials to the shared runtime.
 async fn api_login(
     State(state): State<ApiState>,
@@ -484,6 +515,8 @@ fn api_router(state: ApiState) -> Router {
         .layer(cors);
 
     let mut protected_routes = Router::new()
+        .route("/api/dlc", post(api_upload_dlc))
+        .route("/api/containers", post(api_upload_dlc))
         .route("/api/login", post(api_login))
         .route("/api/pause", post(api_pause))
         .route("/api/start", post(api_start))
@@ -527,12 +560,15 @@ pub(super) async fn start_api_server(
         ));
     }
     let shutdown = CancellationToken::new();
+    let http = crate::download::build_http_client().map_err(io::Error::other)?;
     let state = ApiState {
         host: host.to_string(),
         shared,
         remote_tui_stream,
         bookmarklet_host: bookmarklet_host.map(str::to_string),
         api_key,
+        http,
+        dlc_cache: Arc::new(crate::DlcKeyCache::new()),
         shutdown: shutdown.clone(),
     };
 

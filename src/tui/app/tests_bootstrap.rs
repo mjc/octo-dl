@@ -79,6 +79,7 @@ fn apply_service_config_reports_download_directory_path() {
             path: Some(crate::NonEmptyPath::new(blocked_child.display().to_string()).unwrap()),
             ..crate::DownloadConfig::default()
         },
+        ..ServiceConfig::default()
     };
     config
         .save(&config_path)
