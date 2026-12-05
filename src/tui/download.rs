@@ -18,9 +18,9 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::event::{
-    DownloadAttemptId, DownloadChannels, DownloadEvent, DownloadEventSender, DownloadRequest,
-    FileOrigin, QueuedFile, TokenMessage, TuiProgress, VerificationOperationId, VerificationTarget,
-    VerifyFileRequest,
+    CommittedFileTarget, DownloadAttemptId, DownloadChannels, DownloadEvent, DownloadEventSender,
+    DownloadRequest, FileOrigin, QueuedFile, TokenMessage, TuiProgress, VerificationOperationId,
+    VerificationTarget, VerifyFileRequest,
 };
 use crate::core::{FileAccounting, FileId, PackageId};
 use crate::{
@@ -117,8 +117,10 @@ struct FetchedNodeSet {
     nodes: Option<mega::Nodes>,
     requested_files: RequestedFiles,
     requested_attempt_ids: HashMap<FileId, DownloadAttemptId>,
+    known_targets: HashMap<FileId, CommittedFileTarget>,
     submission_attempt_id: DownloadAttemptId,
     emit_url_resolved: bool,
+    merge_group: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -786,7 +788,9 @@ async fn handle_download_request_batch(
 
 const fn matches_resolution_request(request: &DownloadRequest) -> bool {
     match request {
-        DownloadRequest::SubmitUrl { .. } | DownloadRequest::ResumeFileIds { .. } => true,
+        DownloadRequest::SubmitUrl { .. }
+        | DownloadRequest::SubmitBatch { .. }
+        | DownloadRequest::ResumeFileIds { .. } => true,
         DownloadRequest::VerifyFiles { .. } | DownloadRequest::SyncPendingOrder { .. } => false,
     }
 }
@@ -843,6 +847,15 @@ fn queue_download_request_events(request: &DownloadRequest, tx: &DownloadEventSe
                 "Processing 1 URL(s)...".to_string(),
             ));
         }
+        DownloadRequest::SubmitBatch { urls, .. } => {
+            for url in urls {
+                let _ = tx.send(DownloadEvent::UrlQueued { url: url.clone() });
+            }
+            let _ = tx.send(DownloadEvent::StatusMessage(format!(
+                "Processing {} URL(s)...",
+                urls.len()
+            )));
+        }
         DownloadRequest::ResumeFileIds { file_ids, .. } => {
             let _ = tx.send(DownloadEvent::StatusMessage(format!(
                 "Refreshing {} queued file(s)...",
@@ -860,16 +873,36 @@ async fn handle_resolution_requests(
     tx: &DownloadEventSender,
     task_cancellation: &CancellationToken,
 ) -> bool {
+    handle_resolution_requests_with_fetcher(
+        requests,
+        runtime,
+        scheduler,
+        tx,
+        task_cancellation,
+        &LiveNodeFetcher(&runtime.http),
+    )
+    .await
+}
+
+async fn handle_resolution_requests_with_fetcher<F: NodeFetcher>(
+    requests: Vec<DownloadRequest>,
+    runtime: &DownloadRuntime,
+    scheduler: &mut SchedulerState,
+    tx: &DownloadEventSender,
+    task_cancellation: &CancellationToken,
+    fetcher: &F,
+) -> bool {
     for request in &requests {
         queue_download_request_events(request, tx);
     }
-    let resolved = resolve_download_requests(
+    let resolved = resolve_download_requests_with_fetcher(
         requests,
         DownloadAttemptId::new(0),
         &runtime.http,
         &runtime.dlc_cache,
         tx,
         task_cancellation,
+        fetcher,
     )
     .await;
     if task_cancellation.is_cancelled() {
@@ -892,7 +925,9 @@ async fn handle_download_request(
         return false;
     }
     match request {
-        DownloadRequest::SubmitUrl { .. } | DownloadRequest::ResumeFileIds { .. } => {
+        DownloadRequest::SubmitUrl { .. }
+        | DownloadRequest::SubmitBatch { .. }
+        | DownloadRequest::ResumeFileIds { .. } => {
             handle_resolution_requests(vec![request], runtime, scheduler, tx, task_cancellation)
                 .await
         }
@@ -910,11 +945,12 @@ async fn handle_download_request(
             target: VerificationTarget::Completed,
             files,
         } => {
-            let (file_ids, operation_ids) = split_verify_requests(files);
+            let (file_ids, operation_ids, known_paths) = split_verify_requests(files);
             verify_completed_files(
                 source_url,
                 file_ids,
                 operation_ids,
+                known_paths,
                 runtime,
                 tx,
                 task_cancellation,
@@ -931,14 +967,22 @@ async fn handle_download_request(
 
 fn split_verify_requests(
     files: Vec<VerifyFileRequest>,
-) -> (Vec<FileId>, HashMap<FileId, VerificationOperationId>) {
+) -> (
+    Vec<FileId>,
+    HashMap<FileId, VerificationOperationId>,
+    HashMap<FileId, String>,
+) {
     let mut file_ids = Vec::with_capacity(files.len());
     let mut operation_ids = HashMap::with_capacity(files.len());
+    let mut known_paths = HashMap::new();
     for entry in files {
         operation_ids.insert(entry.file.clone(), entry.operation);
+        if let Some(known_path) = entry.known_path {
+            known_paths.insert(entry.file.clone(), known_path);
+        }
         file_ids.push(entry.file);
     }
-    (file_ids, operation_ids)
+    (file_ids, operation_ids, known_paths)
 }
 
 async fn handle_reverify_request(
@@ -961,7 +1005,7 @@ async fn handle_reverify_request(
                 .map(|attempt_id| (entry.file.clone(), attempt_id))
         })
         .collect::<HashMap<_, _>>();
-    let (file_ids, operation_ids) = split_verify_requests(files);
+    let (file_ids, operation_ids, known_paths) = split_verify_requests(files);
     let mut paused = scheduler.pause_file_ids(&file_ids);
     for download in &mut paused {
         if let Some(attempt_id) = resume_attempt_ids.get(&download.file_id).copied() {
@@ -980,6 +1024,7 @@ async fn handle_reverify_request(
         source_url,
         file_ids.clone(),
         operation_ids,
+        known_paths,
         runtime,
         tx,
         task_cancellation,
@@ -1022,27 +1067,6 @@ where
     }
 }
 
-/// Resolves download requests (including DLC files) into MEGA URLs.
-async fn resolve_download_requests(
-    requests: impl IntoIterator<Item = DownloadRequest>,
-    submission_attempt_id: DownloadAttemptId,
-    http: &Arc<reqwest::Client>,
-    dlc_cache: &Arc<DlcKeyCache>,
-    tx: &DownloadEventSender,
-    task_cancellation: &CancellationToken,
-) -> Vec<FetchedNodeSet> {
-    resolve_download_requests_with_fetcher(
-        requests,
-        submission_attempt_id,
-        http,
-        dlc_cache,
-        tx,
-        task_cancellation,
-        &LiveNodeFetcher(http),
-    )
-    .await
-}
-
 #[cfg(test)]
 async fn resolve_download_requests_with_fetch<F, Fut>(
     requests: impl IntoIterator<Item = DownloadRequest>,
@@ -1069,6 +1093,101 @@ where
     .await
 }
 
+struct PendingSourceRequest {
+    requested_files: RequestedFiles,
+    attempt_ids: HashMap<FileId, DownloadAttemptId>,
+    known_targets: HashMap<FileId, CommittedFileTarget>,
+    emit_url_resolved: bool,
+    merge_group: Option<usize>,
+}
+
+fn collect_pending_source_requests(
+    requests: impl IntoIterator<Item = DownloadRequest>,
+) -> IndexMap<String, PendingSourceRequest> {
+    let mut by_source: IndexMap<String, PendingSourceRequest> = IndexMap::new();
+    let mut next_merge_group = 0usize;
+
+    for request in requests {
+        match request {
+            DownloadRequest::SubmitUrl { url, attempt_ids } => {
+                let merge_group = Some(next_merge_group);
+                next_merge_group = next_merge_group.saturating_add(1);
+                by_source
+                    .entry(url)
+                    .and_modify(|entry| {
+                        entry.requested_files = RequestedFiles::All;
+                        entry.attempt_ids.clone_from(&attempt_ids);
+                        entry.known_targets.clear();
+                        entry.emit_url_resolved = true;
+                        entry.merge_group = merge_group;
+                    })
+                    .or_insert_with(|| PendingSourceRequest {
+                        requested_files: RequestedFiles::All,
+                        attempt_ids,
+                        known_targets: HashMap::new(),
+                        emit_url_resolved: true,
+                        merge_group,
+                    });
+            }
+            DownloadRequest::SubmitBatch { urls, attempt_ids } => {
+                let merge_group = Some(next_merge_group);
+                next_merge_group = next_merge_group.saturating_add(1);
+                for url in urls {
+                    by_source
+                        .entry(url)
+                        .and_modify(|entry| {
+                            entry.requested_files = RequestedFiles::All;
+                            entry.attempt_ids.clone_from(&attempt_ids);
+                            entry.known_targets.clear();
+                            entry.emit_url_resolved = true;
+                            entry.merge_group = merge_group;
+                        })
+                        .or_insert_with(|| PendingSourceRequest {
+                            requested_files: RequestedFiles::All,
+                            attempt_ids: attempt_ids.clone(),
+                            known_targets: HashMap::new(),
+                            emit_url_resolved: true,
+                            merge_group,
+                        });
+                }
+            }
+            DownloadRequest::ResumeFileIds {
+                source_url,
+                file_ids,
+                attempt_ids,
+                known_targets,
+            } => match by_source.entry(source_url) {
+                indexmap::map::Entry::Vacant(slot) => {
+                    slot.insert(PendingSourceRequest {
+                        requested_files: RequestedFiles::Only(file_ids.into_iter().collect()),
+                        attempt_ids,
+                        known_targets,
+                        emit_url_resolved: false,
+                        merge_group: None,
+                    });
+                }
+                indexmap::map::Entry::Occupied(mut slot) => {
+                    let entry = slot.get_mut();
+                    match &mut entry.requested_files {
+                        RequestedFiles::Only(existing) => {
+                            existing.extend(file_ids);
+                        }
+                        RequestedFiles::All => {
+                            // A submit request for this URL takes precedence and should force all
+                            // files to be resolved.
+                        }
+                    }
+                    entry.attempt_ids.extend(attempt_ids);
+                    entry.known_targets.extend(known_targets);
+                }
+            },
+            DownloadRequest::VerifyFiles { .. } | DownloadRequest::SyncPendingOrder { .. } => {}
+        }
+    }
+
+    by_source
+}
+
 async fn resolve_download_requests_with_fetcher<F: NodeFetcher>(
     requests: impl IntoIterator<Item = DownloadRequest>,
     submission_attempt_id: DownloadAttemptId,
@@ -1078,55 +1197,10 @@ async fn resolve_download_requests_with_fetcher<F: NodeFetcher>(
     task_cancellation: &CancellationToken,
     fetcher: &F,
 ) -> Vec<FetchedNodeSet> {
-    let mut by_source: IndexMap<
-        String,
-        (RequestedFiles, HashMap<FileId, DownloadAttemptId>, bool),
-    > = IndexMap::new();
-
-    for request in requests {
-        match request {
-            DownloadRequest::SubmitUrl { url, attempt_ids } => {
-                by_source
-                    .entry(url)
-                    .and_modify(|entry| {
-                        entry.0 = RequestedFiles::All;
-                        entry.1.clone_from(&attempt_ids);
-                        entry.2 = true;
-                    })
-                    .or_insert_with(|| (RequestedFiles::All, attempt_ids, true));
-            }
-            DownloadRequest::ResumeFileIds {
-                source_url,
-                file_ids,
-                attempt_ids,
-            } => match by_source.entry(source_url) {
-                indexmap::map::Entry::Vacant(slot) => {
-                    slot.insert((
-                        RequestedFiles::Only(file_ids.into_iter().collect()),
-                        attempt_ids,
-                        false,
-                    ));
-                }
-                indexmap::map::Entry::Occupied(mut slot) => {
-                    let entry = slot.get_mut();
-                    match &mut entry.0 {
-                        RequestedFiles::Only(existing) => {
-                            existing.extend(file_ids);
-                        }
-                        RequestedFiles::All => {
-                            // A submit request for this URL takes precedence and should force all
-                            // files to be resolved.
-                        }
-                    }
-                    entry.1.extend(attempt_ids);
-                }
-            },
-            DownloadRequest::VerifyFiles { .. } | DownloadRequest::SyncPendingOrder { .. } => {}
-        }
-    }
+    let by_source = collect_pending_source_requests(requests);
 
     let mut resolved = Vec::new();
-    for (submitted_url, (mut file_ids, mut attempt_ids, emit_url_resolved)) in by_source {
+    for (submitted_url, mut pending_req) in by_source {
         let sources = tokio::select! {
             () = task_cancellation.cancelled() => break,
             sources = resolve_submitted_url(&submitted_url, http, dlc_cache, tx) => sources,
@@ -1134,13 +1208,18 @@ async fn resolve_download_requests_with_fetcher<F: NodeFetcher>(
         let mut sources = sources.into_iter().peekable();
         while let Some(source) = sources.next() {
             let is_last = sources.peek().is_none();
-            let (requested_files, requested_attempt_ids) = if is_last {
+            let (requested_files, requested_attempt_ids, known_targets) = if is_last {
                 (
-                    std::mem::replace(&mut file_ids, RequestedFiles::All),
-                    std::mem::take(&mut attempt_ids),
+                    std::mem::replace(&mut pending_req.requested_files, RequestedFiles::All),
+                    std::mem::take(&mut pending_req.attempt_ids),
+                    std::mem::take(&mut pending_req.known_targets),
                 )
             } else {
-                (file_ids.clone(), attempt_ids.clone())
+                (
+                    pending_req.requested_files.clone(),
+                    pending_req.attempt_ids.clone(),
+                    pending_req.known_targets.clone(),
+                )
             };
             let nodes = tokio::select! {
                 () = task_cancellation.cancelled() => return resolved,
@@ -1160,8 +1239,10 @@ async fn resolve_download_requests_with_fetcher<F: NodeFetcher>(
                 nodes,
                 requested_files,
                 requested_attempt_ids,
+                known_targets,
                 submission_attempt_id,
-                emit_url_resolved,
+                emit_url_resolved: pending_req.emit_url_resolved,
+                merge_group: pending_req.merge_group,
             });
         }
     }
@@ -1216,6 +1297,7 @@ async fn resolve_dlc_urls(
 async fn collect_verification_items(
     source_url: &str,
     file_ids: Vec<FileId>,
+    known_paths: &HashMap<FileId, String>,
     target: VerificationTarget,
     runtime: &DownloadRuntime,
     tx: &DownloadEventSender,
@@ -1241,7 +1323,7 @@ async fn collect_verification_items(
                 continue;
             }
         };
-        let pure = crate::download::collect_pure_source(&nodes, |item, _, _| {
+        let mut pure = crate::download::collect_pure_source(&nodes, |item, _, _| {
             resolve_requested_file_id_in_set(
                 &requested,
                 &source.source_url,
@@ -1249,10 +1331,19 @@ async fn collect_verification_items(
                 &item.path,
             )
         });
-        let renamed = crate::download::deduplicate_and_rename_sources(vec![pure])
-            .into_iter()
-            .next()
-            .expect("single-source deduplication produces one source");
+        for candidate in &mut pure.candidates {
+            if let Some(known_path) = known_paths.get(&candidate.meta) {
+                candidate.item.path.clone_from(known_path);
+            }
+        }
+        let renamed = if known_paths.is_empty() {
+            crate::download::deduplicate_and_rename_sources(vec![pure])
+                .into_iter()
+                .next()
+                .expect("single-source deduplication produces one source")
+        } else {
+            pure
+        };
         let inspected = runtime
             .downloader
             .inspect_candidates(renamed.candidates, progress.as_ref())
@@ -1284,6 +1375,7 @@ async fn run_verification_batch<T, F, Fut>(
     source_url: String,
     file_ids: Vec<FileId>,
     operation_ids: HashMap<FileId, VerificationOperationId>,
+    known_paths: HashMap<FileId, String>,
     target: VerificationTarget,
     runtime: &DownloadRuntime,
     tx: &DownloadEventSender,
@@ -1308,7 +1400,7 @@ where
 {
     let (requested, matched, items) = tokio::select! {
         () = task_cancellation.cancelled() => return Vec::new(),
-        collected = collect_verification_items(&source_url, file_ids, target, runtime, tx) => collected,
+        collected = collect_verification_items(&source_url, file_ids, &known_paths, target, runtime, tx) => collected,
     };
 
     let operation_ids = Arc::new(operation_ids);
@@ -1396,6 +1488,7 @@ async fn verify_completed_files(
     source_url: String,
     file_ids: Vec<FileId>,
     operation_ids: HashMap<FileId, VerificationOperationId>,
+    known_paths: HashMap<FileId, String>,
     runtime: &DownloadRuntime,
     tx: &DownloadEventSender,
     task_cancellation: &CancellationToken,
@@ -1404,6 +1497,7 @@ async fn verify_completed_files(
         source_url,
         file_ids,
         operation_ids,
+        known_paths,
         VerificationTarget::Completed,
         runtime,
         tx,
@@ -1437,6 +1531,7 @@ async fn reverify_resume_files(
     source_url: String,
     file_ids: Vec<FileId>,
     operation_ids: HashMap<FileId, VerificationOperationId>,
+    known_paths: HashMap<FileId, String>,
     runtime: &DownloadRuntime,
     tx: &DownloadEventSender,
     task_cancellation: &CancellationToken,
@@ -1445,6 +1540,7 @@ async fn reverify_resume_files(
         source_url,
         file_ids,
         operation_ids,
+        known_paths,
         VerificationTarget::Resume,
         runtime,
         tx,
@@ -1686,8 +1782,7 @@ async fn collect_batch(
     event_tx: &DownloadEventSender,
 ) -> CollectedBatch {
     let successful_submitted_urls = successful_submitted_urls(node_sets.iter());
-    let pure_sources = build_pure_tui_sources(node_sets);
-    let resolved_sources = crate::download::deduplicate_and_rename_sources(pure_sources);
+    let resolved_sources = build_resolved_tui_sources(node_sets);
     let progress = collection_progress(event_tx, node_sets, &resolved_sources);
 
     let mut queued_items = Vec::new();
@@ -1714,47 +1809,152 @@ async fn collect_batch(
     }
 }
 
-fn build_pure_tui_sources(
+struct PendingTuiCandidate {
+    base_resolved: ResolvedUrl,
+    file_id: FileId,
+    attempt_id: DownloadAttemptId,
+    known_target: Option<CommittedFileTarget>,
+}
+
+fn finalize_tui_source(
+    source: crate::download::PureCollectedSource<'_, PendingTuiCandidate>,
+) -> crate::download::PureCollectedSource<'_, TuiCandidateMeta> {
+    let mut default_resolved: Option<Arc<ResolvedUrl>> = None;
+    let mut overridden_resolved: HashMap<(PackageId, String), Arc<ResolvedUrl>> = HashMap::new();
+    let default_package_id = source.package_id;
+    let default_display_name = source.package_display_name.clone();
+
+    let candidates = source
+        .candidates
+        .into_iter()
+        .map(|mut candidate| {
+            let meta = candidate.meta;
+            let resolved = if let Some(target) = meta.known_target {
+                candidate.item.path = target.path;
+                let key = (target.package_id, target.package_display_name.clone());
+                Arc::clone(overridden_resolved.entry(key).or_insert_with(|| {
+                    let mut resolved = meta.base_resolved;
+                    resolved.package_id = Some(target.package_id);
+                    resolved.package_display_name = Some(target.package_display_name);
+                    Arc::new(resolved)
+                }))
+            } else {
+                Arc::clone(default_resolved.get_or_insert_with(|| {
+                    let mut resolved = meta.base_resolved;
+                    resolved.package_id = Some(default_package_id);
+                    resolved.package_display_name = Some(default_display_name.clone());
+                    Arc::new(resolved)
+                }))
+            };
+            crate::download::CollectedCandidate {
+                item: candidate.item,
+                meta: TuiCandidateMeta {
+                    resolved,
+                    file_id: meta.file_id,
+                    attempt_id: meta.attempt_id,
+                },
+            }
+        })
+        .collect();
+
+    crate::download::PureCollectedSource {
+        package_id: source.package_id,
+        package_display_name: source.package_display_name,
+        has_folder_root: source.has_folder_root,
+        unfiltered_owners: source.unfiltered_owners,
+        candidates,
+        filtered_out: source.filtered_out,
+    }
+}
+
+fn build_resolved_tui_sources(
     node_sets: &[FetchedNodeSet],
 ) -> Vec<crate::download::PureCollectedSource<'_, TuiCandidateMeta>> {
-    let mut pure_sources = Vec::with_capacity(node_sets.len());
+    let mut fresh_entries: Vec<(
+        Option<usize>,
+        Option<crate::download::PureCollectedSource<'_, PendingTuiCandidate>>,
+    )> = Vec::new();
+    let mut merge_groups: std::collections::BTreeMap<usize, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    let mut resumed_sources = Vec::new();
+
     for node_set in node_sets {
         let Some(nodes) = node_set.nodes.as_ref() else {
             continue;
         };
-        let mut package_resolved: Option<Arc<ResolvedUrl>> = None;
-        let mut pure = crate::download::collect_pure_source(
-            nodes,
-            |item, package_id, package_display_name| {
-                let file_id = resolve_requested_file_id(
-                    &node_set.requested_files,
-                    &node_set.resolved.source_url,
-                    item.node.handle(),
-                    &item.path,
-                )?;
-                let attempt_id = node_set
-                    .requested_attempt_ids
-                    .get(&file_id)
-                    .or_else(|| node_set.requested_attempt_ids.get(item.path.as_str()))
-                    .copied()
-                    .unwrap_or(DownloadAttemptId::new(0));
-                let resolved = package_resolved.get_or_insert_with(|| {
-                    let mut resolved = node_set.resolved.clone();
-                    resolved.package_id = Some(package_id);
-                    resolved.package_display_name = Some(package_display_name.to_string());
-                    Arc::new(resolved)
-                });
-                Some(TuiCandidateMeta {
-                    resolved: Arc::clone(resolved),
-                    file_id,
-                    attempt_id,
-                })
-            },
-        );
-        pure.candidates = order_candidates_by_request(pure.candidates, &node_set.requested_files);
-        pure_sources.push(pure);
+        let mut pure = crate::download::collect_pure_source(nodes, |item, _, _| {
+            let file_id = resolve_requested_file_id(
+                &node_set.requested_files,
+                &node_set.resolved.source_url,
+                item.node.handle(),
+                &item.path,
+            )?;
+            let attempt_id = node_set
+                .requested_attempt_ids
+                .get(&file_id)
+                .or_else(|| node_set.requested_attempt_ids.get(item.path.as_str()))
+                .copied()
+                .unwrap_or(DownloadAttemptId::new(0));
+            let known_target = node_set.known_targets.get(&file_id).cloned();
+            Some(PendingTuiCandidate {
+                base_resolved: node_set.resolved.clone(),
+                file_id,
+                attempt_id,
+                known_target,
+            })
+        });
+        pure.candidates =
+            order_pending_candidates_by_request(pure.candidates, &node_set.requested_files);
+        if node_set.emit_url_resolved && node_set.known_targets.is_empty() {
+            let fresh_idx = fresh_entries.len();
+            if let Some(group_id) = node_set.merge_group {
+                merge_groups.entry(group_id).or_default().push(fresh_idx);
+            }
+            fresh_entries.push((node_set.merge_group, Some(pure)));
+        } else {
+            resumed_sources.push(finalize_tui_source(pure));
+        }
     }
-    pure_sources
+
+    for indices in merge_groups.into_values() {
+        if indices.len() < 2 {
+            continue;
+        }
+        let group_sources = indices
+            .iter()
+            .filter_map(|&idx| fresh_entries[idx].1.take())
+            .collect();
+        let merged = crate::download::merge_batch_sources(group_sources);
+        for (idx, source) in indices.into_iter().zip(merged) {
+            fresh_entries[idx].1 = Some(source);
+        }
+    }
+
+    let merged_fresh = fresh_entries
+        .into_iter()
+        .filter_map(|(_, source)| source.map(finalize_tui_source))
+        .collect();
+    let mut resolved = crate::download::deduplicate_and_rename_sources(merged_fresh);
+    resolved.extend(resumed_sources);
+    resolved
+}
+
+fn order_pending_candidates_by_request<'a>(
+    candidates: Vec<crate::download::CollectedCandidate<'a, PendingTuiCandidate>>,
+    requested_files: &RequestedFiles,
+) -> Vec<crate::download::CollectedCandidate<'a, PendingTuiCandidate>> {
+    let RequestedFiles::Only(requested) = requested_files else {
+        return candidates;
+    };
+
+    let mut by_id = candidates
+        .into_iter()
+        .map(|candidate| (candidate.meta.file_id.clone(), candidate))
+        .collect::<HashMap<_, _>>();
+    requested
+        .iter()
+        .filter_map(|file_id| by_id.remove(file_id))
+        .collect()
 }
 
 fn collection_progress(
@@ -1795,24 +1995,6 @@ fn into_queued_download(
         attempt_id: meta.attempt_id,
         item: item.into_owned(),
     }
-}
-
-fn order_candidates_by_request<'a>(
-    candidates: Vec<crate::download::CollectedCandidate<'a, TuiCandidateMeta>>,
-    requested_files: &RequestedFiles,
-) -> Vec<crate::download::CollectedCandidate<'a, TuiCandidateMeta>> {
-    let RequestedFiles::Only(requested) = requested_files else {
-        return candidates;
-    };
-
-    let mut by_id = candidates
-        .into_iter()
-        .map(|candidate| (candidate.meta.file_id.clone(), candidate))
-        .collect::<HashMap<_, _>>();
-    requested
-        .iter()
-        .filter_map(|file_id| by_id.remove(file_id))
-        .collect()
 }
 
 fn successful_submitted_urls<'a>(

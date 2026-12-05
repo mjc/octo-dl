@@ -1066,6 +1066,17 @@ fn handle_main_input_shift_r_resets_selected_file_from_scratch() {
                 "active.bin".to_string().into(),
                 crate::tui::event::DownloadAttemptId::new(1)
             )]),
+            known_targets: std::collections::HashMap::from([(
+                "active.bin".to_string().into(),
+                crate::tui::event::CommittedFileTarget {
+                    package_id: package_id(
+                        "https://mega.nz/file/reset",
+                        "https://mega.nz/file/reset",
+                    ),
+                    package_display_name: "Test Package".to_string(),
+                    path: final_path.to_string_lossy().into_owned(),
+                },
+            )]),
         }
     );
     assert!(!final_path.exists());

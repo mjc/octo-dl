@@ -340,6 +340,14 @@ fn resume_session_restores_files_and_only_requeues_remaining_urls() {
             source_url: "https://mega.nz/file/pending".to_string(),
             file_ids: vec!["pending.mkv".to_string().into()],
             attempt_ids: std::collections::HashMap::new(),
+            known_targets: std::collections::HashMap::from([(
+                "pending.mkv".to_string().into(),
+                crate::tui::event::CommittedFileTarget {
+                    package_id: package_id("pending.mkv", "pending.mkv"),
+                    package_display_name: "pending.mkv".to_string(),
+                    path: "pending.mkv".to_string(),
+                }
+            )]),
         }
     );
     assert!(url_rx.try_recv().is_err());
@@ -483,11 +491,27 @@ fn resume_session_requeues_each_source_url_for_merged_package() {
                 source_url: source_a.to_string(),
                 file_ids: vec!["Merged Folder/a.mkv".to_string().into()],
                 attempt_ids: std::collections::HashMap::new(),
+                known_targets: std::collections::HashMap::from([(
+                    "Merged Folder/a.mkv".to_string().into(),
+                    crate::tui::event::CommittedFileTarget {
+                        package_id,
+                        package_display_name: "Merged Folder".to_string(),
+                        path: "Merged Folder/a.mkv".to_string(),
+                    }
+                )]),
             },
             DownloadRequest::ResumeFileIds {
                 source_url: source_b.to_string(),
                 file_ids: vec!["Merged Folder/b.mkv".to_string().into()],
                 attempt_ids: std::collections::HashMap::new(),
+                known_targets: std::collections::HashMap::from([(
+                    "Merged Folder/b.mkv".to_string().into(),
+                    crate::tui::event::CommittedFileTarget {
+                        package_id,
+                        package_display_name: "Merged Folder".to_string(),
+                        path: "Merged Folder/b.mkv".to_string(),
+                    }
+                )]),
             },
         ]
     );
@@ -593,15 +617,11 @@ fn ui_add_urls_enqueues_each_unique_url_once() {
     );
     assert_eq!(
         url_rx.try_recv().unwrap(),
-        DownloadRequest::SubmitUrl {
-            url: "https://mega.nz/file/one".to_string(),
-            attempt_ids: std::collections::HashMap::new(),
-        }
-    );
-    assert_eq!(
-        url_rx.try_recv().unwrap(),
-        DownloadRequest::SubmitUrl {
-            url: "https://mega.nz/file/two".to_string(),
+        DownloadRequest::SubmitBatch {
+            urls: vec![
+                "https://mega.nz/file/one".to_string(),
+                "https://mega.nz/file/two".to_string(),
+            ],
             attempt_ids: std::collections::HashMap::new(),
         }
     );
@@ -787,6 +807,17 @@ fn ui_retry_file_recomputes_totals() {
             attempt_ids: std::collections::HashMap::from([(
                 "error.bin".to_string().into(),
                 crate::tui::event::DownloadAttemptId::new(1)
+            )]),
+            known_targets: std::collections::HashMap::from([(
+                "error.bin".to_string().into(),
+                crate::tui::event::CommittedFileTarget {
+                    package_id: package_id(
+                        "https://mega.nz/file/error",
+                        "https://mega.nz/file/error",
+                    ),
+                    package_display_name: "Error".to_string(),
+                    path: "error.bin".to_string(),
+                }
             )]),
         }
     );
@@ -1156,6 +1187,17 @@ fn ui_reset_file_resets_progress_and_requeues_url() {
             attempt_ids: std::collections::HashMap::from([(
                 "active.bin".to_string().into(),
                 crate::tui::event::DownloadAttemptId::new(1)
+            )]),
+            known_targets: std::collections::HashMap::from([(
+                "active.bin".to_string().into(),
+                crate::tui::event::CommittedFileTarget {
+                    package_id: package_id(
+                        "https://mega.nz/file/reset",
+                        "https://mega.nz/file/reset",
+                    ),
+                    package_display_name: "Test Package".to_string(),
+                    path: file_path.to_string_lossy().into_owned(),
+                }
             )]),
         }
     );

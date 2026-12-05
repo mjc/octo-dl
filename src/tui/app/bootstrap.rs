@@ -144,6 +144,7 @@ impl App {
             file_ui: FileUiMap::default(),
             queued_file_effects: IndexMap::new(),
             pending_url_submissions: rustc_hash::FxHashSet::default(),
+            pending_url_batches: Vec::new(),
             file_list_state: ListState::default(),
             expansion_overrides: PackageExpansionOverrides::default(),
             sort: super::SortState::new(),

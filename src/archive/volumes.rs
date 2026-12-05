@@ -5,6 +5,10 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use crate::download::volumes::{
+    ArchiveFileClassification, MultiVolumeKind as SharedMultiVolumeKind, classify_archive_file_name,
+};
+
 use super::ArchiveFormat;
 
 /// A logical archive (single file or ordered multi-volume set) ready to inspect or extract.
@@ -242,94 +246,27 @@ fn find_missing_one_based(parts: &BTreeMap<u32, PathBuf>) -> Option<u32> {
 fn classify_multi_volume(path: &Path) -> Option<VolumeCandidate> {
     let file_name = path.file_name()?.to_str()?;
     let parent = path.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
-    let lower = file_name.to_ascii_lowercase();
-
-    // RAR5 / new-style: `<stem>.part01.rar`
-    if let Some(before_rar) = lower.strip_suffix(".rar")
-        && let Some(part_pos) = before_rar.rfind(".part")
-    {
-        let digits = &before_rar[part_pos + 5..];
-        if !digits.is_empty()
-            && digits.bytes().all(|b| b.is_ascii_digit())
-            && let Ok(part_num) = digits.parse::<u32>()
-            && part_num >= 1
-            && part_pos > 0
-        {
-            let stem = file_name[..part_pos].to_string();
-            return Some(VolumeCandidate {
-                parent,
-                stem_lower: stem.to_ascii_lowercase(),
-                stem,
-                kind: MultiVolumeKind::RarPart,
-                index: part_num,
-                path: path.to_path_buf(),
-            });
+    let ArchiveFileClassification::MultiVolume(part) = classify_archive_file_name(file_name)?
+    else {
+        return None;
+    };
+    let kind = match part.kind {
+        SharedMultiVolumeKind::RarPart => MultiVolumeKind::RarPart,
+        SharedMultiVolumeKind::RarLegacy => MultiVolumeKind::RarLegacy,
+        SharedMultiVolumeKind::SevenZipSplit => MultiVolumeKind::SevenZipSplit,
+        SharedMultiVolumeKind::ZipSplit => MultiVolumeKind::ZipSplit,
+        SharedMultiVolumeKind::ZipNumericSplit | SharedMultiVolumeKind::GenericNumericSplit => {
+            return None;
         }
-    }
-
-    // 7z split: `<stem>.7z.001`
-    if let Some(dot_pos) = lower.rfind('.') {
-        let ext = &lower[dot_pos + 1..];
-        let before_ext = &lower[..dot_pos];
-        if ext.len() >= 3
-            && ext.bytes().all(|b| b.is_ascii_digit())
-            && let Some(stem_lower) = before_ext.strip_suffix(".7z")
-            && !stem_lower.is_empty()
-            && let Ok(part_num) = ext.parse::<u32>()
-            && part_num >= 1
-        {
-            let stem = file_name[..stem_lower.len()].to_string();
-            return Some(VolumeCandidate {
-                parent,
-                stem_lower: stem_lower.to_string(),
-                stem,
-                kind: MultiVolumeKind::SevenZipSplit,
-                index: part_num,
-                path: path.to_path_buf(),
-            });
-        }
-
-        // Legacy RAR split: `<stem>.r00`..`r99` / `.s00`..`s99`
-        if ext.len() == 3
-            && let Some(prefix_byte) = ext.as_bytes().first().copied()
-            && (prefix_byte == b'r' || prefix_byte == b's')
-            && ext[1..].bytes().all(|b| b.is_ascii_digit())
-            && dot_pos > 0
-            && let Ok(num) = ext[1..].parse::<u32>()
-        {
-            let offset = if prefix_byte == b'r' { 1 } else { 101 };
-            let stem = file_name[..dot_pos].to_string();
-            return Some(VolumeCandidate {
-                parent,
-                stem_lower: stem.to_ascii_lowercase(),
-                stem,
-                kind: MultiVolumeKind::RarLegacy,
-                index: offset + num,
-                path: path.to_path_buf(),
-            });
-        }
-
-        // Split ZIP: `<stem>.z01`, `<stem>.z02`, ...
-        if ext.len() >= 3
-            && ext.starts_with('z')
-            && ext[1..].bytes().all(|b| b.is_ascii_digit())
-            && dot_pos > 0
-            && let Ok(part_num) = ext[1..].parse::<u32>()
-            && part_num >= 1
-        {
-            let stem = file_name[..dot_pos].to_string();
-            return Some(VolumeCandidate {
-                parent,
-                stem_lower: stem.to_ascii_lowercase(),
-                stem,
-                kind: MultiVolumeKind::ZipSplit,
-                index: part_num,
-                path: path.to_path_buf(),
-            });
-        }
-    }
-
-    None
+    };
+    Some(VolumeCandidate {
+        parent,
+        stem: part.stem,
+        stem_lower: part.stem_lower,
+        kind,
+        index: part.index,
+        path: path.to_path_buf(),
+    })
 }
 
 fn classify_standalone(path: &Path) -> Option<(ArchiveFormat, String)> {

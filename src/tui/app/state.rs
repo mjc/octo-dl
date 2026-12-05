@@ -508,6 +508,59 @@ impl App {
         }
     }
 
+    fn has_pending_url_submission(&self, source_url: &str) -> bool {
+        self.pending_url_submissions.contains(source_url)
+            || self
+                .pending_url_batches
+                .iter()
+                .any(|batch| batch.iter().any(|url| url == source_url))
+    }
+
+    fn dispatch_single_url_submission(&mut self, url: String) -> bool {
+        let outcome = self.try_dispatch_request(DownloadRequest::SubmitUrl {
+            url,
+            attempt_ids: self.attempt_ids_snapshot(),
+        });
+        if outcome.is_accepted() {
+            return true;
+        }
+        self.report_request_dispatch_failure(&outcome, "URL submission");
+        if let RequestDispatchOutcome::Backpressured(DownloadRequest::SubmitUrl { url, .. })
+        | RequestDispatchOutcome::Closed(DownloadRequest::SubmitUrl { url, .. }) = outcome
+        {
+            self.pending_url_submissions.insert(url);
+        }
+        false
+    }
+
+    pub(super) fn dispatch_enqueued_urls(&mut self, urls: Vec<String>) {
+        self.flush_pending_url_submissions();
+        if urls.is_empty() {
+            return;
+        }
+        if urls.len() == 1 {
+            if let Some(url) = urls.into_iter().next() {
+                let _ = self.dispatch_single_url_submission(url);
+            }
+            return;
+        }
+        let outcome = self.try_dispatch_request(DownloadRequest::SubmitBatch {
+            urls,
+            attempt_ids: self.attempt_ids_snapshot(),
+        });
+        if !outcome.is_accepted() {
+            self.report_request_dispatch_failure(&outcome, "URL submission");
+            if let RequestDispatchOutcome::Backpressured(DownloadRequest::SubmitBatch {
+                urls,
+                ..
+            })
+            | RequestDispatchOutcome::Closed(DownloadRequest::SubmitBatch { urls, .. }) = outcome
+            {
+                self.pending_url_batches.push(urls);
+            }
+        }
+    }
+
     fn apply_core_effects(&mut self, effects: CoreEffects, should_sync_pending: bool) {
         self.flush_pending_url_submissions();
         let mut queued_file_map = std::mem::take(&mut self.queued_file_effects);
@@ -517,23 +570,12 @@ impl App {
                     let _ = self.persist_session(snapshot);
                 }
                 CoreEffect::EnqueueUrlResolution { url } => {
-                    let outcome = self.try_dispatch_request(DownloadRequest::SubmitUrl {
-                        url,
-                        attempt_ids: self.attempt_ids_snapshot(),
-                    });
-                    if !outcome.is_accepted() {
-                        self.report_request_dispatch_failure(&outcome, "URL submission");
-                        if let RequestDispatchOutcome::Backpressured(DownloadRequest::SubmitUrl {
-                            url,
-                            ..
-                        })
-                        | RequestDispatchOutcome::Closed(DownloadRequest::SubmitUrl {
-                            url,
-                            ..
-                        }) = outcome
-                        {
-                            self.pending_url_submissions.insert(url);
+                    if self.batch.depth > 0 {
+                        if !self.batch.pending_enqueued_urls.contains(&url) {
+                            self.batch.pending_enqueued_urls.push(url);
                         }
+                    } else {
+                        let _ = self.dispatch_single_url_submission(url);
                     }
                 }
                 CoreEffect::DeleteOutputArtifacts { path } => {
@@ -569,10 +611,75 @@ impl App {
     }
 
     fn flush_pending_url_submissions(&mut self) {
-        if self.pending_url_submissions.is_empty() {
+        if self.pending_url_submissions.is_empty() && self.pending_url_batches.is_empty() {
             return;
         }
         let mut attempt_ids = Some(self.attempt_ids_snapshot());
+
+        if !self.pending_url_batches.is_empty() {
+            let batches = std::mem::take(&mut self.pending_url_batches);
+            let mut batch_iter = batches.into_iter().peekable();
+            while let Some(urls) = batch_iter.next() {
+                if urls.is_empty() {
+                    continue;
+                }
+                let is_last =
+                    batch_iter.peek().is_none() && self.pending_url_submissions.is_empty();
+                let request_attempts = if is_last {
+                    attempt_ids
+                        .take()
+                        .expect("final pending URL batch takes attempt snapshot")
+                } else {
+                    attempt_ids
+                        .as_ref()
+                        .expect("attempt snapshot remains until final pending batch")
+                        .clone()
+                };
+                let request = if urls.len() == 1 {
+                    DownloadRequest::SubmitUrl {
+                        url: urls.into_iter().next().unwrap_or_default(),
+                        attempt_ids: request_attempts,
+                    }
+                } else {
+                    DownloadRequest::SubmitBatch {
+                        urls,
+                        attempt_ids: request_attempts,
+                    }
+                };
+                let outcome = self.try_dispatch_request(request);
+                if !outcome.is_accepted() {
+                    self.report_request_dispatch_failure(&outcome, "URL submission");
+                    match outcome {
+                        RequestDispatchOutcome::Backpressured(DownloadRequest::SubmitBatch {
+                            urls,
+                            ..
+                        })
+                        | RequestDispatchOutcome::Closed(DownloadRequest::SubmitBatch {
+                            urls,
+                            ..
+                        }) => {
+                            self.pending_url_batches.push(urls);
+                        }
+                        RequestDispatchOutcome::Backpressured(DownloadRequest::SubmitUrl {
+                            url,
+                            ..
+                        })
+                        | RequestDispatchOutcome::Closed(DownloadRequest::SubmitUrl {
+                            url, ..
+                        }) => {
+                            self.pending_url_submissions.insert(url);
+                        }
+                        _ => {}
+                    }
+                    self.pending_url_batches.extend(batch_iter);
+                    return;
+                }
+            }
+        }
+
+        if self.pending_url_submissions.is_empty() {
+            return;
+        }
         let pending = std::mem::take(&mut self.pending_url_submissions);
         let mut iter = pending.into_iter().peekable();
         while let Some(url) = iter.next() {
@@ -624,7 +731,7 @@ impl App {
             if file_ids.is_empty() {
                 continue;
             }
-            if self.pending_url_submissions.contains(&source_url) {
+            if self.has_pending_url_submission(&source_url) {
                 retained.insert(source_url, file_ids);
                 continue;
             }
@@ -635,10 +742,26 @@ impl App {
                     (attempt_id.raw() > 0).then(|| (file_id.clone(), attempt_id))
                 })
                 .collect();
+            let known_targets = file_ids
+                .iter()
+                .filter_map(|file_id| {
+                    let file = self.core_state.files().get(file_id)?;
+                    let package = self.core_state.packages().get(&file.package_id)?;
+                    Some((
+                        file_id.clone(),
+                        crate::tui::event::CommittedFileTarget {
+                            package_id: package.id,
+                            package_display_name: package.display_name.clone(),
+                            path: file.path.clone(),
+                        },
+                    ))
+                })
+                .collect();
             let outcome = self.try_dispatch_request(DownloadRequest::ResumeFileIds {
                 source_url,
                 file_ids,
                 attempt_ids,
+                known_targets,
             });
             if !outcome.is_accepted() {
                 self.report_request_dispatch_failure(&outcome, "File download");

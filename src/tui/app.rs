@@ -87,6 +87,7 @@ pub(super) struct BatchState {
     pending_visible_selection: Option<visible::TuiRow>,
     pub(super) session_persist_pending: bool,
     pub(super) scheduler_pending_order_sync: bool,
+    pub(super) pending_enqueued_urls: Vec<String>,
 }
 
 #[expect(
@@ -126,6 +127,7 @@ pub(super) struct App {
     pub(super) file_ui: FileUiMap,
     pub(super) queued_file_effects: IndexMap<String, Vec<FileId>>,
     pub(super) pending_url_submissions: rustc_hash::FxHashSet<String>,
+    pub(super) pending_url_batches: Vec<Vec<String>>,
     pub(super) file_list_state: ListState,
     expansion_overrides: PackageExpansionOverrides,
     pub(super) sort: SortState,
@@ -401,10 +403,14 @@ impl App {
         let selection = self.batch.pending_visible_selection.take();
         let persist_session = std::mem::take(&mut self.batch.session_persist_pending);
         let sync_scheduler = std::mem::take(&mut self.batch.scheduler_pending_order_sync);
+        let pending_enqueued_urls = std::mem::take(&mut self.batch.pending_enqueued_urls);
         if panicked {
             return;
         }
 
+        if !pending_enqueued_urls.is_empty() {
+            self.dispatch_enqueued_urls(pending_enqueued_urls);
+        }
         if visible_sync {
             self.sync_visible_files_preserving_now(selection);
         }

@@ -500,9 +500,11 @@ async fn collect_cli_batch<'a>(
         .collect::<Vec<_>>();
     crate::download::validate_sources_distinct_output_owners(&pure_sources)
         .map_err(|error| crate::Error::Download(error.to_string()))?;
+    let merged_sources = crate::download::merge_batch_sources(pure_sources);
+    let resolved_sources = crate::download::deduplicate_and_rename_sources(merged_sources);
 
     let mut packages = Vec::with_capacity(all_nodes.len());
-    for ((url, _nodes), source) in all_nodes.iter().zip(pure_sources) {
+    for ((url, _nodes), source) in all_nodes.iter().zip(resolved_sources) {
         let inspected = downloader
             .inspect_candidates(source.candidates, progress)
             .await;

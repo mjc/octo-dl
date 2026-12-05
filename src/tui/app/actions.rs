@@ -242,6 +242,10 @@ impl App {
 
     fn cancel_pending_request(&mut self, id: &FileId) {
         self.pending_url_submissions.remove(id.as_str());
+        for batch in &mut self.pending_url_batches {
+            batch.retain(|url| url != id.as_str());
+        }
+        self.pending_url_batches.retain(|batch| !batch.is_empty());
         self.queued_file_effects.shift_remove(id.as_str());
         for file_ids in self.queued_file_effects.values_mut() {
             file_ids.retain(|file_id| file_id != id);
@@ -931,6 +935,11 @@ impl App {
 
         let next_attempt_id = DownloadAttemptId::new(self.attempt_id(id).raw().saturating_add(1));
         let operation_id = self.allocate_verification_operation_id();
+        let known_path = self
+            .core_state
+            .files()
+            .get(id)
+            .map(|file| file.path.clone());
         let request = crate::tui::event::DownloadRequest::VerifyFiles {
             source_url,
             target,
@@ -938,6 +947,7 @@ impl App {
                 file: id.clone(),
                 operation: operation_id,
                 resume_attempt: (target == VerificationTarget::Resume).then_some(next_attempt_id),
+                known_path,
             }],
         };
         let outcome = self.try_dispatch_request(request);
@@ -978,6 +988,7 @@ impl App {
                         Some((
                             file.id.clone(),
                             file.source_url.clone(),
+                            file.path.clone(),
                             file.lifecycle.is_downloading(),
                             target,
                         ))
@@ -988,12 +999,12 @@ impl App {
 
         let distinct_request_count = files
             .iter()
-            .map(|(_, source_url, _, target)| (source_url.as_str(), *target))
+            .map(|(_, source_url, _, _, target)| (source_url.as_str(), *target))
             .collect::<rustc_hash::FxHashSet<_>>()
             .len();
         let cancellation_sync_count = files
             .iter()
-            .filter(|(_, _, is_downloading, _)| *is_downloading)
+            .filter(|(_, _, _, is_downloading, _)| *is_downloading)
             .count();
         let required_queue_slots = distinct_request_count.saturating_add(cancellation_sync_count);
         if self.url_tx.is_closed() || self.url_tx.capacity() < required_queue_slots {
@@ -1018,7 +1029,7 @@ impl App {
         let file_count = files.len();
         let mut grouped: indexmap::IndexMap<(String, VerificationTarget), VerificationGroup> =
             indexmap::IndexMap::with_capacity(distinct_request_count);
-        for (file_id, source_url, is_downloading, target) in files {
+        for (file_id, source_url, file_path, is_downloading, target) in files {
             let next_attempt_id =
                 DownloadAttemptId::new(self.attempt_id(&file_id).raw().saturating_add(1));
             let operation_id = self.allocate_verification_operation_id();
@@ -1026,6 +1037,7 @@ impl App {
                 file: file_id.clone(),
                 operation: operation_id,
                 resume_attempt: (target == VerificationTarget::Resume).then_some(next_attempt_id),
+                known_path: Some(file_path),
             };
             let group = grouped.entry((source_url, target)).or_default();
             group.0.push(entry);

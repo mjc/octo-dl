@@ -99,6 +99,7 @@ fn drain_ready_requests_collects_follow_up_verification_requests_in_order() {
             file: "resume-a.bin".into(),
             operation: VerificationOperationId::new(1),
             resume_attempt: None,
+            known_path: None,
         }],
     };
     let second = DownloadRequest::VerifyFiles {
@@ -108,6 +109,7 @@ fn drain_ready_requests_collects_follow_up_verification_requests_in_order() {
             file: "complete-a.bin".into(),
             operation: VerificationOperationId::new(2),
             resume_attempt: None,
+            known_path: None,
         }],
     };
     let late = DownloadRequest::VerifyFiles {
@@ -117,6 +119,7 @@ fn drain_ready_requests_collects_follow_up_verification_requests_in_order() {
             file: "resume-b.bin".into(),
             operation: VerificationOperationId::new(3),
             resume_attempt: None,
+            known_path: None,
         }],
     };
     tx.try_send(second.clone())
@@ -1692,8 +1695,10 @@ fn successful_submitted_urls_deduplicates_only_fetched_submissions() {
             nodes: None,
             requested_files: RequestedFiles::All,
             requested_attempt_ids: HashMap::new(),
+            known_targets: HashMap::new(),
             submission_attempt_id: crate::tui::event::DownloadAttemptId::new(0),
             emit_url_resolved: true,
+            merge_group: Some(0),
         },
         FetchedNodeSet {
             resolved: ResolvedUrl {
@@ -1705,8 +1710,10 @@ fn successful_submitted_urls_deduplicates_only_fetched_submissions() {
             nodes: None,
             requested_files: RequestedFiles::All,
             requested_attempt_ids: HashMap::new(),
+            known_targets: HashMap::new(),
             submission_attempt_id: crate::tui::event::DownloadAttemptId::new(0),
             emit_url_resolved: true,
+            merge_group: Some(0),
         },
         FetchedNodeSet {
             resolved: ResolvedUrl {
@@ -1718,8 +1725,10 @@ fn successful_submitted_urls_deduplicates_only_fetched_submissions() {
             nodes: None,
             requested_files: RequestedFiles::All,
             requested_attempt_ids: HashMap::new(),
+            known_targets: HashMap::new(),
             submission_attempt_id: crate::tui::event::DownloadAttemptId::new(0),
             emit_url_resolved: true,
+            merge_group: Some(1),
         },
     ];
 
@@ -1838,16 +1847,20 @@ async fn colliding_output_path_rename_keeps_remote_file_id_immutable() {
             nodes: Some(first_nodes),
             requested_files: RequestedFiles::All,
             requested_attempt_ids: HashMap::new(),
+            known_targets: HashMap::new(),
             submission_attempt_id: DownloadAttemptId::new(0),
             emit_url_resolved: true,
+            merge_group: Some(0),
         },
         FetchedNodeSet {
             resolved: ResolvedUrl::direct(&second.public_url()),
             nodes: Some(second_nodes),
             requested_files: RequestedFiles::All,
             requested_attempt_ids: HashMap::new(),
+            known_targets: HashMap::new(),
             submission_attempt_id: DownloadAttemptId::new(0),
             emit_url_resolved: true,
+            merge_group: Some(1),
         },
     ];
     let batch = collect_batch(&resolved_sets, &downloader, &event_tx).await;
@@ -1876,4 +1889,780 @@ async fn colliding_output_path_rename_keeps_remote_file_id_immutable() {
 
     first_server.shutdown().await.unwrap();
     second_server.shutdown().await.unwrap();
+}
+
+async fn run_test_downloads_to_completion(
+    app: &mut App,
+    runtime: &DownloadRuntime,
+    scheduler: &mut SchedulerState,
+    event_tx: &DownloadEventSender,
+    event_rx: &mut mpsc::Receiver<DownloadEvent>,
+) {
+    let (token_tx, mut token_rx) = mpsc::channel(16);
+    let (_pause_tx, pause_rx) = watch::channel(false);
+    let cancellation = CancellationToken::new();
+
+    scheduler.sync_pending_order(app.core_state.pending_file_ids());
+    loop {
+        assert!(
+            start_pending_downloads(
+                runtime,
+                scheduler,
+                event_tx,
+                &token_tx,
+                &pause_rx,
+                &cancellation,
+            )
+            .await
+        );
+        while let Ok(token_msg) = token_rx.try_recv() {
+            app.handle_token_message(token_msg);
+        }
+        let Some(joined) = scheduler.join_set.join_next().await else {
+            break;
+        };
+        handle_download_join_result(joined, scheduler, event_tx);
+        app.drain_download_events(event_rx);
+        scheduler.sync_pending_order(app.core_state.pending_file_ids());
+    }
+    app.drain_download_events(event_rx);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "End-to-end integration test covers multi-folder batch merge, real download, session snapshot, and restart reconciliation"
+)]
+async fn e2e_split_release_folders_batch_merges_downloads_and_persists_session() {
+    let base_name =
+        "Dracula.1958.Directors.Cut.2160p.UHD.Blu-Ray.Remux.DV.HDR.HEVC.FLAC.2.0-Th3Dud3";
+    let mut builder = crate::fake_mega::FakeMegaMultiServerBuilder::new();
+    let url_1 = builder
+        .add_folder(
+            &format!("{base_name} [part01-03]"),
+            &[
+                crate::fake_mega::FakeMegaFolderFile::deterministic(
+                    format!("{base_name}.part01.rar"),
+                    128,
+                    11,
+                ),
+                crate::fake_mega::FakeMegaFolderFile::deterministic(
+                    format!("{base_name}.part02.rar"),
+                    128,
+                    12,
+                ),
+                crate::fake_mega::FakeMegaFolderFile::deterministic("Subs/en.srt", 64, 13),
+            ],
+            101,
+        )
+        .unwrap();
+    let url_2 = builder
+        .add_folder(
+            &format!("{base_name} [part04-16]"),
+            &[crate::fake_mega::FakeMegaFolderFile::deterministic(
+                format!("{base_name}.part04.rar"),
+                128,
+                14,
+            )],
+            102,
+        )
+        .unwrap();
+    let url_3 = builder
+        .add_folder(
+            &format!("{base_name} [part17-27]"),
+            &[crate::fake_mega::FakeMegaFolderFile::deterministic(
+                format!("{base_name}.part17.rar"),
+                128,
+                15,
+            )],
+            103,
+        )
+        .unwrap();
+    let server = builder.spawn(1).unwrap();
+
+    let directory = tempdir().unwrap();
+    let _guard = StateDirectoryGuard::set(directory.path());
+    let downloads_root = directory.path().join("downloads");
+    let http = Arc::new(crate::download::build_http_client().unwrap());
+    let client = mega::Client::builder()
+        .origin(server.origin().clone())
+        .build((*http).clone())
+        .unwrap();
+    let downloader = Arc::new(crate::Downloader::new(
+        client,
+        DownloadConfig {
+            path: Some(crate::NonEmptyPath::new(downloads_root.to_string_lossy()).unwrap()),
+            ..DownloadConfig::default()
+        },
+    ));
+    let runtime = DownloadRuntime {
+        downloader: Arc::clone(&downloader),
+        http,
+        dlc_cache: Arc::new(DlcKeyCache::new()),
+        concurrent_files: 4,
+    };
+
+    let (event_tx, mut event_rx) = DownloadEventSender::channel();
+    let mut app = App::new(9723, event_tx.clone(), true);
+    let mut requests = app.take_pending_url_receiver();
+
+    app.handle_ui_action(UiAction::AddUrls(vec![
+        url_1.clone(),
+        url_2.clone(),
+        url_3.clone(),
+    ]));
+
+    let request = requests.try_recv().expect("batch request should be queued");
+    assert!(requests.try_recv().is_err());
+    match &request {
+        DownloadRequest::SubmitBatch { urls, .. } => {
+            assert_eq!(urls, &[url_1.clone(), url_2.clone(), url_3.clone()]);
+        }
+        other => panic!("expected SubmitBatch request, got {other:?}"),
+    }
+
+    let mut scheduler = SchedulerState::new();
+    let cancellation = CancellationToken::new();
+    let fetcher = TestNodeFetcher(|source_url: &str| {
+        let downloader = Arc::clone(&downloader);
+        let url = source_url.to_string();
+        async move {
+            downloader
+                .client()
+                .fetch_public_nodes(&url)
+                .await
+                .map_err(|error| error.to_string())
+        }
+    });
+    assert!(
+        handle_resolution_requests_with_fetcher(
+            vec![request],
+            &runtime,
+            &mut scheduler,
+            &event_tx,
+            &cancellation,
+            &fetcher,
+        )
+        .await
+    );
+    app.drain_download_events(&mut event_rx);
+    run_test_downloads_to_completion(&mut app, &runtime, &mut scheduler, &event_tx, &mut event_rx)
+        .await;
+
+    assert_eq!(app.core_state.packages().len(), 1);
+    assert_eq!(app.core_state.files().len(), 5);
+    let package = app.core_state.packages().values().next().unwrap();
+    assert_eq!(package.display_name, base_name);
+    let file_source_urls: std::collections::BTreeSet<String> = app
+        .core_state
+        .files()
+        .values()
+        .filter(|file| file.package_id == package.id)
+        .map(|file| file.source_url.clone())
+        .collect();
+    assert_eq!(
+        file_source_urls,
+        [url_1.clone(), url_2.clone(), url_3.clone()]
+            .into_iter()
+            .collect()
+    );
+    assert!(
+        app.core_state
+            .files()
+            .values()
+            .all(|file| file.lifecycle == FileLifecycle::Complete)
+    );
+
+    let merged_dir = downloads_root.join(base_name);
+    assert!(merged_dir.join(format!("{base_name}.part01.rar")).is_file());
+    assert!(merged_dir.join(format!("{base_name}.part02.rar")).is_file());
+    assert!(merged_dir.join(format!("{base_name}.part04.rar")).is_file());
+    assert!(merged_dir.join(format!("{base_name}.part17.rar")).is_file());
+    assert!(merged_dir.join("Subs/en.srt").is_file());
+    assert!(
+        !downloads_root
+            .join(format!("{base_name} [part01-03]"))
+            .exists()
+    );
+    assert!(
+        !downloads_root
+            .join(format!("{base_name} [part04-16]"))
+            .exists()
+    );
+    assert!(
+        !downloads_root
+            .join(format!("{base_name} [part17-27]"))
+            .exists()
+    );
+
+    let snapshot = crate::core::snapshot_from_state(&app.core_state);
+    assert_eq!(snapshot.packages.len(), 1);
+    assert_eq!(
+        snapshot.packages[0]
+            .files
+            .iter()
+            .map(|file| file.source_url.clone())
+            .collect::<std::collections::BTreeSet<_>>(),
+        [url_1.clone(), url_2.clone(), url_3.clone()]
+            .into_iter()
+            .collect()
+    );
+    assert_eq!(snapshot.packages[0].files.len(), 5);
+    let complete_files = app
+        .core_state
+        .files()
+        .values()
+        .map(|file| crate::core::FilesystemFile {
+            path: file.path.clone(),
+            size: file.size,
+        })
+        .collect();
+    let restart_urls = snapshot
+        .urls
+        .iter()
+        .map(|entry| entry.url.clone())
+        .collect();
+    let reconciled = crate::core::reconcile_restart(
+        Some(snapshot),
+        crate::core::FilesystemSnapshot {
+            complete_files,
+            partial_files: Vec::new(),
+        },
+        restart_urls,
+    );
+    let restored_pkg = reconciled.state.packages().values().next().unwrap();
+    assert_eq!(restored_pkg.display_name, base_name);
+    let restored_urls: std::collections::BTreeSet<String> = reconciled
+        .state
+        .files()
+        .values()
+        .filter(|file| file.package_id == restored_pkg.id)
+        .map(|file| file.source_url.clone())
+        .collect();
+    assert_eq!(restored_urls, [url_1, url_2, url_3].into_iter().collect());
+    assert_eq!(reconciled.state.files().len(), 5);
+
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn e2e_partial_batch_failure_merges_valid_folders_and_preserves_failing_url_error() {
+    let base_name = "PartialBatch.2025.2160p";
+    let mut builder = crate::fake_mega::FakeMegaMultiServerBuilder::new();
+    let url_1 = builder
+        .add_folder(
+            &format!("{base_name} [part01-02]"),
+            &[crate::fake_mega::FakeMegaFolderFile::deterministic(
+                format!("{base_name}.part01.rar"),
+                128,
+                21,
+            )],
+            201,
+        )
+        .unwrap();
+    let url_2 = builder.add_failing_folder(202);
+    let url_3 = builder
+        .add_folder(
+            &format!("{base_name} [part03-04]"),
+            &[crate::fake_mega::FakeMegaFolderFile::deterministic(
+                format!("{base_name}.part03.rar"),
+                128,
+                23,
+            )],
+            203,
+        )
+        .unwrap();
+    let server = builder.spawn(1).unwrap();
+
+    let directory = tempdir().unwrap();
+    let _guard = StateDirectoryGuard::set(directory.path());
+    let http = Arc::new(crate::download::build_http_client().unwrap());
+    let client = mega::Client::builder()
+        .origin(server.origin().clone())
+        .build((*http).clone())
+        .unwrap();
+    let downloader = Arc::new(crate::Downloader::new(client, DownloadConfig::default()));
+    let runtime = DownloadRuntime {
+        downloader: Arc::clone(&downloader),
+        http,
+        dlc_cache: Arc::new(DlcKeyCache::new()),
+        concurrent_files: 2,
+    };
+    let (event_tx, mut event_rx) = DownloadEventSender::channel();
+    let mut app = App::new(9723, event_tx.clone(), true);
+    let mut requests = app.take_pending_url_receiver();
+
+    app.handle_ui_action(UiAction::AddUrls(vec![
+        url_1.clone(),
+        url_2.clone(),
+        url_3.clone(),
+    ]));
+    let request = requests.try_recv().unwrap();
+
+    let mut scheduler = SchedulerState::new();
+    let cancellation = CancellationToken::new();
+    let fetcher = TestNodeFetcher(|source_url: &str| {
+        let downloader = Arc::clone(&downloader);
+        let url = source_url.to_string();
+        async move {
+            downloader
+                .client()
+                .fetch_public_nodes(&url)
+                .await
+                .map_err(|error| error.to_string())
+        }
+    });
+    assert!(
+        handle_resolution_requests_with_fetcher(
+            vec![request],
+            &runtime,
+            &mut scheduler,
+            &event_tx,
+            &cancellation,
+            &fetcher,
+        )
+        .await
+    );
+    app.drain_download_events(&mut event_rx);
+
+    assert_eq!(app.core_state.packages().len(), 1);
+    let package = app.core_state.packages().values().next().unwrap();
+    assert_eq!(package.display_name, base_name);
+    assert_eq!(app.core_state.files().len(), 2);
+    let snapshot = crate::core::snapshot_from_state(&app.core_state);
+    assert_eq!(snapshot.packages.len(), 1);
+    assert_eq!(
+        snapshot.packages[0]
+            .files
+            .iter()
+            .map(|file| file.source_url.clone())
+            .collect::<std::collections::BTreeSet<_>>(),
+        [url_1, url_3].into_iter().collect()
+    );
+    assert!(
+        snapshot
+            .urls
+            .iter()
+            .any(|entry| entry.url == url_2 && entry.error.is_some())
+    );
+
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Tests full staged batch -> priority -> start/resume known_targets -> delete lifecycle"
+)]
+async fn e2e_staged_merged_batch_start_priority_resume_and_delete() {
+    let base_name = "SplitShow";
+    let mut builder = crate::fake_mega::FakeMegaMultiServerBuilder::new();
+    let url_1 = builder
+        .add_folder(
+            "SplitShow [part01-02]",
+            &[crate::fake_mega::FakeMegaFolderFile::deterministic(
+                "SplitShow.part01.rar",
+                128,
+                31,
+            )],
+            301,
+        )
+        .unwrap();
+    let url_2 = builder
+        .add_folder(
+            "SplitShow [part03-04]",
+            &[crate::fake_mega::FakeMegaFolderFile::deterministic(
+                "SplitShow.part03.rar",
+                128,
+                32,
+            )],
+            302,
+        )
+        .unwrap();
+    let server = builder.spawn(1).unwrap();
+
+    let directory = tempdir().unwrap();
+    let _guard = StateDirectoryGuard::set(directory.path());
+    let http = Arc::new(crate::download::build_http_client().unwrap());
+    let client = mega::Client::builder()
+        .origin(server.origin().clone())
+        .build((*http).clone())
+        .unwrap();
+    let downloader = Arc::new(crate::Downloader::new(client, DownloadConfig::default()));
+    let runtime = DownloadRuntime {
+        downloader: Arc::clone(&downloader),
+        http,
+        dlc_cache: Arc::new(DlcKeyCache::new()),
+        concurrent_files: 2,
+    };
+    let (event_tx, mut event_rx) = DownloadEventSender::channel();
+    let mut app = App::new(9723, event_tx.clone(), true);
+    let mut requests = app.take_pending_url_receiver();
+
+    app.handle_ui_action(UiAction::AddStagedUrls(vec![url_1.clone(), url_2.clone()]));
+    let batch_req = requests.try_recv().unwrap();
+
+    let mut scheduler = SchedulerState::new();
+    let cancellation = CancellationToken::new();
+    let fetcher = TestNodeFetcher(|source_url: &str| {
+        let downloader = Arc::clone(&downloader);
+        let url = source_url.to_string();
+        async move {
+            downloader
+                .client()
+                .fetch_public_nodes(&url)
+                .await
+                .map_err(|error| error.to_string())
+        }
+    });
+    assert!(
+        handle_resolution_requests_with_fetcher(
+            vec![batch_req],
+            &runtime,
+            &mut scheduler,
+            &event_tx,
+            &cancellation,
+            &fetcher,
+        )
+        .await
+    );
+    app.drain_download_events(&mut event_rx);
+
+    assert_eq!(app.core_state.packages().len(), 1);
+    let package_id = *app.core_state.packages().keys().next().unwrap();
+    let package = &app.core_state.packages()[&package_id];
+    assert_eq!(package.display_name, base_name);
+    assert!(
+        app.core_state
+            .files()
+            .values()
+            .all(|file| file.lifecycle == FileLifecycle::Staged)
+    );
+
+    app.handle_ui_action(UiAction::SetPackagePriority {
+        package_id,
+        priority: crate::core::PackagePriority::High,
+    });
+    assert_eq!(
+        app.core_state.packages()[&package_id].priority,
+        crate::core::PackagePriority::High
+    );
+
+    app.handle_ui_action(UiAction::Start(super::super::app::QueueTarget::Package(
+        package_id,
+    )));
+    let mut resume_requests = Vec::new();
+    while let Ok(req) = requests.try_recv() {
+        if matches!(req, DownloadRequest::ResumeFileIds { .. }) {
+            resume_requests.push(req);
+        }
+    }
+    assert!(!resume_requests.is_empty());
+    let total_known_targets: usize = resume_requests
+        .iter()
+        .filter_map(|req| match req {
+            DownloadRequest::ResumeFileIds { known_targets, .. } => Some(known_targets.len()),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(total_known_targets, 2);
+    for req in &resume_requests {
+        if let DownloadRequest::ResumeFileIds { known_targets, .. } = req {
+            for target in known_targets.values() {
+                assert_eq!(target.package_id, package_id);
+                assert_eq!(target.package_display_name, base_name);
+                assert!(target.path.starts_with("SplitShow/SplitShow.part"));
+            }
+        }
+    }
+
+    let resolved_resume = resolve_download_requests_with_fetcher(
+        resume_requests,
+        DownloadAttemptId::new(1),
+        &runtime.http,
+        &runtime.dlc_cache,
+        &event_tx,
+        &cancellation,
+        &fetcher,
+    )
+    .await;
+    let recollected = collect_batch(&resolved_resume, &runtime.downloader, &event_tx).await;
+    assert_eq!(recollected.queued_items.len(), 2);
+    for queued in &recollected.queued_items {
+        assert_eq!(queued.resolved.package_id, Some(package_id));
+        assert_eq!(
+            queued.resolved.package_display_name.as_deref(),
+            Some(base_name)
+        );
+        assert!(queued.item.path.starts_with("SplitShow/SplitShow.part"));
+    }
+
+    app.handle_ui_action(UiAction::Delete(super::super::app::QueueTarget::Package(
+        package_id,
+    )));
+    assert!(app.core_state.packages().is_empty());
+    assert!(app.core_state.files().is_empty());
+
+    server.shutdown().await.unwrap();
+}
+
+#[cfg(feature = "archives")]
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Tests end-to-end split 7z download, merge, and archive extraction"
+)]
+async fn e2e_multivolume_7z_split_across_folders_downloads_and_extracts() {
+    let payload = b"merged split release payload for 7z extraction ".repeat(32);
+    let archive_bytes = r7z::ArchiveBuilder::new()
+        .add_file("nested/hello.txt", &payload)
+        .build()
+        .unwrap();
+    let mid = archive_bytes.len() / 2;
+    let part1_bytes = bytes::Bytes::copy_from_slice(&archive_bytes[..mid]);
+    let part2_bytes = bytes::Bytes::copy_from_slice(&archive_bytes[mid..]);
+
+    let mut builder = crate::fake_mega::FakeMegaMultiServerBuilder::new();
+    let url_1 = builder
+        .add_folder(
+            "Bundle [part01-01]",
+            &[crate::fake_mega::FakeMegaFolderFile::from_bytes(
+                "Bundle.7z.001",
+                part1_bytes,
+                401,
+            )],
+            401,
+        )
+        .unwrap();
+    let url_2 = builder
+        .add_folder(
+            "Bundle [part02-02]",
+            &[crate::fake_mega::FakeMegaFolderFile::from_bytes(
+                "Bundle.7z.002",
+                part2_bytes,
+                402,
+            )],
+            402,
+        )
+        .unwrap();
+    let server = builder.spawn(1).unwrap();
+
+    let directory = tempdir().unwrap();
+    let _guard = StateDirectoryGuard::set(directory.path());
+    let downloads_root = directory.path().join("downloads");
+    let http = Arc::new(crate::download::build_http_client().unwrap());
+    let client = mega::Client::builder()
+        .origin(server.origin().clone())
+        .build((*http).clone())
+        .unwrap();
+    let downloader = Arc::new(crate::Downloader::new(
+        client,
+        DownloadConfig {
+            path: Some(crate::NonEmptyPath::new(downloads_root.to_string_lossy()).unwrap()),
+            ..DownloadConfig::default()
+        },
+    ));
+    let runtime = DownloadRuntime {
+        downloader: Arc::clone(&downloader),
+        http,
+        dlc_cache: Arc::new(DlcKeyCache::new()),
+        concurrent_files: 2,
+    };
+    let (event_tx, mut event_rx) = DownloadEventSender::channel();
+    let mut app = App::new(9723, event_tx.clone(), true);
+    let mut requests = app.take_pending_url_receiver();
+
+    app.handle_ui_action(UiAction::AddUrls(vec![url_1, url_2]));
+    let batch_req = requests.try_recv().unwrap();
+
+    let mut scheduler = SchedulerState::new();
+    let cancellation = CancellationToken::new();
+    let fetcher = TestNodeFetcher(|source_url: &str| {
+        let downloader = Arc::clone(&downloader);
+        let url = source_url.to_string();
+        async move {
+            downloader
+                .client()
+                .fetch_public_nodes(&url)
+                .await
+                .map_err(|error| error.to_string())
+        }
+    });
+    assert!(
+        handle_resolution_requests_with_fetcher(
+            vec![batch_req],
+            &runtime,
+            &mut scheduler,
+            &event_tx,
+            &cancellation,
+            &fetcher,
+        )
+        .await
+    );
+    app.drain_download_events(&mut event_rx);
+    run_test_downloads_to_completion(&mut app, &runtime, &mut scheduler, &event_tx, &mut event_rx)
+        .await;
+
+    let bundle_dir = downloads_root.join("Bundle");
+    let vol1 = bundle_dir.join("Bundle.7z.001");
+    let vol2 = bundle_dir.join("Bundle.7z.002");
+    assert!(vol1.is_file());
+    assert!(vol2.is_file());
+
+    let results = crate::archive::extract_package_archives(
+        &[vol1, vol2],
+        &bundle_dir,
+        &crate::config::ArchiveConfig::default(),
+        &[],
+    );
+    assert_eq!(results.len(), 1);
+    let summary = results[0]
+        .1
+        .as_ref()
+        .expect("merged split 7z should extract cleanly");
+    assert_eq!(
+        std::fs::read(summary.destination.join("nested/hello.txt")).unwrap(),
+        payload
+    );
+
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Tests that separate URL adds and resumes never merge across batch boundaries"
+)]
+async fn e2e_separate_url_adds_and_resumes_do_not_merge_across_batches() {
+    let base_name = "OnlyMergeOnBatchAdd";
+    let mut builder = crate::fake_mega::FakeMegaMultiServerBuilder::new();
+    let url_1 = builder
+        .add_folder(
+            &format!("{base_name} [part01-02]"),
+            &[crate::fake_mega::FakeMegaFolderFile::deterministic(
+                format!("{base_name}.part01.rar"),
+                128,
+                51,
+            )],
+            501,
+        )
+        .unwrap();
+    let url_2 = builder
+        .add_folder(
+            &format!("{base_name} [part03-04]"),
+            &[crate::fake_mega::FakeMegaFolderFile::deterministic(
+                format!("{base_name}.part03.rar"),
+                128,
+                52,
+            )],
+            502,
+        )
+        .unwrap();
+    let server = builder.spawn(1).unwrap();
+
+    let directory = tempdir().unwrap();
+    let _guard = StateDirectoryGuard::set(directory.path());
+    let http = Arc::new(crate::download::build_http_client().unwrap());
+    let client = mega::Client::builder()
+        .origin(server.origin().clone())
+        .build((*http).clone())
+        .unwrap();
+    let downloader = Arc::new(crate::Downloader::new(client, DownloadConfig::default()));
+    let runtime = DownloadRuntime {
+        downloader: Arc::clone(&downloader),
+        http,
+        dlc_cache: Arc::new(DlcKeyCache::new()),
+        concurrent_files: 2,
+    };
+    let (event_tx, mut event_rx) = DownloadEventSender::channel();
+    let mut app = App::new(9723, event_tx.clone(), true);
+    let mut requests = app.take_pending_url_receiver();
+
+    let mut scheduler = SchedulerState::new();
+    let cancellation = CancellationToken::new();
+    let fetcher = TestNodeFetcher(|source_url: &str| {
+        let downloader = Arc::clone(&downloader);
+        let url = source_url.to_string();
+        async move {
+            downloader
+                .client()
+                .fetch_public_nodes(&url)
+                .await
+                .map_err(|error| error.to_string())
+        }
+    });
+
+    // Two separate single-URL additions (even if drained together) must stay distinct packages.
+    app.handle_ui_action(UiAction::AddUrls(vec![url_1]));
+    app.handle_ui_action(UiAction::AddUrls(vec![url_2]));
+    let req_1 = requests
+        .try_recv()
+        .expect("first SubmitUrl should be queued");
+    let req_2 = requests
+        .try_recv()
+        .expect("second SubmitUrl should be queued");
+    assert!(matches!(req_1, DownloadRequest::SubmitUrl { .. }));
+    assert!(matches!(req_2, DownloadRequest::SubmitUrl { .. }));
+    let separate_adds = vec![req_1, req_2];
+    assert!(
+        handle_resolution_requests_with_fetcher(
+            separate_adds,
+            &runtime,
+            &mut scheduler,
+            &event_tx,
+            &cancellation,
+            &fetcher,
+        )
+        .await
+    );
+    app.drain_download_events(&mut event_rx);
+
+    assert_eq!(app.core_state.packages().len(), 2);
+    let names: std::collections::BTreeSet<String> = app
+        .core_state
+        .packages()
+        .values()
+        .map(|pkg| pkg.display_name.clone())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            format!("{base_name} [part01-02]"),
+            format!("{base_name} [part03-04]"),
+        ]
+        .into_iter()
+        .collect()
+    );
+
+    // Resuming existing files without known_targets must also never trigger batch merging.
+    let resume_requests: Vec<DownloadRequest> = app
+        .core_state
+        .files()
+        .values()
+        .map(|file| DownloadRequest::ResumeFileIds {
+            source_url: file.source_url.clone(),
+            file_ids: vec![file.id.clone()],
+            attempt_ids: HashMap::new(),
+            known_targets: HashMap::new(),
+        })
+        .collect();
+    let resolved_resume = resolve_download_requests_with_fetcher(
+        resume_requests,
+        DownloadAttemptId::new(1),
+        &runtime.http,
+        &runtime.dlc_cache,
+        &event_tx,
+        &cancellation,
+        &fetcher,
+    )
+    .await;
+    let recollected = collect_batch(&resolved_resume, &runtime.downloader, &event_tx).await;
+    let recollected_names: std::collections::BTreeSet<String> = recollected
+        .queued_items
+        .iter()
+        .filter_map(|item| item.resolved.package_display_name.clone())
+        .collect();
+    assert_eq!(recollected_names, names);
+
+    server.shutdown().await.unwrap();
 }

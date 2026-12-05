@@ -443,10 +443,18 @@ pub enum VerificationTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommittedFileTarget {
+    pub package_id: PackageId,
+    pub package_display_name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyFileRequest {
     pub file: FileId,
     pub operation: VerificationOperationId,
     pub resume_attempt: Option<DownloadAttemptId>,
+    pub known_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -456,10 +464,16 @@ pub enum DownloadRequest {
         /// Retained file generations, including deleted paths. New paths start at zero.
         attempt_ids: HashMap<FileId, DownloadAttemptId>,
     },
+    SubmitBatch {
+        urls: Vec<String>,
+        /// Retained file generations, including deleted paths. New paths start at zero.
+        attempt_ids: HashMap<FileId, DownloadAttemptId>,
+    },
     ResumeFileIds {
         source_url: String,
         file_ids: Vec<FileId>,
         attempt_ids: HashMap<FileId, DownloadAttemptId>,
+        known_targets: HashMap<FileId, CommittedFileTarget>,
     },
     VerifyFiles {
         source_url: String,

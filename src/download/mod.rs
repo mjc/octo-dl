@@ -18,6 +18,8 @@ mod test_support;
 pub mod throttle;
 mod transfer;
 mod verify;
+#[cfg(any(feature = "archives", feature = "cli", feature = "tui", test))]
+pub(crate) mod volumes;
 
 pub(crate) use path::{ArtifactPaths, resolve_output_path_under_root};
 
@@ -47,10 +49,6 @@ pub(crate) fn trim_allocator() {
 pub(crate) const fn trim_allocator() {}
 
 pub use self::callbacks::{DownloadProgress, NoProgress};
-#[cfg(any(feature = "cli", feature = "tui", test))]
-pub(crate) use self::collect::collect_pure_source;
-#[cfg(any(feature = "tui", test))]
-pub(crate) use self::collect::deduplicate_and_rename_sources;
 #[cfg(test)]
 pub(crate) use self::collect::validate_distinct_output_owners;
 #[cfg(any(feature = "cli", test))]
@@ -59,6 +57,10 @@ pub(crate) use self::collect::validate_sources_distinct_output_owners;
 pub(crate) use self::collect::{CollectedCandidate, PureCollectedSource};
 #[cfg(any(feature = "cli", feature = "tui", test))]
 pub use self::collect::{DownloadItem, OwnedDownloadItem};
+#[cfg(any(feature = "cli", feature = "tui", test))]
+pub(crate) use self::collect::{
+    collect_pure_source, deduplicate_and_rename_sources, merge_batch_sources,
+};
 pub use self::disk::{DiskSpaceStatus, available_disk_bytes, ensure_disk_space};
 pub use self::downloader::{Downloader, fetch_public_nodes};
 pub(crate) use self::inspect::{

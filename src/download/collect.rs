@@ -1,12 +1,17 @@
 use std::borrow::Cow;
-#[cfg(any(feature = "cli", feature = "tui", test))]
-use std::collections::HashMap;
 use std::collections::HashSet;
 #[cfg(any(feature = "cli", test))]
 use std::collections::hash_map::Entry;
+#[cfg(any(feature = "cli", feature = "tui", test))]
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use crate::core::{PackageId, PackageKey};
+#[cfg(any(feature = "cli", feature = "tui", test))]
+use crate::download::volumes::{
+    ArchiveFileClassification, MultiVolumeKind, classify_archive_file_name,
+    normalize_split_folder_base_name,
+};
 use crate::fs::FileSystem;
 
 use super::callbacks::DownloadProgress;
@@ -88,6 +93,14 @@ pub struct CollectedCandidate<'a, M = ()> {
 pub struct PureCollectedSource<'a, M = ()> {
     pub package_id: PackageId,
     pub package_display_name: String,
+    #[cfg_attr(
+        not(any(feature = "cli", feature = "tui", test)),
+        expect(
+            dead_code,
+            reason = "Used during batch merging when CLI or TUI is enabled"
+        )
+    )]
+    pub has_folder_root: bool,
     pub unfiltered_owners: Vec<(String, &'a str)>,
     pub candidates: Vec<CollectedCandidate<'a, M>>,
     pub filtered_out: usize,
@@ -115,6 +128,7 @@ pub fn collect_pure_source<'a, M>(
     mut keep_file: impl FnMut(&DownloadItem<'a>, PackageId, &str) -> Option<M>,
 ) -> PureCollectedSource<'a, M> {
     let all_items = collect_download_items(nodes);
+    let has_folder_root = nodes.roots().any(|root| root.kind().is_folder());
     let (package_id, package_display_name) = infer_package_identity_from_items(nodes, &all_items);
     let unfiltered_owners = all_items
         .iter()
@@ -133,10 +147,280 @@ pub fn collect_pure_source<'a, M>(
     PureCollectedSource {
         package_id,
         package_display_name,
+        has_folder_root,
         unfiltered_owners,
         candidates,
         filtered_out,
     }
+}
+
+#[cfg(any(feature = "cli", feature = "tui", test))]
+struct BatchUnionFind {
+    parent: Vec<usize>,
+}
+
+#[cfg(any(feature = "cli", feature = "tui", test))]
+impl BatchUnionFind {
+    fn new(len: usize) -> Self {
+        Self {
+            parent: (0..len).collect(),
+        }
+    }
+
+    fn find(&mut self, mut x: usize) -> usize {
+        while self.parent[x] != x {
+            self.parent[x] = self.parent[self.parent[x]];
+            x = self.parent[x];
+        }
+        x
+    }
+
+    fn union(&mut self, a: usize, b: usize) {
+        let ra = self.find(a);
+        let rb = self.find(b);
+        if ra != rb {
+            self.parent[rb] = ra;
+        }
+    }
+}
+
+#[cfg(any(feature = "cli", feature = "tui", test))]
+fn source_relative_path<'a, M>(source: &PureCollectedSource<'_, M>, path: &'a str) -> &'a str {
+    if source.has_folder_root {
+        let safe_root = safe_path_component(&source.package_display_name);
+        if let Some(rest) = path.strip_prefix(safe_root.as_ref())
+            && let Some(rest) = rest.strip_prefix('/')
+        {
+            return rest;
+        }
+        return path;
+    }
+    if source.unfiltered_owners.len() == 1 {
+        return path.split_once('/').map_or(path, |(_, rest)| rest);
+    }
+    path
+}
+
+#[cfg(any(feature = "cli", feature = "tui", test))]
+fn rebase_source_path(
+    path: &str,
+    has_folder_root: bool,
+    is_single_file_wrapper: bool,
+    old_safe_prefix: &str,
+    target_prefix: &str,
+) -> String {
+    let rel = if has_folder_root {
+        path.strip_prefix(old_safe_prefix)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .unwrap_or(path)
+    } else if is_single_file_wrapper {
+        path.split_once('/').map_or(path, |(_, rest)| rest)
+    } else {
+        path
+    };
+    format!("{target_prefix}/{rel}")
+}
+
+#[cfg(any(feature = "cli", feature = "tui", test))]
+type ArchiveBatchKey = (String, MultiVolumeKind, String);
+
+#[cfg(any(feature = "cli", feature = "tui", test))]
+fn union_split_folders<M>(
+    sources: &[PureCollectedSource<'_, M>],
+    uf: &mut BatchUnionFind,
+) -> Vec<Option<(String, String)>> {
+    let mut folder_bases: Vec<Option<(String, String)>> = vec![None; sources.len()];
+    let mut first_by_folder_base: HashMap<String, usize> = HashMap::new();
+    for (idx, source) in sources.iter().enumerate() {
+        if !source.has_folder_root {
+            continue;
+        }
+        let base = normalize_split_folder_base_name(&source.package_display_name);
+        if base.is_empty() {
+            continue;
+        }
+        let base_lower = base.to_ascii_lowercase();
+        if let Some(&first_idx) = first_by_folder_base.get(&base_lower) {
+            uf.union(first_idx, idx);
+        } else {
+            first_by_folder_base.insert(base_lower.clone(), idx);
+        }
+        folder_bases[idx] = Some((base, base_lower));
+    }
+    folder_bases
+}
+
+#[cfg(any(feature = "cli", feature = "tui", test))]
+fn union_multi_volume_archives<M>(
+    sources: &[PureCollectedSource<'_, M>],
+    uf: &mut BatchUnionFind,
+) -> Vec<Option<String>> {
+    let mut explicit_multi: BTreeMap<ArchiveBatchKey, (String, BTreeMap<usize, BTreeSet<u32>>)> =
+        BTreeMap::new();
+    let mut standalone_rar: BTreeMap<(String, String), BTreeSet<usize>> = BTreeMap::new();
+    let mut standalone_zip: BTreeMap<(String, String), BTreeSet<usize>> = BTreeMap::new();
+
+    for (idx, source) in sources.iter().enumerate() {
+        for (path, _) in &source.unfiltered_owners {
+            let rel = source_relative_path(source, path);
+            let (rel_parent, file_name) = rel
+                .rsplit_once('/')
+                .map_or(("", rel), |(parent, name)| (parent, name));
+            let rel_parent_lower = rel_parent.to_ascii_lowercase();
+            match classify_archive_file_name(file_name) {
+                Some(ArchiveFileClassification::MultiVolume(part)) => {
+                    let key = (rel_parent_lower, part.kind, part.stem_lower);
+                    let entry = explicit_multi
+                        .entry(key)
+                        .or_insert_with(|| (part.stem, BTreeMap::new()));
+                    entry.1.entry(idx).or_default().insert(part.index);
+                }
+                Some(ArchiveFileClassification::StandaloneRar { stem_lower, .. }) => {
+                    standalone_rar
+                        .entry((rel_parent_lower, stem_lower))
+                        .or_default()
+                        .insert(idx);
+                }
+                Some(ArchiveFileClassification::StandaloneZip { stem_lower, .. }) => {
+                    standalone_zip
+                        .entry((rel_parent_lower, stem_lower))
+                        .or_default()
+                        .insert(idx);
+                }
+                None => {}
+            }
+        }
+    }
+
+    for ((rel_parent_lower, stem_lower), source_indices) in standalone_rar {
+        let key = (rel_parent_lower, MultiVolumeKind::RarLegacy, stem_lower);
+        if let Some((_, per_source)) = explicit_multi.get_mut(&key) {
+            for idx in source_indices {
+                per_source.entry(idx).or_default().insert(0);
+            }
+        }
+    }
+
+    for ((rel_parent_lower, stem_lower), source_indices) in standalone_zip {
+        let key = (rel_parent_lower, MultiVolumeKind::ZipSplit, stem_lower);
+        if let Some((_, per_source)) = explicit_multi.get_mut(&key) {
+            for idx in source_indices {
+                per_source.entry(idx).or_default().insert(u32::MAX);
+            }
+        }
+    }
+
+    let mut multi_stems_by_source: Vec<Option<String>> = vec![None; sources.len()];
+    for ((_, _, _), (stem, per_source)) in explicit_multi {
+        if per_source.len() < 2 {
+            continue;
+        }
+        let Some(first_indices) = per_source.values().next() else {
+            continue;
+        };
+        // Guard against merging distinct sources that happen to carry the exact same single
+        // volume index (e.g. two unrelated folders both containing `archive.part01.rar`).
+        if !per_source.values().any(|indices| indices != first_indices) {
+            continue;
+        }
+        let mut iter = per_source.keys().copied();
+        if let Some(first_idx) = iter.next() {
+            multi_stems_by_source[first_idx].get_or_insert_with(|| stem.clone());
+            for other_idx in iter {
+                uf.union(first_idx, other_idx);
+                multi_stems_by_source[other_idx].get_or_insert_with(|| stem.clone());
+            }
+        }
+    }
+    multi_stems_by_source
+}
+
+/// Detects batch-level split-folder and multi-volume archive groups, merging matching
+/// sources into a unified package identity and rebasing their top-level output paths.
+///
+/// Output length and source ordering are preserved 1-to-1 with the input `sources`.
+#[cfg(any(feature = "cli", feature = "tui", test))]
+#[must_use]
+pub fn merge_batch_sources<M>(
+    mut sources: Vec<PureCollectedSource<'_, M>>,
+) -> Vec<PureCollectedSource<'_, M>> {
+    if sources.len() < 2 {
+        return sources;
+    }
+
+    let mut uf = BatchUnionFind::new(sources.len());
+    let folder_bases = union_split_folders(&sources, &mut uf);
+    let multi_stems_by_source = union_multi_volume_archives(&sources, &mut uf);
+
+    let mut components: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for idx in 0..sources.len() {
+        components.entry(uf.find(idx)).or_default().push(idx);
+    }
+
+    for member_indices in components.into_values() {
+        if member_indices.len() < 2 {
+            continue;
+        }
+
+        let member_folder_bases: Vec<&(String, String)> = member_indices
+            .iter()
+            .filter_map(|&idx| folder_bases[idx].as_ref())
+            .collect();
+        let all_folders_share_base = member_folder_bases.first().is_some_and(|first| {
+            member_folder_bases
+                .iter()
+                .all(|candidate| candidate.1 == first.1)
+        });
+        let shared_multi_stem = member_indices
+            .iter()
+            .find_map(|&idx| multi_stems_by_source[idx].as_ref());
+
+        let merged_display_name = if all_folders_share_base {
+            member_folder_bases[0].0.clone()
+        } else if let Some(stem) = shared_multi_stem {
+            stem.clone()
+        } else if let Some(first) = member_folder_bases.first() {
+            first.0.clone()
+        } else {
+            sources[member_indices[0]].package_display_name.clone()
+        };
+
+        let merged_key = PackageKey::new(merged_display_name.clone());
+        let merged_id = PackageId::for_package_key(&merged_key);
+        let target_prefix = safe_path_component(&merged_display_name).into_owned();
+
+        for idx in member_indices {
+            let source = &mut sources[idx];
+            let old_safe_prefix = safe_path_component(&source.package_display_name).into_owned();
+            let is_single_file_wrapper =
+                !source.has_folder_root && source.unfiltered_owners.len() == 1;
+            let has_folder_root = source.has_folder_root;
+
+            for (path, _) in &mut source.unfiltered_owners {
+                *path = rebase_source_path(
+                    path,
+                    has_folder_root,
+                    is_single_file_wrapper,
+                    &old_safe_prefix,
+                    &target_prefix,
+                );
+            }
+            for candidate in &mut source.candidates {
+                candidate.item.path = rebase_source_path(
+                    &candidate.item.path,
+                    has_folder_root,
+                    is_single_file_wrapper,
+                    &old_safe_prefix,
+                    &target_prefix,
+                );
+            }
+            source.package_id = merged_id;
+            source.package_display_name.clone_from(&merged_display_name);
+            source.has_folder_root = true;
+        }
+    }
+
+    sources
 }
 
 /// Ensures no two distinct remote handles claim the same output path.
@@ -193,7 +477,7 @@ pub fn validate_sources_distinct_output_owners<M>(
     }))
 }
 
-#[cfg(any(feature = "tui", test))]
+#[cfg(any(feature = "cli", feature = "tui", test))]
 #[derive(Clone, Copy)]
 struct RemoteFileMetadata {
     size: u64,
@@ -201,7 +485,7 @@ struct RemoteFileMetadata {
     sparse_checksum: Option<[u8; 16]>,
 }
 
-#[cfg(any(feature = "tui", test))]
+#[cfg(any(feature = "cli", feature = "tui", test))]
 fn remote_file_metadata(node: &mega::Node) -> RemoteFileMetadata {
     RemoteFileMetadata {
         size: node.size(),
@@ -210,7 +494,7 @@ fn remote_file_metadata(node: &mega::Node) -> RemoteFileMetadata {
     }
 }
 
-#[cfg(any(feature = "tui", test))]
+#[cfg(any(feature = "cli", feature = "tui", test))]
 fn remote_files_match(left: RemoteFileMetadata, right: RemoteFileMetadata) -> bool {
     if let (Some(left_checksum), Some(right_checksum)) =
         (left.sparse_checksum, right.sparse_checksum)
@@ -220,7 +504,7 @@ fn remote_files_match(left: RemoteFileMetadata, right: RemoteFileMetadata) -> bo
     left.size == right.size && left.modified_at.is_some() && left.modified_at == right.modified_at
 }
 
-#[cfg(any(feature = "tui", test))]
+#[cfg(any(feature = "cli", feature = "tui", test))]
 fn duplicate_path(path: &str, ordinal: usize) -> String {
     let (parent, file_name) = path
         .rsplit_once('/')
@@ -237,7 +521,7 @@ fn duplicate_path(path: &str, ordinal: usize) -> String {
     }
 }
 
-#[cfg(any(feature = "tui", test))]
+#[cfg(any(feature = "cli", feature = "tui", test))]
 fn next_available_duplicate_path(
     path: &str,
     locations: &HashMap<String, (usize, usize)>,
@@ -252,14 +536,14 @@ fn next_available_duplicate_path(
     unreachable!("unbounded duplicate suffix search should always find a path")
 }
 
-#[cfg(any(feature = "tui", test))]
+#[cfg(any(feature = "cli", feature = "tui", test))]
 pub fn deduplicate_and_rename_sources<M>(
     sources: Vec<PureCollectedSource<'_, M>>,
 ) -> Vec<PureCollectedSource<'_, M>> {
     deduplicate_and_rename_with_metadata(sources, remote_file_metadata)
 }
 
-#[cfg(any(feature = "tui", test))]
+#[cfg(any(feature = "cli", feature = "tui", test))]
 fn deduplicate_and_rename_with_metadata<M>(
     sources: Vec<PureCollectedSource<'_, M>>,
     metadata_for: fn(&mega::Node) -> RemoteFileMetadata,
@@ -272,6 +556,7 @@ fn deduplicate_and_rename_with_metadata<M>(
         resolved.push(PureCollectedSource {
             package_id: source.package_id,
             package_display_name: source.package_display_name,
+            has_folder_root: source.has_folder_root,
             unfiltered_owners: source.unfiltered_owners,
             candidates: Vec::new(),
             filtered_out: source.filtered_out,
@@ -601,7 +886,9 @@ mod tests {
     use super::super::sidecar::part_path;
     use super::super::test_support::*;
     use super::*;
-    use crate::fake_mega::{FakeMegaServer, create_fake_mega_fixture};
+    use crate::fake_mega::{
+        FakeMegaFolderFile, FakeMegaMultiServerBuilder, FakeMegaServer, create_fake_mega_fixture,
+    };
     use crate::test_support::CurrentDirGuard;
 
     #[test]
@@ -1138,5 +1425,356 @@ mod tests {
 
         small_server.shutdown().await.unwrap();
         large_server.shutdown().await.unwrap();
+    }
+
+    async fn fetch_multi_urls(server_origin: &reqwest::Url, urls: &[String]) -> Vec<mega::Nodes> {
+        let client = mega::Client::builder()
+            .origin(server_origin.clone())
+            .build(mega::http_client_builder().unwrap().build().unwrap())
+            .unwrap();
+        let mut fetched = Vec::with_capacity(urls.len());
+        for url in urls {
+            fetched.push(client.fetch_public_nodes(url).await.unwrap());
+        }
+        fetched
+    }
+
+    #[tokio::test]
+    async fn merge_batch_sources_merges_three_part_split_release_folders_and_preserves_subdirs() {
+        let base_name =
+            "Dracula.1958.Directors.Cut.2160p.UHD.Blu-Ray.Remux.DV.HDR.HEVC.FLAC.2.0-Th3Dud3";
+        let mut builder = FakeMegaMultiServerBuilder::new();
+        let url_1 = builder
+            .add_folder(
+                &format!("{base_name} [part01-03]"),
+                &[
+                    FakeMegaFolderFile::deterministic(format!("{base_name}.part01.rar"), 128, 1),
+                    FakeMegaFolderFile::deterministic(format!("{base_name}.part02.rar"), 128, 2),
+                    FakeMegaFolderFile::deterministic(format!("{base_name}.part03.rar"), 128, 3),
+                    FakeMegaFolderFile::deterministic("Subs/en.srt", 64, 4),
+                ],
+                101,
+            )
+            .unwrap();
+        let url_2 = builder
+            .add_folder(
+                &format!("{base_name} [part04-16]"),
+                &[
+                    FakeMegaFolderFile::deterministic(format!("{base_name}.part04.rar"), 128, 5),
+                    FakeMegaFolderFile::deterministic(format!("{base_name}.part05.rar"), 128, 6),
+                ],
+                102,
+            )
+            .unwrap();
+        let url_3 = builder
+            .add_folder(
+                &format!("{base_name} [part17-27]"),
+                &[FakeMegaFolderFile::deterministic(
+                    format!("{base_name}.part17.rar"),
+                    128,
+                    7,
+                )],
+                103,
+            )
+            .unwrap();
+        let server = builder.spawn(1).unwrap();
+        let nodes_list = fetch_multi_urls(server.origin(), &[url_1, url_2, url_3]).await;
+
+        let sources = nodes_list
+            .iter()
+            .enumerate()
+            .map(|(idx, nodes)| collect_pure_source(nodes, move |_, _, _| Some(idx)))
+            .collect();
+        let merged = merge_batch_sources(sources);
+
+        assert_eq!(merged.len(), 3);
+        let expected_id = PackageId::for_package_key(&PackageKey::new(base_name.to_string()));
+        for source in &merged {
+            assert_eq!(source.package_display_name, base_name);
+            assert_eq!(source.package_id, expected_id);
+            assert!(source.has_folder_root);
+        }
+
+        let mut paths_and_meta: Vec<(String, usize)> = merged
+            .iter()
+            .flat_map(|source| &source.candidates)
+            .map(|candidate| (candidate.item.path.clone(), candidate.meta))
+            .collect();
+        paths_and_meta.sort();
+        assert_eq!(
+            paths_and_meta,
+            vec![
+                (format!("{base_name}/{base_name}.part01.rar"), 0),
+                (format!("{base_name}/{base_name}.part02.rar"), 0),
+                (format!("{base_name}/{base_name}.part03.rar"), 0),
+                (format!("{base_name}/{base_name}.part04.rar"), 1),
+                (format!("{base_name}/{base_name}.part05.rar"), 1),
+                (format!("{base_name}/{base_name}.part17.rar"), 2),
+                (format!("{base_name}/Subs/en.srt"), 0),
+            ]
+        );
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn merge_batch_sources_merges_standalone_multivolume_files_and_keeps_unrelated_separate()
+    {
+        let mut builder = FakeMegaMultiServerBuilder::new();
+        let part1 = builder.add_file("Release.part01.rar", 128, 10).unwrap();
+        let part2 = builder.add_file("Release.part02.rar", 128, 11).unwrap();
+        let sz1 = builder.add_file("Backup.7z.001", 128, 12).unwrap();
+        let sz2 = builder.add_file("Backup.7z.002", 128, 13).unwrap();
+        let rar_main = builder.add_file("OldStyle.rar", 128, 14).unwrap();
+        let rar_vol = builder.add_file("OldStyle.r00", 128, 15).unwrap();
+        let zip_vol = builder.add_file("SplitZip.z01", 128, 16).unwrap();
+        let zip_main = builder.add_file("SplitZip.zip", 128, 17).unwrap();
+        let zip_num1 = builder.add_file("ZipParts.zip.001", 128, 18).unwrap();
+        let zip_num2 = builder.add_file("ZipParts.zip.002", 128, 19).unwrap();
+        let generic1 = builder.add_file("PlainSet.001", 128, 20).unwrap();
+        let generic2 = builder.add_file("PlainSet.002", 128, 21).unwrap();
+        let unrelated = builder.add_file("unrelated.mkv", 256, 22).unwrap();
+        let server = builder.spawn(1).unwrap();
+
+        let nodes_list = fetch_multi_urls(
+            server.origin(),
+            &[
+                part1, part2, sz1, sz2, rar_main, rar_vol, zip_vol, zip_main, zip_num1, zip_num2,
+                generic1, generic2, unrelated,
+            ],
+        )
+        .await;
+        let sources = nodes_list
+            .iter()
+            .map(|nodes| collect_pure_source(nodes, |_, _, _| Some(())))
+            .collect();
+        let merged = merge_batch_sources(sources);
+
+        assert_eq!(merged.len(), 13);
+        let mut grouped: Vec<(PackageId, String, Vec<String>)> = Vec::new();
+        for source in merged {
+            if let Some(existing) = grouped
+                .iter_mut()
+                .find(|(id, _, _)| *id == source.package_id)
+            {
+                assert_eq!(existing.1, source.package_display_name);
+                existing
+                    .2
+                    .extend(source.candidates.into_iter().map(|c| c.item.path));
+            } else {
+                grouped.push((
+                    source.package_id,
+                    source.package_display_name,
+                    source.candidates.into_iter().map(|c| c.item.path).collect(),
+                ));
+            }
+        }
+        assert_eq!(grouped.len(), 7);
+        let summary: Vec<(&str, Vec<&str>)> = grouped
+            .iter()
+            .map(|(_, name, paths)| {
+                let mut sorted: Vec<&str> = paths.iter().map(String::as_str).collect();
+                sorted.sort_unstable();
+                (name.as_str(), sorted)
+            })
+            .collect();
+
+        assert_eq!(
+            summary[0],
+            (
+                "Release",
+                vec!["Release/Release.part01.rar", "Release/Release.part02.rar"]
+            )
+        );
+        assert_eq!(
+            summary[1],
+            (
+                "Backup",
+                vec!["Backup/Backup.7z.001", "Backup/Backup.7z.002"]
+            )
+        );
+        assert_eq!(
+            summary[2],
+            (
+                "OldStyle",
+                vec!["OldStyle/OldStyle.r00", "OldStyle/OldStyle.rar"]
+            )
+        );
+        assert_eq!(
+            summary[3],
+            (
+                "SplitZip",
+                vec!["SplitZip/SplitZip.z01", "SplitZip/SplitZip.zip"]
+            )
+        );
+        assert_eq!(
+            summary[4],
+            (
+                "ZipParts",
+                vec!["ZipParts/ZipParts.zip.001", "ZipParts/ZipParts.zip.002"]
+            )
+        );
+        assert_eq!(
+            summary[5],
+            (
+                "PlainSet",
+                vec!["PlainSet/PlainSet.001", "PlainSet/PlainSet.002"]
+            )
+        );
+        assert_eq!(summary[6], ("unrelated", vec!["unrelated/unrelated.mkv"]));
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn merge_batch_sources_negative_guards_prevent_false_merges() {
+        let mut builder = FakeMegaMultiServerBuilder::new();
+        let movie_a = builder
+            .add_folder(
+                "Movie.A.2024",
+                &[FakeMegaFolderFile::deterministic("movie_a.mkv", 128, 30)],
+                201,
+            )
+            .unwrap();
+        let movie_b = builder
+            .add_folder(
+                "Movie.B.2024",
+                &[FakeMegaFolderFile::deterministic("movie_b.mkv", 128, 31)],
+                202,
+            )
+            .unwrap();
+        let season_1 = builder
+            .add_folder(
+                "Show.S01",
+                &[FakeMegaFolderFile::deterministic("s01e01.mkv", 128, 32)],
+                203,
+            )
+            .unwrap();
+        let season_2 = builder
+            .add_folder(
+                "Show.S02",
+                &[FakeMegaFolderFile::deterministic("s02e01.mkv", 128, 33)],
+                204,
+            )
+            .unwrap();
+        let ep_1 = builder.add_file("Show.S01E01.mkv", 128, 34).unwrap();
+        let ep_2 = builder.add_file("Show.S01E02.mkv", 128, 35).unwrap();
+        let same_part_a = builder
+            .add_folder(
+                "Movie.Alpha",
+                &[FakeMegaFolderFile::deterministic(
+                    "archive.part01.rar",
+                    128,
+                    36,
+                )],
+                205,
+            )
+            .unwrap();
+        let same_part_b = builder
+            .add_folder(
+                "Movie.Beta",
+                &[FakeMegaFolderFile::deterministic(
+                    "archive.part01.rar",
+                    128,
+                    37,
+                )],
+                206,
+            )
+            .unwrap();
+        let bare_rar_1 = builder.add_file("archive.rar", 128, 38).unwrap();
+        let bare_rar_2 = builder.add_file("other.rar", 128, 39).unwrap();
+
+        let server = builder.spawn(1).unwrap();
+        let nodes_list = fetch_multi_urls(
+            server.origin(),
+            &[
+                movie_a,
+                movie_b,
+                season_1,
+                season_2,
+                ep_1,
+                ep_2,
+                same_part_a,
+                same_part_b,
+                bare_rar_1,
+                bare_rar_2,
+            ],
+        )
+        .await;
+        let sources = nodes_list
+            .iter()
+            .map(|nodes| collect_pure_source(nodes, |_, _, _| Some(())))
+            .collect();
+        let merged = merge_batch_sources(sources);
+
+        let distinct_packages: BTreeSet<PackageId> =
+            merged.iter().map(|source| source.package_id).collect();
+        assert_eq!(distinct_packages.len(), 10);
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn merge_batch_sources_and_deduplicate_handles_colliding_readme_across_split_folders() {
+        let mut builder = FakeMegaMultiServerBuilder::new();
+        let url_1 = builder
+            .add_folder(
+                "SplitRelease [part01-02]",
+                &[
+                    FakeMegaFolderFile::deterministic("SplitRelease.part01.rar", 128, 40),
+                    FakeMegaFolderFile::deterministic("README.txt", 128, 41),
+                    FakeMegaFolderFile::deterministic("proof.jpg", 256, 42),
+                ],
+                301,
+            )
+            .unwrap();
+        let url_2 = builder
+            .add_folder(
+                "SplitRelease [part03-04]",
+                &[
+                    FakeMegaFolderFile::deterministic("SplitRelease.part03.rar", 128, 43),
+                    FakeMegaFolderFile::deterministic("README.txt", 256, 44),
+                    FakeMegaFolderFile::deterministic("proof.jpg", 256, 42),
+                ],
+                302,
+            )
+            .unwrap();
+
+        let server = builder.spawn(1).unwrap();
+        let nodes_list = fetch_multi_urls(server.origin(), &[url_1, url_2]).await;
+        let sources = nodes_list
+            .iter()
+            .map(|nodes| collect_pure_source(nodes, |_, _, _| Some(())))
+            .collect();
+        let merged = merge_batch_sources(sources);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].package_id, merged[1].package_id);
+        assert_eq!(merged[0].package_display_name, "SplitRelease");
+        assert_eq!(merged[1].package_display_name, "SplitRelease");
+
+        let deduped = deduplicate_and_rename_with_metadata(merged, |node| RemoteFileMetadata {
+            size: node.size(),
+            modified_at: Some(1_700_000_000),
+            sparse_checksum: None,
+        });
+        assert_eq!(deduped.len(), 2);
+
+        let mut paths: Vec<&str> = deduped
+            .iter()
+            .flat_map(|source| &source.candidates)
+            .map(|candidate| candidate.item.path.as_str())
+            .collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            vec![
+                "SplitRelease/README (2).txt",
+                "SplitRelease/README.txt",
+                "SplitRelease/SplitRelease.part01.rar",
+                "SplitRelease/SplitRelease.part03.rar",
+                "SplitRelease/proof.jpg",
+            ]
+        );
+
+        server.shutdown().await.unwrap();
     }
 }
