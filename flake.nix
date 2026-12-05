@@ -31,7 +31,7 @@
         linuxMoldRustFlags = "-C link-arg=-fuse-ld=mold";
 
         # Keep the Crane build on the same stable compiler as devenv.
-        rustStable = pkgs.rust-bin.stable."1.98.1".default.override {
+        rustStable = pkgs.rust-bin.stable."1.100.0".default.override {
           extensions = ["rust-src"];
         };
         craneLib = (crane.mkLib pkgs).overrideToolchain rustStable;

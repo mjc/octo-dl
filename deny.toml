@@ -19,6 +19,7 @@ allow = [
   "ISC",
   "LGPL-2.1-or-later",
   "MIT",
+  "MIT-0",
   "MPL-2.0",
   "Unicode-3.0",
   "Unlicense",
@@ -36,4 +37,8 @@ wildcards = "warn"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = ["https://github.com/mjc/mega-rs"]
+allow-git = [
+  "https://github.com/mjc/mega-rs",
+  "https://github.com/mjc/r7z",
+  "https://github.com/hasenbanck/lzma-rust2",
+]

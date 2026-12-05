@@ -1321,9 +1321,6 @@ impl App {
     }
 
     pub(crate) fn maybe_dispatch_package_hook(&mut self, package_id: PackageId) {
-        let Some(runner) = self.hook_runner.clone() else {
-            return;
-        };
         let Some(package) = self.core_state.packages().get(&package_id) else {
             return;
         };
@@ -1344,11 +1341,26 @@ impl App {
         if self.notified_package_outcomes.get(&package_id) == Some(&status) {
             return;
         }
+        let should_auto_extract = {
+            #[cfg(feature = "archives")]
+            {
+                status == crate::core::PackageStatus::Complete && self.archive_config.auto_extract
+            }
+            #[cfg(not(feature = "archives"))]
+            {
+                false
+            }
+        };
+        let runner = self.hook_runner.clone();
+        if runner.is_none() && !should_auto_extract {
+            return;
+        }
         self.notified_package_outcomes.insert(package_id, status);
 
         let mut file_count = 0usize;
         let mut total_bytes = 0u64;
         let mut first_error = package.error.clone();
+        let mut completed_paths = Vec::new();
         for file in self.core_state.package_files(&package_id) {
             file_count = file_count.saturating_add(1);
             total_bytes = total_bytes.saturating_add(file.size);
@@ -1356,6 +1368,9 @@ impl App {
                 && let Some(msg) = file.lifecycle.failure_message()
             {
                 first_error = Some(msg.to_string());
+            }
+            if should_auto_extract && let Some(rooted) = self.rooted_download_path(&file.path) {
+                completed_paths.push(std::path::PathBuf::from(rooted));
             }
         }
         let output_dir = self
@@ -1365,16 +1380,104 @@ impl App {
             .as_deref()
             .unwrap_or(".")
             .to_string();
-        runner.dispatch(crate::hooks::PackageHookEvent {
+        let package_name = package.display_name.clone();
+        let hook_event = runner.as_ref().map(|_| crate::hooks::PackageHookEvent {
             event: event_kind,
             package_id: package_id.to_string(),
-            package_name: package.display_name.clone(),
+            package_name: package_name.clone(),
             source_kind: "mega",
-            output_dir,
+            output_dir: output_dir.clone(),
             status: status_label,
             file_count,
             total_bytes,
             error: first_error,
         });
+
+        #[cfg(feature = "archives")]
+        if should_auto_extract
+            && !completed_paths.is_empty()
+            && self.spawn_package_auto_extract(
+                completed_paths,
+                std::path::PathBuf::from(&output_dir),
+                package_name,
+                runner.clone(),
+                hook_event.clone(),
+            )
+        {
+            return;
+        }
+
+        if let (Some(runner), Some(event)) = (runner, hook_event) {
+            runner.dispatch(event);
+        }
+    }
+
+    #[cfg(feature = "archives")]
+    fn spawn_package_auto_extract(
+        &self,
+        completed_paths: Vec<std::path::PathBuf>,
+        dest_root: std::path::PathBuf,
+        package_name: String,
+        runner: Option<std::sync::Arc<crate::hooks::HookRunner>>,
+        hook_event: Option<crate::hooks::PackageHookEvent>,
+    ) -> bool {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return false;
+        };
+        let archive_config = self.archive_config.clone();
+        let passwords = std::sync::Arc::clone(&self.archive_passwords);
+        let event_tx = self.event_tx.clone();
+        handle.spawn(async move {
+            let results = tokio::task::spawn_blocking(move || {
+                crate::archive::extract_package_archives(
+                    &completed_paths,
+                    &dest_root,
+                    &archive_config,
+                    &passwords,
+                )
+            })
+            .await;
+            match results {
+                Ok(outcomes) if !outcomes.is_empty() => {
+                    let mut extracted = 0usize;
+                    let mut failed = 0usize;
+                    for (path, outcome) in outcomes {
+                        match outcome {
+                            Ok(summary) => {
+                                extracted += 1;
+                                log::info!(
+                                    "Extracted {} ({}) -> {} ({} file(s), {} deleted)",
+                                    path.display(),
+                                    summary.format.as_str(),
+                                    summary.destination.display(),
+                                    summary.files_extracted,
+                                    summary.volumes_deleted
+                                );
+                            }
+                            Err(err) => {
+                                failed += 1;
+                                log::warn!("Auto-extract failed for {}: {err}", path.display());
+                            }
+                        }
+                    }
+                    let msg = if failed == 0 {
+                        format!("Extracted {extracted} archive(s) in {package_name}")
+                    } else {
+                        format!(
+                            "Extracted {extracted} archive(s), {failed} failed in {package_name}"
+                        )
+                    };
+                    let _ = event_tx.send(super::DownloadEvent::StatusMessage(msg));
+                }
+                Ok(_) => {}
+                Err(join_err) => {
+                    log::warn!("Archive extraction task failed: {join_err}");
+                }
+            }
+            if let (Some(runner), Some(event)) = (runner, hook_event) {
+                runner.dispatch(event);
+            }
+        });
+        true
     }
 }

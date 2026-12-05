@@ -138,6 +138,8 @@ pub(super) struct App {
     // Config
     pub(super) config: ConfigState,
     pub(super) watch_config: crate::config::WatchConfig,
+    pub(super) archive_config: crate::config::ArchiveConfig,
+    pub(super) archive_passwords: std::sync::Arc<Vec<String>>,
     // Post-download hooks and webhook notifications
     pub(super) hook_runner: Option<std::sync::Arc<crate::hooks::HookRunner>>,
     pub(super) notified_package_outcomes: FxHashMap<PackageId, crate::core::PackageStatus>,

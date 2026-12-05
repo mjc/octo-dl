@@ -88,10 +88,18 @@ enum CliAction {
     },
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct CliArchiveOptions {
+    extract: bool,
+    delete_after_extract: bool,
+    passwords: Vec<String>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct CliOptions {
     action: CliAction,
     overrides: CliDownloadOverrides,
+    archive: CliArchiveOptions,
 }
 
 struct CliDownloadItem<'a> {
@@ -742,6 +750,7 @@ where
     let mut urls = Vec::new();
     let mut dlc_files = Vec::new();
     let mut overrides = CliDownloadOverrides::default();
+    let mut archive = CliArchiveOptions::default();
     let mut resume = false;
     let mut help = false;
 
@@ -780,6 +789,20 @@ where
                     crate::download::parse_rate_limit(&raw)?.map_or(0, std::num::NonZeroU64::get),
                 );
             }
+            "--extract" => {
+                archive.extract = true;
+            }
+            "--delete-archives" => {
+                archive.delete_after_extract = true;
+            }
+            "--archive-password" => {
+                let pw = args
+                    .next()
+                    .ok_or_else(|| "--archive-password requires a password value".to_string())?;
+                if !pw.is_empty() {
+                    archive.passwords.push(pw);
+                }
+            }
             "-r" | "--resume" => {
                 resume = true;
             }
@@ -810,7 +833,11 @@ where
         CliAction::Download { urls, dlc_files }
     };
 
-    Ok(CliOptions { action, overrides })
+    Ok(CliOptions {
+        action,
+        overrides,
+        archive,
+    })
 }
 
 fn parse_duplicate_policy(value: &str) -> Result<crate::config::DuplicatePolicy, String> {
@@ -858,6 +885,10 @@ fn print_usage() {
     eprintln!("  --max-rate <RATE>   Download speed cap (e.g. 10M, 500K, unlimited)");
     eprintln!("  --min-free-bytes <SIZE>");
     eprintln!("                      Minimum free disk space required (e.g. 2G, 0 to disable)");
+    eprintln!("  --extract           Auto-extract downloaded archives (.7z, .rar, .zip, .tar.*)");
+    eprintln!("  --delete-archives   Delete source archive volumes after successful extraction");
+    eprintln!("  --archive-password <PW>");
+    eprintln!("                      Candidate password for encrypted archives (repeatable)");
     eprintln!("  -r, --resume        Resume a previous incomplete session");
     eprintln!("  --tui               Launch interactive TUI mode");
     eprintln!("  --ui tui            Equivalent explicit form");
@@ -903,7 +934,13 @@ pub async fn run(args: Vec<String>, config_path: Option<PathBuf>) -> crate::Resu
                 );
                 let credential_key =
                     load_cli_resume_key(&session.credentials, config_path.as_deref())?;
-                return resume_session(session, options.overrides, &credential_key).await;
+                return resume_session(
+                    session,
+                    options.overrides,
+                    &options.archive,
+                    &credential_key,
+                )
+                .await;
             }
             if urls.is_empty() && dlc_files.is_empty() {
                 println!("No resumable session found.");
@@ -975,6 +1012,7 @@ pub async fn run(args: Vec<String>, config_path: Option<PathBuf>) -> crate::Resu
         &password,
         mfa.as_deref(),
         fresh_download_config,
+        &options.archive,
         &mut session_state,
         urls.iter()
             .enumerate()
@@ -989,6 +1027,7 @@ pub async fn run(args: Vec<String>, config_path: Option<PathBuf>) -> crate::Resu
 async fn resume_session(
     mut session: SessionSnapshot,
     overrides: CliDownloadOverrides,
+    archive: &CliArchiveOptions,
     credential_key: &CredentialKey,
 ) -> crate::Result<()> {
     let mut resume_config = effective_resume_config(&session.config, overrides);
@@ -1026,6 +1065,7 @@ async fn resume_session(
         &password,
         mfa.as_deref(),
         resume_config,
+        archive,
         &mut session,
         remaining_urls
             .iter()
@@ -1054,6 +1094,7 @@ async fn execute_cli_session<'a, I>(
     password: &str,
     mfa: Option<&str>,
     download_config: DownloadConfig,
+    archive_options: &CliArchiveOptions,
     session_state: &mut SessionSnapshot,
     sources: I,
     is_resume: bool,
@@ -1124,7 +1165,70 @@ where
     let had_download_failures =
         run_cli_downloads(&downloader, &all_files, total_skipped, session_state).await?;
 
+    if !had_download_failures && archive_options.extract {
+        run_cli_archive_extraction(downloader.config(), &all_files, archive_options).await;
+    }
+
     finalize_cli_session(session_state, had_fetch_failures, had_download_failures)
+}
+
+#[cfg(feature = "archives")]
+async fn run_cli_archive_extraction(
+    download_config: &DownloadConfig,
+    all_files: &[CliDownloadItem<'_>],
+    options: &CliArchiveOptions,
+) {
+    let root = download_config
+        .path
+        .as_deref()
+        .map_or_else(|| PathBuf::from("."), PathBuf::from);
+    let paths: Vec<PathBuf> = all_files
+        .iter()
+        .map(|entry| {
+            let p = Path::new(&entry.item.path);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                root.join(p)
+            }
+        })
+        .collect();
+    let cfg = crate::config::ArchiveConfig {
+        auto_extract: true,
+        delete_after_extract: options.delete_after_extract,
+        ..crate::config::ArchiveConfig::default()
+    };
+    let passwords = options.passwords.clone();
+    match tokio::task::spawn_blocking(move || {
+        crate::archive::extract_package_archives(&paths, &root, &cfg, &passwords)
+    })
+    .await
+    {
+        Ok(outcomes) => {
+            for (path, outcome) in outcomes {
+                match outcome {
+                    Ok(summary) => println!(
+                        "Extracted {} ({}) -> {} ({} file(s))",
+                        path.display(),
+                        summary.format.as_str(),
+                        summary.destination.display(),
+                        summary.files_extracted
+                    ),
+                    Err(err) => eprintln!("Failed to extract {}: {err}", path.display()),
+                }
+            }
+        }
+        Err(join_err) => eprintln!("Archive extraction task failed: {join_err}"),
+    }
+}
+
+#[cfg(not(feature = "archives"))]
+async fn run_cli_archive_extraction(
+    _download_config: &DownloadConfig,
+    _all_files: &[CliDownloadItem<'_>],
+    _options: &CliArchiveOptions,
+) {
+    eprintln!("Archive extraction is disabled (build without `archives` feature).");
 }
 
 async fn fetch_source_nodes<'a, I>(

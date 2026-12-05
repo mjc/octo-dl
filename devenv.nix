@@ -53,7 +53,7 @@ in
     CARGO_TERM_COLOR = "always";
     LIBCLANG_PATH = lib.makeLibraryPath [pkgs.llvmPackages_21.libclang.lib];
     LIBRARY_PATH = lib.makeLibraryPath (lib.optional (!linux) pkgs.libiconv);
-    RUSTC_VERSION = "1.98.1";
+    RUSTC_VERSION = "1.100.0";
     RUSTC_WRAPPER = "${pkgs.sccache}/bin/sccache";
     BINDGEN_EXTRA_CLANG_ARGS = bindgenArgs;
   } // {

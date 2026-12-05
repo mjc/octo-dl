@@ -344,7 +344,7 @@ async fn handle_download_range(
     }
     if state
         .download_failures
-        .fetch_update(Ordering::Acquire, Ordering::Relaxed, |remaining| {
+        .try_update(Ordering::Acquire, Ordering::Relaxed, |remaining| {
             remaining.checked_sub(1)
         })
         .is_ok()
@@ -424,7 +424,7 @@ impl ChunkClaimCursor {
         let step = max_chunks_per_request.get();
         let start = self
             .next
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
                 (next < chunks.len()).then(|| chunks.len().min(next.saturating_add(step)))
             })
             .ok()?;

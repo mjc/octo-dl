@@ -550,7 +550,7 @@ impl App {
                     };
                     let entry = queued_file_map.entry(source_url).or_default();
                     if !entry.contains(&file_id) {
-                        entry.push(file_id.clone());
+                        entry.push(file_id);
                     }
                 }
             }

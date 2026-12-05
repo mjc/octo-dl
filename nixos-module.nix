@@ -113,6 +113,88 @@ in {
       description = "Whether to delete resume artifacts after recoverable errors.";
     };
 
+    duplicatePolicy = lib.mkOption {
+      type = lib.types.enum ["skip" "rename" "overwrite"];
+      default = "skip";
+      description = "Policy when a destination file already exists (`skip`, `rename`, or `overwrite`).";
+    };
+
+    minFreeBytes = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 0;
+      description = "Minimum free bytes required on the download filesystem (`0` disables the guard).";
+    };
+
+    maxDownloadBytesPerSec = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
+      default = null;
+      description = "Optional global download bandwidth limit in bytes/sec (`null` for unlimited).";
+    };
+
+    startStaged = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether newly added links enter the Link Grabber staging queue before starting.";
+    };
+
+    watch = {
+      dir = lib.mkOption {
+        type = lib.types.nullOr lib.types.path;
+        default = null;
+        description = "Optional watch folder polled for dropped `.dlc`, `.urls`, and `.txt` files.";
+      };
+
+      pollIntervalSecs = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 2;
+        description = "Watch folder polling interval in seconds (also provides two-tick write debouncing).";
+      };
+
+      startStaged = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Whether links imported from the watch folder enter the staged queue.";
+      };
+
+      deleteProcessed = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Delete processed watch-folder files instead of moving them into `processed/`.";
+      };
+    };
+
+    archives = {
+      autoExtract = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Automatically extract `.7z`, `.rar`, `.zip`, and `.tar.*` archives when packages complete.";
+      };
+
+      deleteAfterExtract = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Opt-in deletion of source archive volumes after extraction succeeds.";
+      };
+
+      extractIntoSubfolder = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Extract each archive into a sibling subfolder named after its stem.";
+      };
+
+      maxExtractedBytes = lib.mkOption {
+        type = lib.types.ints.unsigned;
+        default = 17179869184;
+        description = "Maximum cumulative extracted bytes per archive (`0` disables the byte cap).";
+      };
+
+      maxCompressionRatio = lib.mkOption {
+        type = lib.types.ints.unsigned;
+        default = 100;
+        description = "Maximum extracted-to-compressed ratio per archive (`0` disables the ratio guard).";
+      };
+    };
+
     web = {
       enable = lib.mkOption {
         type = lib.types.bool;
@@ -198,8 +280,27 @@ in {
           ' "$file"
         }
 
+        extract_preserved_sections() {
+          local file="$1"
+          [ -f "$file" ] || return 0
+
+          ${pkgs.gawk}/bin/awk '
+            /^\[\[/ {
+              keep = ($0 ~ /^\[\[notifications(\.|\]\])/ || $0 ~ /^\[\[download\.speed_schedule\]\]/)
+            }
+            /^\[[^[]/ {
+              keep = ($0 ~ /^\[hooks(\.|\])/ || $0 ~ /^\[notifications(\.|\])/)
+            }
+            keep { print }
+          ' "$file"
+        }
+
         umask 077
         mkdir -p "$(dirname "$OCTO_CONFIG_PATH")"
+        if [ -n "$OCTO_WATCH_DIR" ]; then
+          mkdir -p "$OCTO_WATCH_DIR"
+          chown ${cfg.user}:${cfg.group} "$OCTO_WATCH_DIR"
+        fi
         had_config=false
         [ -f "$OCTO_CONFIG_PATH" ] && had_config=true
 
@@ -211,6 +312,9 @@ in {
         saved_session_email="$(read_toml_value credentials.saved_session email "$OCTO_CONFIG_PATH" || true)"
         saved_session_value="$(read_toml_value credentials.saved_session session "$OCTO_CONFIG_PATH" || true)"
         api_key="$(read_toml_value api api_key "$OCTO_CONFIG_PATH" || true)"
+        archive_passwords_encrypted="$(read_toml_value archives passwords_encrypted "$OCTO_CONFIG_PATH" || true)"
+        archive_passwords="$(read_toml_value archives passwords "$OCTO_CONFIG_PATH" || true)"
+        preserved_sections="$(extract_preserved_sections "$OCTO_CONFIG_PATH" || true)"
 
         encrypted=''${encrypted:-false}
         if { [ -z "$email" ] || [ "$email" = '""' ]; } && [ -n "''${MEGA_EMAIL:-}" ]; then
@@ -276,8 +380,38 @@ in {
           printf 'chunks_per_file = %s\n' "$OCTO_CHUNKS_PER_FILE"
           printf 'concurrent_files = %s\n' "$OCTO_CONCURRENT_FILES"
           printf 'force_overwrite = %s\n' "$force_overwrite"
+          printf 'duplicate_policy = %s\n' "$(toml_quote "$OCTO_DUPLICATE_POLICY")"
           printf 'cleanup_on_error = %s\n' "$cleanup_on_error"
+          printf 'min_free_bytes = %s\n' "$OCTO_MIN_FREE_BYTES"
+          if [ -n "$OCTO_MAX_DOWNLOAD_BYTES_PER_SEC" ]; then
+            printf 'max_download_bytes_per_sec = %s\n' "$OCTO_MAX_DOWNLOAD_BYTES_PER_SEC"
+          fi
+          printf 'start_staged = %s\n' "$OCTO_START_STAGED"
           printf '\n'
+          printf '%s\n' '[watch]'
+          if [ -n "$OCTO_WATCH_DIR" ]; then
+            printf 'dir = %s\n' "$(toml_quote "$OCTO_WATCH_DIR")"
+          fi
+          printf 'poll_interval_secs = %s\n' "$OCTO_WATCH_POLL_INTERVAL_SECS"
+          printf 'start_staged = %s\n' "$OCTO_WATCH_START_STAGED"
+          printf 'delete_processed = %s\n' "$OCTO_WATCH_DELETE_PROCESSED"
+          printf '\n'
+          printf '%s\n' '[archives]'
+          printf 'auto_extract = %s\n' "$OCTO_ARCHIVE_AUTO_EXTRACT"
+          printf 'delete_after_extract = %s\n' "$OCTO_ARCHIVE_DELETE_AFTER_EXTRACT"
+          printf 'extract_into_subfolder = %s\n' "$OCTO_ARCHIVE_EXTRACT_INTO_SUBFOLDER"
+          printf 'max_extracted_bytes = %s\n' "$OCTO_ARCHIVE_MAX_EXTRACTED_BYTES"
+          printf 'max_compression_ratio = %s\n' "$OCTO_ARCHIVE_MAX_COMPRESSION_RATIO"
+          if [ -n "$archive_passwords_encrypted" ]; then
+            printf 'passwords_encrypted = %s\n' "$archive_passwords_encrypted"
+          fi
+          if [ -n "$archive_passwords" ]; then
+            printf 'passwords = %s\n' "$archive_passwords"
+          fi
+          printf '\n'
+          if [ -n "$preserved_sections" ]; then
+            printf '%s\n' "$preserved_sections"
+          fi
         } > "$config_tmp"
 
         chown ${cfg.user}:${cfg.group} "$config_tmp"
@@ -315,7 +449,26 @@ in {
         OCTO_CHUNKS_PER_FILE = toString cfg.chunksPerFile;
         OCTO_CONCURRENT_FILES = toString cfg.concurrentFiles;
         OCTO_FORCE_OVERWRITE = lib.boolToString cfg.forceOverwrite;
+        OCTO_DUPLICATE_POLICY = cfg.duplicatePolicy;
         OCTO_CLEANUP_ON_ERROR = lib.boolToString cfg.cleanupOnError;
+        OCTO_MIN_FREE_BYTES = toString cfg.minFreeBytes;
+        OCTO_MAX_DOWNLOAD_BYTES_PER_SEC =
+          if cfg.maxDownloadBytesPerSec == null
+          then ""
+          else toString cfg.maxDownloadBytesPerSec;
+        OCTO_START_STAGED = lib.boolToString cfg.startStaged;
+        OCTO_WATCH_DIR =
+          if cfg.watch.dir == null
+          then ""
+          else toString cfg.watch.dir;
+        OCTO_WATCH_POLL_INTERVAL_SECS = toString cfg.watch.pollIntervalSecs;
+        OCTO_WATCH_START_STAGED = lib.boolToString cfg.watch.startStaged;
+        OCTO_WATCH_DELETE_PROCESSED = lib.boolToString cfg.watch.deleteProcessed;
+        OCTO_ARCHIVE_AUTO_EXTRACT = lib.boolToString cfg.archives.autoExtract;
+        OCTO_ARCHIVE_DELETE_AFTER_EXTRACT = lib.boolToString cfg.archives.deleteAfterExtract;
+        OCTO_ARCHIVE_EXTRACT_INTO_SUBFOLDER = lib.boolToString cfg.archives.extractIntoSubfolder;
+        OCTO_ARCHIVE_MAX_EXTRACTED_BYTES = toString cfg.archives.maxExtractedBytes;
+        OCTO_ARCHIVE_MAX_COMPRESSION_RATIO = toString cfg.archives.maxCompressionRatio;
         OCTO_CONFIG_PATH = configPath;
         OCTO_API_KEY_FILE = apiKeyFile;
       };

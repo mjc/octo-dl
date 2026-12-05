@@ -671,9 +671,9 @@ fn handle_sort_popup_keeps_selected_row_identity_when_order_changes() {
                     &format!("https://mega.nz/folder/{raw_package_id}"),
                 ),
                 source_url: format!("https://mega.nz/folder/{raw_package_id}"),
-                key: crate::core::PackageKey::new(
-                    format!("https://mega.nz/folder/{raw_package_id}").clone(),
-                ),
+                key: crate::core::PackageKey::new(format!(
+                    "https://mega.nz/folder/{raw_package_id}"
+                )),
                 display_name: display_name.to_string(),
                 files: vec![ResolvedFile {
                     file_id: format!("{raw_package_id}.bin").into(),

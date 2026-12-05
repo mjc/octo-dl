@@ -31,6 +31,8 @@
 
 #![cfg_attr(test, allow(clippy::disallowed_macros))]
 
+#[cfg(feature = "archives")]
+pub mod archive;
 pub mod config;
 pub mod core;
 pub mod dlc;
@@ -60,8 +62,10 @@ pub(crate) use config::ApiConfig;
 pub(crate) use config::ServiceCredentials;
 #[cfg(any(feature = "cli", feature = "tui", test))]
 pub(crate) use config::{NonEmptyPath, ServiceConfig};
+#[cfg(any(feature = "tui", test))]
+pub(crate) use dlc::parse_dlc_data;
 #[cfg(any(feature = "cli", feature = "tui", test))]
-pub(crate) use dlc::{DlcKeyCache, parse_dlc_data, parse_dlc_file};
+pub(crate) use dlc::{DlcKeyCache, parse_dlc_file};
 #[cfg(any(feature = "cli", test))]
 pub(crate) use download::DownloadItem;
 #[cfg(any(feature = "cli", feature = "tui", test))]

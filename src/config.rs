@@ -306,6 +306,25 @@ mod tests {
         let config_debug = format!("{config:?}");
         assert!(!config_debug.contains("private-key"));
         assert!(!config_debug.contains("private-password"));
+
+        let key = CredentialKey::generate();
+        let mut archives = ArchiveConfig {
+            passwords: vec!["archive-secret-1".into(), "archive-secret-2".into()],
+            ..ArchiveConfig::default()
+        };
+        let archive_debug = format!("{archives:?}");
+        assert!(!archive_debug.contains("archive-secret-1"));
+        assert!(archive_debug.contains("[REDACTED; 2]"));
+        assert!(archives.encrypt_passwords_in_place_with_key(&key));
+        assert!(archives.passwords_encrypted);
+        assert!(!archives.passwords[0].contains("archive-secret-1"));
+        assert_eq!(
+            archives.decrypt_passwords_with_key(Some(&key)),
+            vec![
+                "archive-secret-1".to_string(),
+                "archive-secret-2".to_string()
+            ]
+        );
     }
     use proptest::{option, prelude::*, string::string_regex};
 
@@ -939,6 +958,133 @@ impl fmt::Debug for WebhookConfig {
     }
 }
 
+/// Default cumulative extracted byte cap per archive (16 GiB).
+pub const DEFAULT_ARCHIVE_MAX_EXTRACTED_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+/// Default compression-ratio cap per archive (100x).
+pub const DEFAULT_ARCHIVE_MAX_COMPRESSION_RATIO: u32 = 100;
+
+const fn default_extract_into_subfolder() -> bool {
+    true
+}
+
+const fn default_archive_max_extracted_bytes() -> u64 {
+    DEFAULT_ARCHIVE_MAX_EXTRACTED_BYTES
+}
+
+const fn default_archive_max_compression_ratio() -> u32 {
+    DEFAULT_ARCHIVE_MAX_COMPRESSION_RATIO
+}
+
+/// Pure-Rust post-download archive extraction settings and password bank.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent archive extraction and password-storage flags serialized in TOML"
+)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveConfig {
+    /// Automatically extract recognized archives when a package completes.
+    #[serde(default)]
+    pub auto_extract: bool,
+    /// Opt-in deletion of source archive volumes after extraction succeeds.
+    #[serde(default)]
+    pub delete_after_extract: bool,
+    /// Extract each archive into a sibling subfolder named after its stem.
+    #[serde(default = "default_extract_into_subfolder")]
+    pub extract_into_subfolder: bool,
+    /// Cumulative byte limit per archive extraction (`0` disables the limit).
+    #[serde(default = "default_archive_max_extracted_bytes")]
+    pub max_extracted_bytes: u64,
+    /// Compression-ratio zip-bomb guard (`0` disables the limit).
+    #[serde(default = "default_archive_max_compression_ratio")]
+    pub max_compression_ratio: u32,
+    /// Whether `passwords` are encrypted at rest with the config `CredentialKey`.
+    #[serde(default)]
+    pub passwords_encrypted: bool,
+    /// Candidate passwords tried in order when decrypting encrypted archives.
+    #[serde(default)]
+    pub passwords: Vec<String>,
+}
+
+impl Default for ArchiveConfig {
+    fn default() -> Self {
+        Self {
+            auto_extract: false,
+            delete_after_extract: false,
+            extract_into_subfolder: default_extract_into_subfolder(),
+            max_extracted_bytes: default_archive_max_extracted_bytes(),
+            max_compression_ratio: default_archive_max_compression_ratio(),
+            passwords_encrypted: false,
+            passwords: Vec::new(),
+        }
+    }
+}
+
+impl ArchiveConfig {
+    /// Encrypts any plaintext archive passwords in place using `key`.
+    ///
+    /// Returns `true` when the config was modified and should be re-saved.
+    pub fn encrypt_passwords_in_place_with_key(&mut self, key: &CredentialKey) -> bool {
+        if self.passwords_encrypted || self.passwords.is_empty() {
+            return false;
+        }
+        self.passwords = self
+            .passwords
+            .iter()
+            .filter(|pw| !pw.is_empty())
+            .map(|pw| key.encrypt(pw))
+            .collect();
+        self.passwords_encrypted = true;
+        true
+    }
+
+    /// Returns plaintext candidate archive passwords using `key` when encrypted.
+    #[must_use]
+    pub fn decrypt_passwords_with_key(&self, key: Option<&CredentialKey>) -> Vec<String> {
+        if !self.passwords_encrypted {
+            return self
+                .passwords
+                .iter()
+                .filter(|pw| !pw.is_empty())
+                .cloned()
+                .collect();
+        }
+        let Some(key) = key else {
+            log::warn!("Encrypted archive passwords configured without a credential key");
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(self.passwords.len());
+        for raw in &self.passwords {
+            if raw.is_empty() {
+                continue;
+            }
+            if let Some(plain) = key.decrypt(raw) {
+                out.push(plain);
+            } else {
+                log::warn!("Failed to decrypt an archive password entry from config");
+            }
+        }
+        out
+    }
+}
+
+impl fmt::Debug for ArchiveConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ArchiveConfig")
+            .field("auto_extract", &self.auto_extract)
+            .field("delete_after_extract", &self.delete_after_extract)
+            .field("extract_into_subfolder", &self.extract_into_subfolder)
+            .field("max_extracted_bytes", &self.max_extracted_bytes)
+            .field("max_compression_ratio", &self.max_compression_ratio)
+            .field("passwords_encrypted", &self.passwords_encrypted)
+            .field(
+                "passwords",
+                &format!("[REDACTED; {}]", self.passwords.len()),
+            )
+            .finish()
+    }
+}
+
 /// Notification channels configured for the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct NotificationsConfig {
@@ -963,6 +1109,8 @@ pub struct ServiceConfig {
     pub hooks: HooksConfig,
     #[serde(default)]
     pub notifications: NotificationsConfig,
+    #[serde(default)]
+    pub archives: ArchiveConfig,
 }
 
 impl fmt::Debug for ServiceConfig {
@@ -979,6 +1127,7 @@ impl fmt::Debug for ServiceConfig {
             .field("watch", &self.watch)
             .field("hooks", &self.hooks)
             .field("notifications", &self.notifications)
+            .field("archives", &self.archives)
             .finish()
     }
 }
@@ -1044,6 +1193,7 @@ impl ServiceConfig {
             watch: WatchConfig::default(),
             hooks: HooksConfig::default(),
             notifications: NotificationsConfig::default(),
+            archives: ArchiveConfig::default(),
         };
         template.save(path)?;
         Ok(template)

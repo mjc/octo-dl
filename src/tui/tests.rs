@@ -1429,9 +1429,9 @@ fn scenario_selection_falls_back_to_parent_package_after_failed_package_recovers
                     &format!("https://mega.nz/folder/{raw_package_id}"),
                 ),
                 source_url: format!("https://mega.nz/folder/{raw_package_id}"),
-                key: crate::core::PackageKey::new(
-                    format!("https://mega.nz/folder/{raw_package_id}").clone(),
-                ),
+                key: crate::core::PackageKey::new(format!(
+                    "https://mega.nz/folder/{raw_package_id}"
+                )),
                 display_name: name.to_string(),
                 files: vec![ResolvedFile {
                     file_id: file_id.to_string().into(),

@@ -2276,8 +2276,7 @@ fn deferred_batch_persistence_coalesces_writes_and_flushes_to_disk() {
     assert_eq!(
         app.session_snapshot()
             .as_ref()
-            .map(crate::core::session::SessionSnapshot::file_count)
-            .unwrap_or_default(),
+            .map_or(0, crate::core::session::SessionSnapshot::file_count),
         1
     );
 

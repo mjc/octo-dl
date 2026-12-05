@@ -1467,7 +1467,6 @@ async fn reverify_resume_files(
                         item.path,
                         format_bytes(bytes)
                     )));
-                    Ok(Some(id))
                 }
                 crate::ResumeReverify::NoSidecar => {
                     let _ = tx.send(DownloadEvent::ResumeReverified {
@@ -1480,9 +1479,9 @@ async fn reverify_resume_files(
                         "Reverified {}: no resume sidecar",
                         item.path
                     )));
-                    Ok(Some(id))
                 }
             }
+            Ok(Some(id))
         },
     )
     .await

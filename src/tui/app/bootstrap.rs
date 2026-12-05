@@ -153,6 +153,8 @@ impl App {
             paused: false,
             config: super::ConfigState::new(),
             watch_config: crate::config::WatchConfig::default(),
+            archive_config: crate::config::ArchiveConfig::default(),
+            archive_passwords: std::sync::Arc::new(Vec::new()),
             hook_runner: None,
             notified_package_outcomes: rustc_hash::FxHashMap::default(),
             bandwidth_limiter: std::sync::Arc::new(crate::download::BandwidthLimiter::new(None)),
@@ -538,15 +540,32 @@ impl App {
         Ok(())
     }
 
-    fn apply_runtime_sections(&mut self, service_config: &ServiceConfig) {
+    fn apply_runtime_sections(
+        &mut self,
+        service_config: &mut ServiceConfig,
+        key: &CredentialKey,
+    ) -> bool {
         self.sync_effective_rate_limit();
         self.watch_config = service_config.watch.clone();
+        let encrypted_archives = service_config
+            .archives
+            .encrypt_passwords_in_place_with_key(key);
+        if encrypted_archives {
+            log::info!("Encrypting plaintext archive passwords in config file");
+        }
+        self.archive_config = service_config.archives.clone();
+        self.archive_passwords = std::sync::Arc::new(
+            service_config
+                .archives
+                .decrypt_passwords_with_key(Some(key)),
+        );
         self.hook_runner = crate::hooks::HookRunner::from_config(
             service_config.hooks.clone(),
             service_config.notifications.clone(),
         )
         .map(std::sync::Arc::new);
         self.api_key.clone_from(&service_config.api.api_key);
+        encrypted_archives
     }
 
     pub(crate) fn apply_service_config(&mut self, config_path: &Path) -> io::Result<(String, u16)> {
@@ -575,7 +594,9 @@ impl App {
             .map(|path| crate::NonEmptyPath::new(path.to_string_lossy()))
             .transpose()
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        self.apply_runtime_sections(&service_config);
+        if self.apply_runtime_sections(&mut service_config, &key) {
+            config_dirty = true;
+        }
 
         let mut credentials_from_config = false;
         if service_config.credentials.has_credentials() {
