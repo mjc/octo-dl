@@ -153,6 +153,8 @@ impl App {
             paused: false,
             config: super::ConfigState::new(),
             watch_config: crate::config::WatchConfig::default(),
+            hook_runner: None,
+            notified_package_outcomes: rustc_hash::FxHashMap::default(),
             bandwidth_limiter: std::sync::Arc::new(crate::download::BandwidthLimiter::new(None)),
             disk_available_bytes: None,
             low_disk_paused: false,
@@ -536,6 +538,17 @@ impl App {
         Ok(())
     }
 
+    fn apply_runtime_sections(&mut self, service_config: &ServiceConfig) {
+        self.sync_effective_rate_limit();
+        self.watch_config = service_config.watch.clone();
+        self.hook_runner = crate::hooks::HookRunner::from_config(
+            service_config.hooks.clone(),
+            service_config.notifications.clone(),
+        )
+        .map(std::sync::Arc::new);
+        self.api_key.clone_from(&service_config.api.api_key);
+    }
+
     pub(crate) fn apply_service_config(&mut self, config_path: &Path) -> io::Result<(String, u16)> {
         let mut service_config = ServiceConfig::load_or_create(config_path)?;
         let had_valid_credential_key = service_config.credential_key.is_some();
@@ -562,9 +575,7 @@ impl App {
             .map(|path| crate::NonEmptyPath::new(path.to_string_lossy()))
             .transpose()
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        self.sync_effective_rate_limit();
-        self.watch_config = service_config.watch.clone();
-        self.api_key.clone_from(&service_config.api.api_key);
+        self.apply_runtime_sections(&service_config);
 
         let mut credentials_from_config = false;
         if service_config.credentials.has_credentials() {

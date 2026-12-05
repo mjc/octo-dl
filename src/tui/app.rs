@@ -138,6 +138,9 @@ pub(super) struct App {
     // Config
     pub(super) config: ConfigState,
     pub(super) watch_config: crate::config::WatchConfig,
+    // Post-download hooks and webhook notifications
+    pub(super) hook_runner: Option<std::sync::Arc<crate::hooks::HookRunner>>,
+    pub(super) notified_package_outcomes: FxHashMap<PackageId, crate::core::PackageStatus>,
     // Bandwidth & disk space runtime controls
     pub(super) bandwidth_limiter: std::sync::Arc<crate::download::BandwidthLimiter>,
     pub(super) disk_available_bytes: Option<u64>,

@@ -40,6 +40,7 @@ pub mod error;
 pub mod fake_mega;
 pub mod format;
 pub mod fs;
+pub mod hooks;
 pub mod stats;
 #[cfg(test)]
 mod test_support;

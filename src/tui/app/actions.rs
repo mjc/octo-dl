@@ -316,10 +316,14 @@ impl App {
         self.clear_verification_state(&id);
         self.take_cancellation_token(&id);
         self.set_shutdown_pending(&id, false);
+        let package_id = self.core_state.files().get(&id).map(|file| file.package_id);
         self.apply_core_event(CoreEvent::FileFailed {
             file_id: id,
             message: error,
         });
+        if let Some(package_id) = package_id {
+            self.maybe_dispatch_package_hook(package_id);
+        }
         self.update_download_status_message();
     }
 
@@ -731,10 +735,14 @@ impl App {
         self.clear_verification_state(&id);
         self.take_cancellation_token(&id);
         self.set_shutdown_pending(&id, false);
+        let package_id = self.core_state.files().get(&id).map(|file| file.package_id);
         self.apply_core_event(CoreEvent::FileCompleted {
             file_id: id.clone(),
         });
         self.reset_file_ui_rate(&id);
+        if let Some(package_id) = package_id {
+            self.maybe_dispatch_package_hook(package_id);
+        }
         self.update_download_status_message();
     }
 
@@ -808,6 +816,7 @@ impl App {
         for file_id in &file_ids {
             self.cancel_and_reset_file_runtime(file_id);
         }
+        self.notified_package_outcomes.remove(&package_id);
         self.apply_core_event(CoreEvent::PackageDeleted { package_id });
         for source_url in source_urls {
             self.forget_visible_file(source_url.as_str());
@@ -840,6 +849,9 @@ impl App {
         self.bump_file_attempt_id(id);
         self.set_reset_pending(id, false);
         self.clear_verification_state(id);
+        if let Some(package_id) = self.core_state.files().get(id).map(|file| file.package_id) {
+            self.notified_package_outcomes.remove(&package_id);
+        }
         self.apply_core_event(CoreEvent::FileRetryRequested {
             file_id: id.clone(),
         });
@@ -1055,6 +1067,9 @@ impl App {
         self.bump_file_attempt_id(id);
         self.set_reset_pending(id, true);
         self.clear_verification_state(id);
+        if let Some(package_id) = self.core_state.files().get(id).map(|file| file.package_id) {
+            self.notified_package_outcomes.remove(&package_id);
+        }
 
         self.apply_core_event(CoreEvent::FileResetRequested {
             file_id: id.clone(),
@@ -1303,5 +1318,63 @@ impl App {
         self.set_alert_status(format!(
             "Added {added} URL(s) from {source} ({duplicates} duplicate)"
         ));
+    }
+
+    pub(crate) fn maybe_dispatch_package_hook(&mut self, package_id: PackageId) {
+        let Some(runner) = self.hook_runner.clone() else {
+            return;
+        };
+        let Some(package) = self.core_state.packages().get(&package_id) else {
+            return;
+        };
+        let status = package.status();
+        let (event_kind, status_label) = match status {
+            crate::core::PackageStatus::Complete => {
+                (crate::config::WebhookEventKind::PackageComplete, "complete")
+            }
+            crate::core::PackageStatus::Failed => {
+                (crate::config::WebhookEventKind::PackageFailed, "failed")
+            }
+            crate::core::PackageStatus::Pending
+            | crate::core::PackageStatus::Queued
+            | crate::core::PackageStatus::Staged
+            | crate::core::PackageStatus::Downloading
+            | crate::core::PackageStatus::Partial => return,
+        };
+        if self.notified_package_outcomes.get(&package_id) == Some(&status) {
+            return;
+        }
+        self.notified_package_outcomes.insert(package_id, status);
+
+        let mut file_count = 0usize;
+        let mut total_bytes = 0u64;
+        let mut first_error = package.error.clone();
+        for file in self.core_state.package_files(&package_id) {
+            file_count = file_count.saturating_add(1);
+            total_bytes = total_bytes.saturating_add(file.size);
+            if first_error.is_none()
+                && let Some(msg) = file.lifecycle.failure_message()
+            {
+                first_error = Some(msg.to_string());
+            }
+        }
+        let output_dir = self
+            .config
+            .config
+            .path
+            .as_deref()
+            .unwrap_or(".")
+            .to_string();
+        runner.dispatch(crate::hooks::PackageHookEvent {
+            event: event_kind,
+            package_id: package_id.to_string(),
+            package_name: package.display_name.clone(),
+            source_kind: "mega",
+            output_dir,
+            status: status_label,
+            file_count,
+            total_bytes,
+            error: first_error,
+        });
     }
 }

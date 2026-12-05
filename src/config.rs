@@ -842,6 +842,110 @@ impl Default for WatchConfig {
     }
 }
 
+const fn default_hook_timeout_secs() -> u64 {
+    60
+}
+
+const fn default_hook_max_concurrent() -> NonZeroUsize {
+    NonZeroUsize::new(2).expect("two is non-zero")
+}
+
+const fn default_webhook_timeout_secs() -> u64 {
+    10
+}
+
+/// Safe argv-array executable specification for post-download hooks (never passed through a shell).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookCommand {
+    /// Executable path or binary name resolved via `PATH`.
+    pub program: NonEmptyPath,
+    /// Explicit positional arguments passed directly to `execve` without shell expansion.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// Post-download hook configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HooksConfig {
+    /// Command invoked once when a package transitions to `Complete`.
+    #[serde(default)]
+    pub on_package_complete: Option<HookCommand>,
+    /// Command invoked once when a package transitions to `Failed`.
+    #[serde(default)]
+    pub on_package_failed: Option<HookCommand>,
+    /// Maximum runtime in seconds before a hook process is killed.
+    #[serde(default = "default_hook_timeout_secs")]
+    pub timeout_secs: u64,
+    /// Maximum number of hook/webhook jobs allowed to run concurrently.
+    #[serde(default = "default_hook_max_concurrent")]
+    pub max_concurrent: NonZeroUsize,
+}
+
+impl Default for HooksConfig {
+    fn default() -> Self {
+        Self {
+            on_package_complete: None,
+            on_package_failed: None,
+            timeout_secs: default_hook_timeout_secs(),
+            max_concurrent: default_hook_max_concurrent(),
+        }
+    }
+}
+
+/// Event types emitted to HTTP webhooks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookEventKind {
+    PackageComplete,
+    PackageFailed,
+}
+
+/// HTTP webhook notification endpoint.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookConfig {
+    /// Target HTTP/HTTPS URL receiving JSON event payloads.
+    pub url: String,
+    /// Event filter; empty means subscribe to all events.
+    #[serde(default)]
+    pub events: Vec<WebhookEventKind>,
+    /// Optional `Authorization` header value (e.g. `"Bearer ..."`), redacted in Debug output.
+    #[serde(default)]
+    pub auth_header: Option<String>,
+    /// Per-attempt HTTP request timeout in seconds.
+    #[serde(default = "default_webhook_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+impl WebhookConfig {
+    /// Returns whether this webhook subscribes to `event`.
+    #[must_use]
+    pub fn subscribes_to(&self, event: WebhookEventKind) -> bool {
+        self.events.is_empty() || self.events.contains(&event)
+    }
+}
+
+impl fmt::Debug for WebhookConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("WebhookConfig")
+            .field("url", &self.url)
+            .field("events", &self.events)
+            .field(
+                "auth_header",
+                &self.auth_header.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("timeout_secs", &self.timeout_secs)
+            .finish()
+    }
+}
+
+/// Notification channels configured for the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct NotificationsConfig {
+    #[serde(default)]
+    pub webhooks: Vec<WebhookConfig>,
+}
+
 /// Top-level service configuration loaded from a TOML file.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct ServiceConfig {
@@ -855,6 +959,10 @@ pub struct ServiceConfig {
     pub download: DownloadConfig,
     #[serde(default)]
     pub watch: WatchConfig,
+    #[serde(default)]
+    pub hooks: HooksConfig,
+    #[serde(default)]
+    pub notifications: NotificationsConfig,
 }
 
 impl fmt::Debug for ServiceConfig {
@@ -869,6 +977,8 @@ impl fmt::Debug for ServiceConfig {
             .field("api", &self.api)
             .field("download", &self.download)
             .field("watch", &self.watch)
+            .field("hooks", &self.hooks)
+            .field("notifications", &self.notifications)
             .finish()
     }
 }
@@ -932,6 +1042,8 @@ impl ServiceConfig {
             api: ApiConfig::default(),
             download: DownloadConfig::default(),
             watch: WatchConfig::default(),
+            hooks: HooksConfig::default(),
+            notifications: NotificationsConfig::default(),
         };
         template.save(path)?;
         Ok(template)
