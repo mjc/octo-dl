@@ -18,15 +18,17 @@ pub enum FilterTab {
     Queued,
     Done,
     Failed,
+    Staged,
 }
 
 impl FilterTab {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::All,
         Self::Active,
         Self::Queued,
         Self::Done,
         Self::Failed,
+        Self::Staged,
     ];
 
     #[must_use]
@@ -37,6 +39,7 @@ impl FilterTab {
             Self::Queued => "Queued",
             Self::Done => "Done",
             Self::Failed => "Failed",
+            Self::Staged => "Staged",
         }
     }
 
@@ -48,6 +51,7 @@ impl FilterTab {
             Self::Queued => "Que",
             Self::Done => "Done",
             Self::Failed => "Fail",
+            Self::Staged => "Stg",
         }
     }
 
@@ -59,6 +63,7 @@ impl FilterTab {
             Self::Queued => 3,
             Self::Done => 4,
             Self::Failed => 5,
+            Self::Staged => 6,
         }
     }
 
@@ -70,6 +75,7 @@ impl FilterTab {
             '3' => Some(Self::Queued),
             '4' => Some(Self::Done),
             '5' => Some(Self::Failed),
+            '6' => Some(Self::Staged),
             _ => None,
         }
     }
@@ -125,6 +131,7 @@ pub enum ItemFilterFlags {
     Active,
     #[default]
     Queued,
+    Staged,
     Done,
     Failed,
 }
@@ -143,6 +150,8 @@ impl ItemFilterFlags {
             Self::Active
         } else if is_failed {
             Self::Failed
+        } else if status.is_staged() {
+            Self::Staged
         } else if matches_complete_package(status, present_files, completed_files) {
             Self::Done
         } else {
@@ -151,11 +160,17 @@ impl ItemFilterFlags {
     }
 
     #[must_use]
-    pub const fn for_file(active: bool, complete: bool, failed: bool) -> Self {
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "Maps orthogonal file lifecycle flags into a single filter bucket"
+    )]
+    pub const fn for_file(active: bool, complete: bool, failed: bool, staged: bool) -> Self {
         if failed {
             Self::Failed
         } else if active {
             Self::Active
+        } else if staged {
+            Self::Staged
         } else if complete {
             Self::Done
         } else {
@@ -169,19 +184,23 @@ impl ItemFilterFlags {
             FilterTab::All => true,
             FilterTab::Active => match self {
                 Self::Active => true,
-                Self::Queued | Self::Done | Self::Failed => false,
+                Self::Queued | Self::Staged | Self::Done | Self::Failed => false,
             },
             FilterTab::Queued => match self {
                 Self::Queued => true,
-                Self::Active | Self::Done | Self::Failed => false,
+                Self::Active | Self::Staged | Self::Done | Self::Failed => false,
             },
             FilterTab::Done => match self {
                 Self::Done => true,
-                Self::Active | Self::Queued | Self::Failed => false,
+                Self::Active | Self::Queued | Self::Staged | Self::Failed => false,
             },
             FilterTab::Failed => match self {
                 Self::Failed => true,
-                Self::Active | Self::Queued | Self::Done => false,
+                Self::Active | Self::Queued | Self::Staged | Self::Done => false,
+            },
+            FilterTab::Staged => match self {
+                Self::Staged => true,
+                Self::Active | Self::Queued | Self::Done | Self::Failed => false,
             },
         }
     }
@@ -208,6 +227,7 @@ pub struct FilterCounts {
     pub all: usize,
     pub active: usize,
     pub queued: usize,
+    pub staged: usize,
     pub done: usize,
     pub failed: usize,
 }
@@ -219,6 +239,7 @@ impl FilterCounts {
             FilterTab::All => self.all,
             FilterTab::Active => self.active,
             FilterTab::Queued => self.queued,
+            FilterTab::Staged => self.staged,
             FilterTab::Done => self.done,
             FilterTab::Failed => self.failed,
         }
@@ -229,6 +250,7 @@ impl FilterCounts {
         match flags {
             ItemFilterFlags::Active => self.active = self.active.saturating_add(1),
             ItemFilterFlags::Queued => self.queued = self.queued.saturating_add(1),
+            ItemFilterFlags::Staged => self.staged = self.staged.saturating_add(1),
             ItemFilterFlags::Done => self.done = self.done.saturating_add(1),
             ItemFilterFlags::Failed => self.failed = self.failed.saturating_add(1),
         }
@@ -250,8 +272,8 @@ pub(in crate::tui) fn tab_hitboxes(
     tabs_area: Rect,
     counts: FilterCounts,
     narrow: bool,
-) -> [(FilterTab, Rect); 5] {
-    let mut hitboxes = [(FilterTab::All, Rect::default()); 5];
+) -> [(FilterTab, Rect); 6] {
+    let mut hitboxes = [(FilterTab::All, Rect::default()); 6];
     if tabs_area.width == 0 || tabs_area.height == 0 {
         return hitboxes;
     }
@@ -321,13 +343,12 @@ fn snapshot_package_flags(
 const fn snapshot_file_flags(status: &DashboardFileStatus) -> ItemFilterFlags {
     match status {
         DashboardFileStatus::Downloading | DashboardFileStatus::Verifying => {
-            ItemFilterFlags::for_file(true, false, false)
+            ItemFilterFlags::for_file(true, false, false, false)
         }
-        DashboardFileStatus::Complete => ItemFilterFlags::for_file(false, true, false),
-        DashboardFileStatus::Error { .. } => ItemFilterFlags::for_file(false, false, true),
-        DashboardFileStatus::Queued | DashboardFileStatus::Staged => {
-            ItemFilterFlags::for_file(false, false, false)
-        }
+        DashboardFileStatus::Complete => ItemFilterFlags::for_file(false, true, false, false),
+        DashboardFileStatus::Error { .. } => ItemFilterFlags::for_file(false, false, true, false),
+        DashboardFileStatus::Staged => ItemFilterFlags::for_file(false, false, false, true),
+        DashboardFileStatus::Queued => ItemFilterFlags::for_file(false, false, false, false),
     }
 }
 

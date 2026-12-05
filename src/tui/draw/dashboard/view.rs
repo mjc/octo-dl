@@ -25,6 +25,7 @@ enum DashboardActivityKind {
     Error,
     Downloading,
     Queued,
+    Staged,
     Complete,
 }
 
@@ -35,6 +36,7 @@ pub(in crate::tui::draw) struct DashboardActivityCounts {
     pub(super) downloading: usize,
     pub(super) verifying: usize,
     pub(super) queued: usize,
+    pub(super) staged: usize,
 }
 
 impl DashboardActivityCounts {
@@ -45,6 +47,7 @@ impl DashboardActivityCounts {
             DashboardActivityKind::Error => self.error_count += 1,
             DashboardActivityKind::Downloading => self.downloading += 1,
             DashboardActivityKind::Queued => self.queued += 1,
+            DashboardActivityKind::Staged => self.staged += 1,
             DashboardActivityKind::Complete => {}
         }
     }
@@ -106,6 +109,9 @@ pub(in crate::tui::draw) struct DashboardTotalsView {
 
 pub(in crate::tui::draw) struct InspectorSummary {
     pub(super) is_package: bool,
+    pub(super) is_staged: bool,
+    pub(super) priority: Option<PackagePriority>,
+    pub(super) extraction_status: Option<String>,
     pub(super) title: String,
     pub(super) source_kind: SourceKind,
     pub(super) source_url: String,
@@ -126,7 +132,6 @@ pub(in crate::tui::draw) trait DashboardView {
     fn logging_in(&self) -> bool;
     fn ui_mode(&self) -> DashboardUiMode;
     fn popup(&self) -> &Popup;
-    fn sort_label(&self) -> Option<&str>;
     fn sort_inline(&self) -> Option<(&str, &str)>;
     fn status(&self) -> &str;
     fn metrics(&self) -> DashboardMetrics;
@@ -164,10 +169,6 @@ impl DashboardView for App {
         &self.popup
     }
 
-    fn sort_label(&self) -> Option<&str> {
-        Some(self.sort.key.label())
-    }
-
     fn sort_inline(&self) -> Option<(&str, &str)> {
         Some((self.sort.key.short_label(), self.sort.direction.arrow()))
     }
@@ -186,6 +187,7 @@ impl DashboardView for App {
                 .bandwidth_limiter
                 .rate_bps()
                 .map(std::num::NonZeroU64::get),
+            low_disk_paused: self.low_disk_paused,
         }
     }
 
@@ -212,6 +214,8 @@ impl DashboardView for App {
                 DashboardActivityKind::Error
             } else if file.is_downloading() {
                 DashboardActivityKind::Downloading
+            } else if file.is_staged() {
+                DashboardActivityKind::Staged
             } else if file.is_queued() {
                 DashboardActivityKind::Queued
             } else {
@@ -314,6 +318,9 @@ impl App {
         };
         Some(InspectorSummary {
             is_package: true,
+            is_staged: package.status().is_staged(),
+            priority: Some(package.priority),
+            extraction_status: self.package_extraction_status.get(&package_id).cloned(),
             title: package.display_name.clone(),
             source_kind: source_kind_for_display(),
             source_url: redact_mega_url_keys(raw_url).into_owned(),
@@ -361,6 +368,16 @@ impl App {
         let dest = join_destination(base_dir, file.name());
         Some(InspectorSummary {
             is_package: false,
+            is_staged: match status {
+                DashboardFileStatusView::Staged => true,
+                DashboardFileStatusView::Queued
+                | DashboardFileStatusView::Downloading
+                | DashboardFileStatusView::Verifying
+                | DashboardFileStatusView::Complete
+                | DashboardFileStatusView::Error(_) => false,
+            },
+            priority: None,
+            extraction_status: None,
             title: file.name().to_owned(),
             source_kind: source_kind_for_display(),
             source_url: redact_mega_url_keys(raw_url).into_owned(),
@@ -467,10 +484,6 @@ impl DashboardView for DownloadDashboardState {
         &self.popup
     }
 
-    fn sort_label(&self) -> Option<&str> {
-        None
-    }
-
     fn sort_inline(&self) -> Option<(&str, &str)> {
         None
     }
@@ -504,9 +517,8 @@ impl DashboardView for DownloadDashboardState {
                 DashboardFileStatus::Verifying => DashboardActivityKind::Verifying,
                 DashboardFileStatus::Error { .. } => DashboardActivityKind::Error,
                 DashboardFileStatus::Downloading => DashboardActivityKind::Downloading,
-                DashboardFileStatus::Queued | DashboardFileStatus::Staged => {
-                    DashboardActivityKind::Queued
-                }
+                DashboardFileStatus::Queued => DashboardActivityKind::Queued,
+                DashboardFileStatus::Staged => DashboardActivityKind::Staged,
                 DashboardFileStatus::Complete => DashboardActivityKind::Complete,
             };
             counts.record(kind);
@@ -722,6 +734,9 @@ impl DownloadDashboardState {
         let active = package.status.is_downloading() || verifying;
         Some(InspectorSummary {
             is_package: true,
+            is_staged: package.status.is_staged(),
+            priority: Some(package.priority),
+            extraction_status: package.extraction_status.clone(),
             title: package.display_name.clone(),
             source_kind: package.source_kind,
             source_url: package.source_url.clone(),
@@ -758,6 +773,16 @@ impl DownloadDashboardState {
         );
         Some(InspectorSummary {
             is_package: false,
+            is_staged: match file.status {
+                DashboardFileStatus::Staged => true,
+                DashboardFileStatus::Queued
+                | DashboardFileStatus::Downloading
+                | DashboardFileStatus::Verifying
+                | DashboardFileStatus::Complete
+                | DashboardFileStatus::Error { .. } => false,
+            },
+            priority: None,
+            extraction_status: None,
             title: file.name.clone(),
             source_kind: file.source_kind,
             source_url: pkg_url.to_string(),

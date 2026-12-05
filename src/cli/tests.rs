@@ -628,3 +628,29 @@ fn parse_args_supports_rate_limit_disk_floor_and_duplicate_policy() {
     );
     assert!(!config.force_overwrite);
 }
+
+#[test]
+fn parse_args_validates_delete_archives_and_reads_password_file() {
+    let err = parse_args(["--delete-archives", "https://mega.nz/file/abc#def"].map(str::to_string))
+        .expect_err("--delete-archives without --extract should fail");
+    assert!(err.contains("--extract"), "err={err}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let pw_file = dir.path().join("passwords.txt");
+    std::fs::write(&pw_file, "first-secret\n\nsecond-secret\r\n").unwrap();
+
+    let parsed = parse_args([
+        "--extract".to_string(),
+        "--delete-archives".to_string(),
+        "--archive-password-file".to_string(),
+        pw_file.to_string_lossy().into_owned(),
+        "https://mega.nz/file/abc#def".to_string(),
+    ])
+    .expect("archive flags with password file should parse");
+    assert!(parsed.archive.extract);
+    assert!(parsed.archive.delete_after_extract);
+    assert_eq!(
+        parsed.archive.passwords,
+        vec!["first-secret".to_string(), "second-secret".to_string()]
+    );
+}

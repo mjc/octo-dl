@@ -30,7 +30,11 @@ impl VisibleFilter<'_> {
     const fn is_active(self) -> bool {
         match self.tab {
             FilterTab::All => !self.query.is_empty(),
-            FilterTab::Active | FilterTab::Queued | FilterTab::Done | FilterTab::Failed => true,
+            FilterTab::Active
+            | FilterTab::Queued
+            | FilterTab::Staged
+            | FilterTab::Done
+            | FilterTab::Failed => true,
         }
     }
 }
@@ -387,6 +391,7 @@ const fn core_file_filter_flags(file: &FileState) -> ItemFilterFlags {
         file.lifecycle.is_downloading() || file.lifecycle.is_verifying(),
         file.lifecycle.is_complete(),
         file.lifecycle.is_failed(),
+        file.lifecycle.is_staged(),
     )
 }
 
@@ -402,6 +407,7 @@ const fn visible_file_filter_flags(file: VisibleFileRef<'_>) -> ItemFilterFlags 
                     FileStatus::Queued | FileStatus::Downloading | FileStatus::Error(_) => false,
                 },
                 status.is_error(),
+                false,
             )
         }
     }

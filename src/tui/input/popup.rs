@@ -140,15 +140,80 @@ fn handle_config_input(app: &mut App, key: KeyEvent) {
             update_active_config_field(app, app.config.active_field, false);
         }
         KeyCode::Char(' ') => match app.config.active_field {
-            ConfigField::ForceOverwrite | ConfigField::CleanupOnError => {
+            ConfigField::DuplicatePolicy
+            | ConfigField::CleanupOnError
+            | ConfigField::MaxDownloadRate
+            | ConfigField::MinFreeBytes
+            | ConfigField::StartStaged
+            | ConfigField::AutoExtract
+            | ConfigField::DeleteAfterExtract => {
                 update_active_config_field(app, app.config.active_field, true);
             }
-            _ => {}
+            ConfigField::ChunksPerFile
+            | ConfigField::MegaChunksPerRequest
+            | ConfigField::ConcurrentFiles => {}
         },
         KeyCode::Enter | KeyCode::Esc => {
             app.popup = Popup::None;
         }
         _ => {}
+    }
+}
+
+const RATE_LIMIT_PRESETS_BPS: [u64; 8] = [
+    0,
+    1024 * 1024,
+    2 * 1024 * 1024,
+    5 * 1024 * 1024,
+    10 * 1024 * 1024,
+    25 * 1024 * 1024,
+    50 * 1024 * 1024,
+    100 * 1024 * 1024,
+];
+
+const MIN_FREE_PRESETS_BYTES: [u64; 8] = [
+    0,
+    512 * 1024 * 1024,
+    1024 * 1024 * 1024,
+    2 * 1024 * 1024 * 1024,
+    5 * 1024 * 1024 * 1024,
+    10 * 1024 * 1024 * 1024,
+    25 * 1024 * 1024 * 1024,
+    50 * 1024 * 1024 * 1024,
+];
+
+fn step_preset(current: u64, presets: &[u64], increment: bool) -> u64 {
+    if increment {
+        presets
+            .iter()
+            .copied()
+            .find(|&candidate| candidate > current)
+            .unwrap_or(presets[0])
+    } else {
+        presets
+            .iter()
+            .rev()
+            .copied()
+            .find(|&candidate| candidate < current)
+            .unwrap_or(presets[presets.len() - 1])
+    }
+}
+
+const fn step_duplicate_policy(
+    current: crate::config::DuplicatePolicy,
+    increment: bool,
+) -> crate::config::DuplicatePolicy {
+    use crate::config::DuplicatePolicy;
+    match (current, increment) {
+        (DuplicatePolicy::Skip, true) | (DuplicatePolicy::Overwrite, false) => {
+            DuplicatePolicy::Rename
+        }
+        (DuplicatePolicy::Rename, true) | (DuplicatePolicy::Skip, false) => {
+            DuplicatePolicy::Overwrite
+        }
+        (DuplicatePolicy::Overwrite, true) | (DuplicatePolicy::Rename, false) => {
+            DuplicatePolicy::Skip
+        }
     }
 }
 
@@ -164,8 +229,14 @@ fn update_active_config_field(app: &mut App, field: ConfigField, increment: bool
     let mut chunks_per_file = None;
     let mut mega_chunks_per_request = None;
     let mut concurrent_files = None;
-    let mut force_overwrite = None;
     let mut cleanup_on_error = None;
+    let mut duplicate_policy = None;
+    let mut min_free_bytes = None;
+    let mut max_download_bytes_per_sec = None;
+    let mut start_staged = None;
+    let mut auto_extract = None;
+    let mut delete_after_extract = None;
+
     match field {
         ConfigField::ChunksPerFile => {
             chunks_per_file = next_positive(app.config.config.chunks_per_file);
@@ -176,23 +247,56 @@ fn update_active_config_field(app: &mut App, field: ConfigField, increment: bool
         ConfigField::ConcurrentFiles => {
             concurrent_files = next_positive(app.config.config.concurrent_files);
         }
-        ConfigField::ForceOverwrite => {
-            force_overwrite = Some(!app.config.config.force_overwrite);
+        ConfigField::DuplicatePolicy => {
+            duplicate_policy = Some(step_duplicate_policy(
+                app.config.config.effective_duplicate_policy(),
+                increment,
+            ));
         }
         ConfigField::CleanupOnError => {
             cleanup_on_error = Some(!app.config.config.cleanup_on_error);
+        }
+        ConfigField::MaxDownloadRate => {
+            let current = app
+                .config
+                .config
+                .max_download_bytes_per_sec
+                .map_or(0, std::num::NonZeroU64::get);
+            let next = step_preset(current, &RATE_LIMIT_PRESETS_BPS, increment);
+            max_download_bytes_per_sec = Some(crate::download::RateLimitOverride::from_option(
+                std::num::NonZeroU64::new(next),
+            ));
+        }
+        ConfigField::MinFreeBytes => {
+            let next = step_preset(
+                app.config.config.min_free_bytes,
+                &MIN_FREE_PRESETS_BYTES,
+                increment,
+            );
+            min_free_bytes = Some(next);
+        }
+        ConfigField::StartStaged => {
+            start_staged = Some(!app.config.config.start_staged);
+        }
+        ConfigField::AutoExtract => {
+            auto_extract = Some(!app.archive_config.auto_extract);
+        }
+        ConfigField::DeleteAfterExtract => {
+            delete_after_extract = Some(!app.archive_config.delete_after_extract);
         }
     }
     app.handle_ui_action(UiAction::UpdateConfig {
         chunks_per_file,
         mega_chunks_per_request,
         concurrent_files,
-        force_overwrite,
+        force_overwrite: None,
         cleanup_on_error,
-        duplicate_policy: None,
-        min_free_bytes: None,
-        max_download_bytes_per_sec: None,
-        start_staged: None,
+        duplicate_policy,
+        min_free_bytes,
+        max_download_bytes_per_sec,
+        start_staged,
+        auto_extract,
+        delete_after_extract,
     });
 }
 

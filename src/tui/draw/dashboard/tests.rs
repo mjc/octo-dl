@@ -350,6 +350,7 @@ fn wide_and_narrow_dashboards_render_tabs_headers_and_source_badges() {
             all: 1,
             active: 1,
             queued: 0,
+            staged: 0,
             done: 0,
             failed: 0,
         },
@@ -451,4 +452,70 @@ fn wide_inspector_drawer_and_narrow_inspector_popup_render_details_and_help() {
     let help = render_app(&mut app, 80, 24);
     assert!(help.contains("Toggle inspector drawer"));
     assert!(help.contains("Status filter tabs"));
+    assert!(help.contains("Start selected staged"));
+    assert!(help.contains("Cycle selected package priority"));
+}
+
+#[test]
+fn staged_package_renders_staged_state_low_disk_badge_and_inspector_metadata() {
+    use crate::core::{CoreEvent, PackagePriority, ResolvedFile, ResolvedPackage};
+    use crate::test_support::package_id;
+
+    let (tx, _rx) = crate::tui::event::DownloadEventSender::channel();
+    let mut app = crate::tui::app::App::new(9723, tx, true);
+    let pid = package_id("pkg-staged", "https://mega.nz/folder/staged#secretkey");
+    app.apply_core_event(CoreEvent::PackageResolved {
+        package: ResolvedPackage {
+            id: pid,
+            source_url: "https://mega.nz/folder/staged#secretkey".into(),
+            key: crate::core::PackageKey::new("https://mega.nz/folder/staged#secretkey"),
+            display_name: "Staged Bundle".into(),
+            files: vec![ResolvedFile {
+                file_id: "bundle.7z".into(),
+                path: "bundle.7z".into(),
+                size: 4096,
+            }],
+        },
+    });
+    app.apply_core_event(CoreEvent::FileStaged {
+        file_id: "bundle.7z".into(),
+        accounting: crate::core::FileAccounting::CurrentRun,
+    });
+    app.apply_core_event(CoreEvent::PackagePriorityUpdated {
+        package_id: pid,
+        priority: PackagePriority::High,
+    });
+    app.package_extraction_status
+        .insert(pid, "extracted 1 archive(s)".into());
+    app.low_disk_paused = true;
+    app.disk_available_bytes = Some(128 * 1024 * 1024);
+    app.paused = true;
+    app.inspector_open = true;
+
+    let backend = TestBackend::new(120, 30);
+    let mut terminal = Terminal::new(backend).expect("terminal should initialize");
+    terminal
+        .draw(|frame| super::super::draw(frame, &mut app))
+        .expect("draw should succeed");
+    let rendered: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect();
+
+    assert!(rendered.contains("staged (S)"), "rendered={rendered}");
+    assert!(rendered.contains("1 staged"), "rendered={rendered}");
+    assert!(rendered.contains("6 Staged 1"), "rendered={rendered}");
+    assert!(rendered.contains("LOW DISK"), "rendered={rendered}");
+    assert!(rendered.contains("Prio: HIGH"), "rendered={rendered}");
+    assert!(
+        rendered.contains("[Press S to start]"),
+        "rendered={rendered}"
+    );
+    assert!(
+        rendered.contains("Extract: extracted 1 archive(s)"),
+        "rendered={rendered}"
+    );
 }

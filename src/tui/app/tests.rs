@@ -196,6 +196,8 @@ fn config_update_is_explicitly_next_run_and_survives_core_events() {
         min_free_bytes: None,
         max_download_bytes_per_sec: None,
         start_staged: None,
+        auto_extract: None,
+        delete_after_extract: None,
     });
 
     let expected = crate::DownloadConfig {
@@ -214,7 +216,7 @@ fn config_update_is_explicitly_next_run_and_survives_core_events() {
     assert_eq!(app.core_state.session_meta.config, expected);
     assert_eq!(
         app.status(),
-        "Configuration saved; applies to the next download task (current downloads unchanged)"
+        "Configuration saved; concurrency changes apply to the next download task"
     );
 
     app.retry_pending_requests();
@@ -247,6 +249,8 @@ fn config_update_persists_accepted_values_to_service_config() {
         min_free_bytes: None,
         max_download_bytes_per_sec: None,
         start_staged: None,
+        auto_extract: None,
+        delete_after_extract: None,
     });
 
     let saved = crate::ServiceConfig::load(&config_path).expect("config should be saved");
@@ -350,8 +354,13 @@ fn config_field_labels() {
         "MEGA chunks/request"
     );
     assert_eq!(ConfigField::ConcurrentFiles.label(), "Concurrent files");
-    assert_eq!(ConfigField::ForceOverwrite.label(), "Force overwrite");
+    assert_eq!(ConfigField::DuplicatePolicy.label(), "Duplicate policy");
     assert_eq!(ConfigField::CleanupOnError.label(), "Cleanup on error");
+    assert_eq!(ConfigField::MaxDownloadRate.label(), "Speed cap");
+    assert_eq!(ConfigField::MinFreeBytes.label(), "Min free disk");
+    assert_eq!(ConfigField::StartStaged.label(), "Start staged");
+    assert_eq!(ConfigField::AutoExtract.label(), "Auto-extract");
+    assert_eq!(ConfigField::DeleteAfterExtract.label(), "Delete archives");
 }
 
 #[test]

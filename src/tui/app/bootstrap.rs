@@ -157,6 +157,7 @@ impl App {
             archive_passwords: std::sync::Arc::new(Vec::new()),
             hook_runner: None,
             notified_package_outcomes: rustc_hash::FxHashMap::default(),
+            package_extraction_status: rustc_hash::FxHashMap::default(),
             bandwidth_limiter: std::sync::Arc::new(crate::download::BandwidthLimiter::new(None)),
             disk_available_bytes: None,
             low_disk_paused: false,
@@ -701,6 +702,8 @@ impl App {
         service_config.api.port = self.api.configured_port();
         service_config.api.api_key.clone_from(&self.api_key);
         service_config.download = self.config.config.clone();
+        service_config.archives.auto_extract = self.archive_config.auto_extract;
+        service_config.archives.delete_after_extract = self.archive_config.delete_after_extract;
         service_config.save(config_path)
     }
 }

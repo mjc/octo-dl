@@ -237,6 +237,9 @@ fn draw_attached_dashboard(
                             app.list_state.selected(),
                         );
                     }
+                    AttachedMode::Help => {
+                        super::draw::draw_help_popup(frame);
+                    }
                     AttachedMode::Browsing => {}
                 }
             } else {
@@ -258,9 +261,10 @@ fn draw_attached_dashboard(
 const fn matches_browsing_mode(mode: &AttachedMode) -> bool {
     match mode {
         AttachedMode::Browsing => true,
-        AttachedMode::AddingUrls(_) | AttachedMode::Confirming(_) | AttachedMode::Inspector => {
-            false
-        }
+        AttachedMode::AddingUrls(_)
+        | AttachedMode::Confirming(_)
+        | AttachedMode::Inspector
+        | AttachedMode::Help => false,
     }
 }
 
@@ -620,6 +624,12 @@ fn handle_attached_key(
             handle_attached_inspector_key(app, key);
             return;
         }
+        AttachedMode::Help => {
+            if key.code == KeyCode::Esc || key.code == KeyCode::Char('?') {
+                app.mode = AttachedMode::Browsing;
+            }
+            return;
+        }
         AttachedMode::Browsing => {}
     }
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
@@ -677,10 +687,13 @@ fn handle_attached_browsing_key(
             app.filter.editing = true;
             app.filter.input.handle(tui_input::InputRequest::GoToEnd);
         }
-        KeyCode::Char(digit @ '1'..='5') => {
+        KeyCode::Char(digit @ '1'..='6') => {
             if let Some(tab) = FilterTab::from_digit(digit) {
                 app.apply_filter_preserving_selection(|filter| filter.tab = tab);
             }
+        }
+        KeyCode::Char('?') => {
+            app.mode = AttachedMode::Help;
         }
         KeyCode::Char('i') => {
             if app.terminal_area.width <= NARROW_WIDTH_THRESHOLD {
@@ -711,7 +724,7 @@ fn handle_attached_browsing_key(
             input.handle(tui_input::InputRequest::GoToEnd);
             app.mode = AttachedMode::AddingUrls(input);
         }
-        KeyCode::Char('c') => toggle_attached_overwrite(remote_actions, app),
+        KeyCode::Char('c') => cycle_attached_duplicate_policy(remote_actions, app),
         KeyCode::Char('d') | KeyCode::Delete => {
             open_attached_confirmation(app, AttachedConfirmationKind::Delete);
         }
@@ -971,30 +984,30 @@ fn cycle_attached_priority(remote_actions: &mut RemoteActionTarget, app: &mut At
     );
 }
 
-fn toggle_attached_overwrite(remote_actions: &mut RemoteActionTarget, app: &mut AttachedDashboard) {
+fn cycle_attached_duplicate_policy(
+    remote_actions: &mut RemoteActionTarget,
+    app: &mut AttachedDashboard,
+) {
     let Some(state) = app.state.as_ref() else {
         set_attached_status(app, "Not connected to dashboard".to_string());
         return;
     };
-    let force_overwrite = !state.config.force_overwrite;
+    let next_policy = match state.config.effective_duplicate_policy() {
+        crate::config::DuplicatePolicy::Skip => crate::config::DuplicatePolicy::Rename,
+        crate::config::DuplicatePolicy::Rename => crate::config::DuplicatePolicy::Overwrite,
+        crate::config::DuplicatePolicy::Overwrite => crate::config::DuplicatePolicy::Skip,
+    };
+    let (wire_value, label) = match next_policy {
+        crate::config::DuplicatePolicy::Skip => ("skip", "Skip"),
+        crate::config::DuplicatePolicy::Rename => ("rename", "Rename"),
+        crate::config::DuplicatePolicy::Overwrite => ("overwrite", "Overwrite"),
+    };
     remote_actions.spawn_post(
         "config",
-        Some(serde_json::json!({ "force_overwrite": force_overwrite })),
-        Some(format!(
-            "Saving overwrite {}",
-            if force_overwrite { "on" } else { "off" }
-        )),
+        Some(serde_json::json!({ "duplicate_policy": wire_value })),
+        Some(format!("Saving duplicate policy {label}")),
         "Configuration update failed".into(),
-        move |_response| async move {
-            format!(
-                "Overwrite {}",
-                if force_overwrite {
-                    "enabled"
-                } else {
-                    "disabled"
-                }
-            )
-        },
+        move |_response| async move { format!("Duplicate policy: {label}") },
         app,
     );
 }
@@ -1695,5 +1708,14 @@ mod tests {
         let narrow_text = render_text(&mut dashboard, 80, 24);
         assert!(narrow_text.contains("Inspector (Tab: switch"));
         let _tiny = render_text(&mut dashboard, 20, 16);
+
+        // Close inspector, switch to Staged tab (6), and toggle Help popup (?)
+        press(&mut dashboard, KeyCode::Esc);
+        press(&mut dashboard, KeyCode::Char('6'));
+        assert_eq!(dashboard.filter.tab, FilterTab::Staged);
+        press(&mut dashboard, KeyCode::Char('?'));
+        assert!(matches!(dashboard.mode, AttachedMode::Help));
+        press(&mut dashboard, KeyCode::Char('?'));
+        assert!(matches!(dashboard.mode, AttachedMode::Browsing));
     }
 }

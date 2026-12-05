@@ -14,7 +14,7 @@ use self::dashboard::{
     render_app_file_row, render_byte_label, render_package_name, render_truncated_text, text_width,
 };
 use self::dashboard::{draw_inspector_popup, truncate_end};
-pub(super) use self::popup::{draw_add_download_popup, draw_confirm_dialog};
+pub(super) use self::popup::{draw_add_download_popup, draw_confirm_dialog, draw_help_popup};
 use super::app::{App, Popup};
 #[cfg(test)]
 use super::dashboard::DashboardChrome;
@@ -1222,6 +1222,7 @@ mod tests {
                 api_port: Some(9723),
                 disk_available_bytes: None,
                 effective_rate_limit: None,
+                low_disk_paused: false,
             },
             config: crate::DownloadConfig::default(),
             download_dir: String::new(),

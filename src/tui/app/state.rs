@@ -155,6 +155,13 @@ impl<'a> VisibleFileRef<'a> {
         }
     }
 
+    pub(crate) const fn is_staged(&self) -> bool {
+        match self {
+            Self::Core(file) => file.lifecycle.is_staged(),
+            Self::Overlay(_) => false,
+        }
+    }
+
     pub(crate) const fn is_error(&self) -> bool {
         match self {
             Self::Core(file) => match file.lifecycle {

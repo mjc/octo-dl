@@ -122,6 +122,8 @@ struct UrlRequest {
 struct ParseRequest {
     page: String,
     fallback: String,
+    #[serde(default)]
+    staged: bool,
 }
 
 #[derive(Serialize)]
@@ -208,6 +210,10 @@ struct ConfigUpdateRequest {
     max_download_bytes_per_sec: Option<u64>,
     #[serde(default)]
     start_staged: Option<bool>,
+    #[serde(default)]
+    auto_extract: Option<bool>,
+    #[serde(default)]
+    delete_after_extract: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -252,7 +258,7 @@ async fn api_parse_page(
     dispatch_and_respond_urls(
         &state,
         helpers::extract_urls_from_parse_payload(&payload.page, &payload.fallback),
-        false,
+        payload.staged,
     )
 }
 
@@ -460,6 +466,8 @@ async fn api_config(
                 crate::download::RateLimitOverride::from_option(std::num::NonZeroU64::new(bytes))
             }),
             start_staged: payload.start_staged,
+            auto_extract: payload.auto_extract,
+            delete_after_extract: payload.delete_after_extract,
         },
     )
 }

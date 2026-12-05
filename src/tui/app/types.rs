@@ -371,17 +371,27 @@ pub enum ConfigField {
     ChunksPerFile,
     MegaChunksPerRequest,
     ConcurrentFiles,
-    ForceOverwrite,
+    DuplicatePolicy,
     CleanupOnError,
+    MaxDownloadRate,
+    MinFreeBytes,
+    StartStaged,
+    AutoExtract,
+    DeleteAfterExtract,
 }
 
 impl ConfigField {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 10] = [
         Self::ChunksPerFile,
         Self::MegaChunksPerRequest,
         Self::ConcurrentFiles,
-        Self::ForceOverwrite,
+        Self::DuplicatePolicy,
         Self::CleanupOnError,
+        Self::MaxDownloadRate,
+        Self::MinFreeBytes,
+        Self::StartStaged,
+        Self::AutoExtract,
+        Self::DeleteAfterExtract,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -389,8 +399,13 @@ impl ConfigField {
             Self::ChunksPerFile => "Chunks per file",
             Self::MegaChunksPerRequest => "MEGA chunks/request",
             Self::ConcurrentFiles => "Concurrent files",
-            Self::ForceOverwrite => "Force overwrite",
+            Self::DuplicatePolicy => "Duplicate policy",
             Self::CleanupOnError => "Cleanup on error",
+            Self::MaxDownloadRate => "Speed cap",
+            Self::MinFreeBytes => "Min free disk",
+            Self::StartStaged => "Start staged",
+            Self::AutoExtract => "Auto-extract",
+            Self::DeleteAfterExtract => "Delete archives",
         }
     }
 
@@ -398,19 +413,29 @@ impl ConfigField {
         match self {
             Self::ChunksPerFile => Self::MegaChunksPerRequest,
             Self::MegaChunksPerRequest => Self::ConcurrentFiles,
-            Self::ConcurrentFiles => Self::ForceOverwrite,
-            Self::ForceOverwrite => Self::CleanupOnError,
-            Self::CleanupOnError => Self::ChunksPerFile,
+            Self::ConcurrentFiles => Self::DuplicatePolicy,
+            Self::DuplicatePolicy => Self::CleanupOnError,
+            Self::CleanupOnError => Self::MaxDownloadRate,
+            Self::MaxDownloadRate => Self::MinFreeBytes,
+            Self::MinFreeBytes => Self::StartStaged,
+            Self::StartStaged => Self::AutoExtract,
+            Self::AutoExtract => Self::DeleteAfterExtract,
+            Self::DeleteAfterExtract => Self::ChunksPerFile,
         }
     }
 
     pub const fn previous(self) -> Self {
         match self {
-            Self::ChunksPerFile => Self::CleanupOnError,
+            Self::ChunksPerFile => Self::DeleteAfterExtract,
             Self::MegaChunksPerRequest => Self::ChunksPerFile,
             Self::ConcurrentFiles => Self::MegaChunksPerRequest,
-            Self::ForceOverwrite => Self::ConcurrentFiles,
-            Self::CleanupOnError => Self::ForceOverwrite,
+            Self::DuplicatePolicy => Self::ConcurrentFiles,
+            Self::CleanupOnError => Self::DuplicatePolicy,
+            Self::MaxDownloadRate => Self::CleanupOnError,
+            Self::MinFreeBytes => Self::MaxDownloadRate,
+            Self::StartStaged => Self::MinFreeBytes,
+            Self::AutoExtract => Self::StartStaged,
+            Self::DeleteAfterExtract => Self::AutoExtract,
         }
     }
 }
@@ -566,6 +591,7 @@ impl FilterState {
             crate::tui::dashboard::FilterTab::All => !self.input.value().is_empty(),
             crate::tui::dashboard::FilterTab::Active
             | crate::tui::dashboard::FilterTab::Queued
+            | crate::tui::dashboard::FilterTab::Staged
             | crate::tui::dashboard::FilterTab::Done
             | crate::tui::dashboard::FilterTab::Failed => true,
         }
@@ -739,6 +765,8 @@ pub enum UiAction {
         min_free_bytes: Option<u64>,
         max_download_bytes_per_sec: Option<crate::download::RateLimitOverride>,
         start_staged: Option<bool>,
+        auto_extract: Option<bool>,
+        delete_after_extract: Option<bool>,
     },
 }
 
@@ -781,6 +809,8 @@ impl std::fmt::Debug for UiAction {
                 min_free_bytes,
                 max_download_bytes_per_sec,
                 start_staged,
+                auto_extract,
+                delete_after_extract,
             } => formatter
                 .debug_struct("UpdateConfig")
                 .field("chunks_per_file", chunks_per_file)
@@ -792,6 +822,8 @@ impl std::fmt::Debug for UiAction {
                 .field("min_free_bytes", min_free_bytes)
                 .field("max_download_bytes_per_sec", max_download_bytes_per_sec)
                 .field("start_staged", start_staged)
+                .field("auto_extract", auto_extract)
+                .field("delete_after_extract", delete_after_extract)
                 .finish(),
         }
     }

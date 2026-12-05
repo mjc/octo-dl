@@ -181,6 +181,7 @@ const fn tab_style(tab: FilterTab, active: bool) -> Style {
         FilterTab::Queued => Color::Gray,
         FilterTab::Done => Color::Green,
         FilterTab::Failed => Color::Red,
+        FilterTab::Staged => Color::Magenta,
     };
     Style::new().fg(color).add_modifier(Modifier::BOLD)
 }
@@ -502,6 +503,8 @@ pub(super) fn render_package_row(
         Color::Cyan
     } else if package.status.is_failed() {
         Color::Red
+    } else if package.status.is_staged() {
+        Color::Magenta
     } else if package.status == PackageStatus::Complete
         || (package.present_files > 0 && package.completed_files == package.present_files)
     {
@@ -864,6 +867,15 @@ fn format_package_state(package: &DashboardPackageView<'_>, narrow: bool) -> Str
             "failed (e)".to_string()
         };
     }
+    if package.status.is_staged() {
+        return if narrow {
+            "staged".to_string()
+        } else if package.present_files > 1 {
+            format!("{} staged (S)", package.present_files)
+        } else {
+            "staged (S)".to_string()
+        };
+    }
     if package.status == PackageStatus::Complete
         || (package.present_files > 0 && package.completed_files == package.present_files)
     {
@@ -892,7 +904,13 @@ fn format_file_state(file: &DashboardFileView<'_>, narrow: bool) -> String {
             }
         }
         DashboardFileStatusView::Queued => "queued".to_string(),
-        DashboardFileStatusView::Staged => "staged".to_string(),
+        DashboardFileStatusView::Staged => {
+            if narrow {
+                "staged".to_string()
+            } else {
+                "staged (S)".to_string()
+            }
+        }
         DashboardFileStatusView::Complete => "done".to_string(),
         DashboardFileStatusView::Error(message) => {
             if narrow || message.is_empty() {

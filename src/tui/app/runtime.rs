@@ -576,6 +576,17 @@ impl App {
                 log::info!("Status: {}", crate::url::redact_mega_url_keys(&message));
                 self.set_status(message);
             }
+            #[cfg(feature = "archives")]
+            DownloadEvent::PackageExtractOutcome {
+                package_id,
+                summary,
+            } => {
+                log::info!("Extraction ({package_id}): {summary}");
+                self.package_extraction_status
+                    .insert(package_id, summary.clone());
+                self.set_alert_status(summary);
+                self.invalidate_visible_rows_cache();
+            }
             DownloadEvent::ProgressWakeup => {
                 // The wakeup shares the channel with lifecycle events. Drain
                 // coalesced deltas only after the receiver has processed all

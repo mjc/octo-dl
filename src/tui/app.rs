@@ -143,6 +143,7 @@ pub(super) struct App {
     // Post-download hooks and webhook notifications
     pub(super) hook_runner: Option<std::sync::Arc<crate::hooks::HookRunner>>,
     pub(super) notified_package_outcomes: FxHashMap<PackageId, crate::core::PackageStatus>,
+    pub(super) package_extraction_status: FxHashMap<PackageId, String>,
     // Bandwidth & disk space runtime controls
     pub(super) bandwidth_limiter: std::sync::Arc<crate::download::BandwidthLimiter>,
     pub(super) disk_available_bytes: Option<u64>,

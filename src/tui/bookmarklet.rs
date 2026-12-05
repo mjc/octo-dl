@@ -8,6 +8,11 @@ pub fn bookmarklet_html(
     requires_api_key: bool,
 ) -> String {
     let href = html_escape_attr(&bookmarklet_href(fallback_origin, requires_api_key));
+    let staged_href = html_escape_attr(&bookmarklet_href_with_stage(
+        fallback_origin,
+        requires_api_key,
+        true,
+    ));
     let fallback_host = html_escape_text(fallback_host);
     let auth_note = if requires_api_key {
         "\n<p>API authentication is enabled; clicking the bookmarklet will prompt for your API key.</p>"
@@ -42,7 +47,12 @@ pub fn bookmarklet_html(
     html.push_str(&href);
     html.push_str(
         r#"">Send to octo-dl</a>
-<p>Click it on any page to send the page HTML (with selected text as fallback) to octo-dl for download.</p>"#,
+<a class="bookmarklet" href=""#,
+    );
+    html.push_str(&staged_href);
+    html.push_str(
+        r#"">Stage in octo-dl</a>
+<p>Click <strong>Send to octo-dl</strong> to download immediately, or <strong>Stage in octo-dl</strong> to send links into the Link Grabber staging queue.</p>"#,
     );
     html.push_str(auth_note);
     html.push_str(
@@ -59,18 +69,30 @@ pub fn bookmarklet_html(
 }
 
 fn bookmarklet_href(fallback_origin: &str, requires_api_key: bool) -> String {
+    bookmarklet_href_with_stage(fallback_origin, requires_api_key, false)
+}
+
+fn bookmarklet_href_with_stage(
+    fallback_origin: &str,
+    requires_api_key: bool,
+    staged: bool,
+) -> String {
     let auth_prompt = if requires_api_key {
         "var key=window.prompt('Enter octo-dl API key');if(!key){return;}headers['x-api-key']=key;"
     } else {
         ""
     };
-    // Browsers URL-decode javascript: URIs before executing JS; encode `%` so
-    // literal `%22` sequences in an origin string cannot break out of `var h=...`.
     let origin_js = serde_json::to_string(fallback_origin)
         .unwrap_or_else(|_| "\"\"".to_string())
         .replace('%', "%25");
+    let body_expr = if staged {
+        "JSON.stringify({page:page,fallback:selected,staged:true})"
+    } else {
+        "JSON.stringify({page:page,fallback:selected})"
+    };
+    let verb = if staged { "Staged " } else { "Sent " };
     format!(
-        "javascript:void(function(){{var page=document.documentElement.outerHTML;var selected=window.getSelection().toString();var h={origin_js};var headers={{'Content-Type':'application/json'}};{auth_prompt}fetch(h+'/api/parse',{{method:'POST',headers:headers,body:JSON.stringify({{page:page,fallback:selected}})}}).then(function(r){{if(!r.ok){{return r.text().then(function(t){{throw new Error('HTTP '+r.status+(t?': '+t:''))}})}}return r.json()}}).then(function(d){{if(d.count>0){{alert('Sent '+d.count+' URL(s) to octo-dl')}}else{{alert('No URLs found on this page')}}}}).catch(function(e){{alert('Error: '+e)}})}})()"
+        "javascript:void(function(){{var page=document.documentElement.outerHTML;var selected=window.getSelection().toString();var h={origin_js};var headers={{'Content-Type':'application/json'}};{auth_prompt}fetch(h+'/api/parse',{{method:'POST',headers:headers,body:{body_expr}}}).then(function(r){{if(!r.ok){{return r.text().then(function(t){{throw new Error('HTTP '+r.status+(t?': '+t:''))}})}}return r.json()}}).then(function(d){{if(d.count>0){{alert('{verb}'+d.count+' URL(s) to octo-dl')}}else{{alert('No URLs found on this page')}}}}).catch(function(e){{alert('Error: '+e)}})}})()"
     )
 }
 
@@ -125,6 +147,9 @@ mod tests {
         let html = bookmarklet_html("https://proxy.host", "proxy.host", true);
         assert!(html.contains("proxy.host"));
         assert!(html.contains("bookmarklet"));
+        assert!(html.contains("Send to octo-dl"));
+        assert!(html.contains("Stage in octo-dl"));
+        assert!(html.contains("staged:true"));
         assert!(html.contains("window.prompt"));
         assert!(html.contains("x-api-key"));
         assert!(html.contains("https://proxy.host"));

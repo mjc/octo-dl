@@ -1899,3 +1899,54 @@ fn inspector_key_toggles_drawer_wide_and_popup_narrow_and_tab_cycles() {
     handle_input(&mut app, key(KeyCode::Esc));
     assert_eq!(app.popup, Popup::None);
 }
+
+#[test]
+fn config_modal_steps_duplicate_policy_rate_cap_min_free_staged_and_archives() {
+    let mut app = app_with_files(1);
+    handle_input(&mut app, key(KeyCode::Char('c')));
+    assert_eq!(app.popup, Popup::Config);
+
+    // Move to DuplicatePolicy and step Skip -> Rename -> Overwrite
+    app.config.active_field = super::super::app::ConfigField::DuplicatePolicy;
+    handle_input(&mut app, key(KeyCode::Char(' ')));
+    assert_eq!(
+        app.config.config.effective_duplicate_policy(),
+        crate::config::DuplicatePolicy::Rename
+    );
+    handle_input(&mut app, key(KeyCode::Char('+')));
+    assert_eq!(
+        app.config.config.effective_duplicate_policy(),
+        crate::config::DuplicatePolicy::Overwrite
+    );
+
+    // Speed cap: Unlimited -> 1 MiB/s
+    app.config.active_field = super::super::app::ConfigField::MaxDownloadRate;
+    handle_input(&mut app, key(KeyCode::Char('+')));
+    assert_eq!(
+        app.config.config.max_download_bytes_per_sec,
+        std::num::NonZeroU64::new(1024 * 1024)
+    );
+
+    // Min free disk: 0 -> 512 MiB
+    app.config.active_field = super::super::app::ConfigField::MinFreeBytes;
+    handle_input(&mut app, key(KeyCode::Char('+')));
+    assert_eq!(app.config.config.min_free_bytes, 512 * 1024 * 1024);
+
+    // Start staged + Auto-extract + Delete archives toggles
+    app.config.active_field = super::super::app::ConfigField::StartStaged;
+    handle_input(&mut app, key(KeyCode::Char(' ')));
+    assert!(app.config.config.start_staged);
+
+    app.config.active_field = super::super::app::ConfigField::AutoExtract;
+    handle_input(&mut app, key(KeyCode::Char(' ')));
+    assert!(app.archive_config.auto_extract);
+
+    app.config.active_field = super::super::app::ConfigField::DeleteAfterExtract;
+    handle_input(&mut app, key(KeyCode::Char(' ')));
+    assert!(app.archive_config.delete_after_extract);
+
+    // Filter tab 6 selects Staged
+    handle_input(&mut app, key(KeyCode::Esc));
+    handle_input(&mut app, key(KeyCode::Char('6')));
+    assert_eq!(app.filter.tab, super::super::dashboard::FilterTab::Staged);
+}

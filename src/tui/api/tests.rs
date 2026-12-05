@@ -930,6 +930,7 @@ async fn parse_api_extracts_url_from_syntax_highlighted_code_html() {
                 r"<pre><code><span>https://mega.nz/</span><span>file/abc123#key</span></code></pre>"
                     .to_string(),
             fallback: String::new(),
+            staged: false,
         }),
     )
     .await
@@ -962,6 +963,7 @@ async fn parse_api_keeps_highlighted_links_when_page_also_has_raw_links() {
             )
             .to_string(),
             fallback: String::new(),
+            staged: false,
         }),
     )
     .await
@@ -993,6 +995,7 @@ async fn parse_api_preserves_block_boundaries_between_links_and_text() {
             axum::Json(ParseRequest {
                 page: page.to_string(),
                 fallback: String::new(),
+                staged: false,
             }),
         )
         .await
@@ -1020,6 +1023,7 @@ async fn parse_api_keeps_adjacent_link_blocks_separate() {
             )
             .to_string(),
             fallback: String::new(),
+            staged: false,
         }),
     )
     .await
@@ -1053,6 +1057,7 @@ https://mega.nz/folder/second#second-key
 </code></pre>"
                 .to_string(),
             fallback: String::new(),
+            staged: false,
         }),
     )
     .await
@@ -1085,6 +1090,7 @@ async fn parse_api_extracts_code_url_with_numeric_html_entities() {
             page: r"<pre><code>https&#58;&#47;&#47;mega.nz&#47;folder&#47;abc123&#35;key456</code></pre>"
                 .to_string(),
             fallback: String::new(),
+            staged: false,
         }),
     )
     .await

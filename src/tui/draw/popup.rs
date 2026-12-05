@@ -87,23 +87,25 @@ pub(super) fn draw_login_popup(frame: &mut ratatui::Frame, app: &App) {
     frame.render_widget(help, chunks[4]);
 }
 
-pub(super) fn draw_help_popup(frame: &mut ratatui::Frame) {
-    let area = centered_rect(72, 20, frame.area());
+pub(in crate::tui) fn draw_help_popup(frame: &mut ratatui::Frame) {
+    let area = centered_rect(76, 23, frame.area());
     frame.render_widget(Clear, area);
     let help = Paragraph::new(vec![
-        Line::from("a / paste   Add URL(s)"),
+        Line::from("a / paste   Add URL(s) or .dlc path (Ctrl+S: stage, Ctrl+P: paused)"),
         Line::from("/           Incremental search filter"),
-        Line::from("1-5         Status filter tabs (All / Active / Queued / Done / Failed)"),
+        Line::from("1-6         Status filter tabs (All/Active/Queued/Done/Failed/Staged)"),
         Line::from("Esc         Clear active filter or close drawer / modal"),
         Line::from("↑ / ↓       Move selection (also j / k, PgUp / PgDn, g / G)"),
         Line::from("Enter/←/→   Expand or collapse package files"),
         Line::from("Space / p   Pause or resume downloads"),
+        Line::from("S           Start selected staged file or package"),
+        Line::from("P           Cycle selected package priority (Normal / High / Low)"),
         Line::from("i           Toggle inspector drawer (Tab switches tabs)"),
         Line::from("+ / -       Move item earlier or later in queue"),
         Line::from("d / D       Delete / delete immediately"),
         Line::from("r / R       Retry failed / reset progress"),
         Line::from("Alt+r       Verify completed/partial selection"),
-        Line::from("s / c       Sort order / Config"),
+        Line::from("s / c       Sort order / Config (attached: cycle duplicate policy)"),
         Line::from("e           Full scrollable error details"),
         Line::from("?           Toggle this help"),
         Line::from("q / Ctrl+c  Quit"),
@@ -165,7 +167,7 @@ pub(in crate::tui) fn draw_add_download_popup(
         .split(inner);
 
     frame.render_widget(
-        Paragraph::new(" URL(s) — MEGA file or folder links")
+        Paragraph::new(" URL(s) or .dlc path — MEGA links / containers")
             .style(Style::default().fg(Color::Gray)),
         chunks[0],
     );
@@ -187,19 +189,30 @@ pub(in crate::tui) fn draw_add_download_popup(
         frame.set_cursor_position(Position::new(input_inner.x + cursor_col, input_inner.y));
     }
 
-    let valid_count = extract_urls(value.trim())
-        .into_iter()
-        .filter(|candidate| DownloadSource::parse(candidate).is_ok())
-        .count();
+    let mut mega_count = 0usize;
+    let mut dlc_count = 0usize;
+    for candidate in extract_urls(value.trim()) {
+        match DownloadSource::parse(&candidate) {
+            Ok(DownloadSource::Mega(_)) => mega_count += 1,
+            Ok(DownloadSource::Dlc(_)) => dlc_count += 1,
+            Err(_) => {}
+        }
+    }
+    let valid_count = mega_count + dlc_count;
     let detect_line = if value.trim().is_empty() {
         Line::from(Span::styled(
-            " Source: waiting for MEGA URL or paste",
+            " Source: waiting for MEGA URL, .dlc path, or paste",
             Style::default().fg(Color::DarkGray),
         ))
     } else if valid_count > 0 {
+        let badge = match (mega_count > 0, dlc_count > 0) {
+            (true, true) => "[MEGA + DLC] ",
+            (false, true) => "[DLC] ",
+            (true | false, false) => "[MEGA] ",
+        };
         Line::from(vec![
             Span::styled(" Detected: ", Style::default().fg(Color::DarkGray)),
-            Span::styled("[MEGA] ", Style::default().fg(Color::Cyan)),
+            Span::styled(badge, Style::default().fg(Color::Cyan)),
             Span::styled(
                 format!(
                     "{valid_count} valid target{}",
@@ -210,7 +223,7 @@ pub(in crate::tui) fn draw_add_download_popup(
         ])
     } else {
         Line::from(Span::styled(
-            " Source: no valid MEGA URLs detected yet",
+            " Source: no valid MEGA URLs or .dlc paths detected yet",
             Style::default().fg(Color::Yellow),
         ))
     };
@@ -228,7 +241,7 @@ pub(in crate::tui) fn draw_add_download_popup(
     );
 
     let hint = truncate_end(
-        " Enter: add   Ctrl+P: add paused   Esc: cancel",
+        " Enter: add   Ctrl+S: stage   Ctrl+P: add paused   Esc: cancel",
         usize::from(chunks[4].width),
     );
     frame.render_widget(
@@ -242,7 +255,7 @@ fn mask_password(value: &str) -> String {
 }
 
 pub(super) fn draw_config_popup(frame: &mut ratatui::Frame, app: &App) {
-    let area = centered_rect(60, 20, frame.area());
+    let area = centered_rect(64, 18, frame.area());
     frame.render_widget(Clear, area);
 
     let block = Block::default()
@@ -254,7 +267,7 @@ pub(super) fn draw_config_popup(frame: &mut ratatui::Frame, app: &App) {
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(4), Constraint::Length(3)])
+        .constraints([Constraint::Min(6), Constraint::Length(3)])
         .split(inner);
 
     let rows = ConfigField::ALL.iter().map(|field| {
@@ -275,16 +288,47 @@ pub(super) fn draw_config_popup(frame: &mut ratatui::Frame, app: &App) {
             ConfigField::ConcurrentFiles => {
                 Cow::Owned(app.config.config.concurrent_files.to_string())
             }
-            ConfigField::ForceOverwrite => Cow::Borrowed(if app.config.config.force_overwrite {
-                "Yes"
-            } else {
-                "No"
-            }),
+            ConfigField::DuplicatePolicy => match app.config.config.effective_duplicate_policy() {
+                crate::config::DuplicatePolicy::Skip => Cow::Borrowed("Skip"),
+                crate::config::DuplicatePolicy::Rename => Cow::Borrowed("Rename"),
+                crate::config::DuplicatePolicy::Overwrite => Cow::Borrowed("Overwrite"),
+            },
             ConfigField::CleanupOnError => Cow::Borrowed(if app.config.config.cleanup_on_error {
                 "Yes"
             } else {
                 "No"
             }),
+            ConfigField::MaxDownloadRate => app
+                .config
+                .config
+                .max_download_bytes_per_sec
+                .map_or(Cow::Borrowed("Unlimited"), |bps| {
+                    Cow::Owned(format!("{}/s", crate::format_bytes(bps.get())))
+                }),
+            ConfigField::MinFreeBytes => {
+                if app.config.config.min_free_bytes == 0 {
+                    Cow::Borrowed("Disabled")
+                } else {
+                    Cow::Owned(crate::format_bytes(app.config.config.min_free_bytes).to_string())
+                }
+            }
+            ConfigField::StartStaged => Cow::Borrowed(if app.config.config.start_staged {
+                "Yes"
+            } else {
+                "No"
+            }),
+            ConfigField::AutoExtract => Cow::Borrowed(if app.archive_config.auto_extract {
+                "Yes"
+            } else {
+                "No"
+            }),
+            ConfigField::DeleteAfterExtract => {
+                Cow::Borrowed(if app.archive_config.delete_after_extract {
+                    "Yes"
+                } else {
+                    "No"
+                })
+            }
         };
 
         let marker = if is_active { ">" } else { " " };
@@ -300,15 +344,15 @@ pub(super) fn draw_config_popup(frame: &mut ratatui::Frame, app: &App) {
         rows,
         [
             Constraint::Length(2),
-            Constraint::Length(20),
-            Constraint::Length(10),
+            Constraint::Length(22),
+            Constraint::Min(14),
         ],
     );
     frame.render_widget(table, chunks[0]);
 
     let help = Paragraph::new(vec![
         Line::from("j/k: move  +/-: change  Space: toggle  Enter/Esc: close"),
-        Line::from("Numeric changes apply to the next download task"),
+        Line::from("Speed cap, staging, and archives apply now; concurrency on next task"),
     ])
     .wrap(Wrap { trim: true })
     .style(Style::default().fg(Color::DarkGray));

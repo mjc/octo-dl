@@ -817,6 +817,7 @@ impl App {
             self.cancel_and_reset_file_runtime(file_id);
         }
         self.notified_package_outcomes.remove(&package_id);
+        self.package_extraction_status.remove(&package_id);
         self.apply_core_event(CoreEvent::PackageDeleted { package_id });
         for source_url in source_urls {
             self.forget_visible_file(source_url.as_str());
@@ -1089,18 +1090,20 @@ impl App {
     }
 
     pub(crate) fn perform_start_file_action(&mut self, id: &FileId) {
-        if !self
+        let Some(file_path) = self
             .core_state
             .files()
             .get(id)
-            .is_some_and(|file| file.lifecycle.is_staged())
-        {
+            .filter(|file| file.lifecycle.is_staged())
+            .map(|file| file.path.clone())
+        else {
+            self.set_alert_status("Selection is not staged".to_string());
             return;
-        }
+        };
         self.apply_core_event(CoreEvent::FileUnstaged {
             file_id: id.clone(),
         });
-        self.set_alert_status(format!("Started staged file {id}"));
+        self.set_alert_status(format!("Started staged file {file_path}"));
     }
 
     pub(crate) fn perform_start_package_action(&mut self, package_id: PackageId) {
@@ -1110,6 +1113,7 @@ impl App {
             .filter(|file| file.lifecycle.is_staged())
             .count();
         if staged_count == 0 {
+            self.set_alert_status("Selection is not staged".to_string());
             return;
         }
         self.apply_core_event(CoreEvent::PackageUnstaged { package_id });
@@ -1131,7 +1135,12 @@ impl App {
         min_free_bytes: Option<u64>,
         max_download_bytes_per_sec: Option<crate::download::RateLimitOverride>,
         start_staged: Option<bool>,
+        auto_extract: Option<bool>,
+        delete_after_extract: Option<bool>,
     ) -> ConfigUpdateOutcome {
+        let has_next_run_change = chunks_per_file.is_some()
+            || mega_chunks_per_request.is_some()
+            || concurrent_files.is_some();
         if let Some(value) = chunks_per_file {
             self.config.config.chunks_per_file = value;
         }
@@ -1168,6 +1177,12 @@ impl App {
         if let Some(value) = start_staged {
             self.config.config.start_staged = value;
         }
+        if let Some(value) = auto_extract {
+            self.archive_config.auto_extract = value;
+        }
+        if let Some(value) = delete_after_extract {
+            self.archive_config.delete_after_extract = value;
+        }
         self.sync_effective_rate_limit();
 
         self.core_state
@@ -1192,10 +1207,11 @@ impl App {
             ConfigPersistence::SessionOnly
         };
 
-        self.set_alert_status(
-            "Configuration saved; applies to the next download task (current downloads unchanged)"
-                .to_string(),
-        );
+        self.set_alert_status(if has_next_run_change {
+            "Configuration saved; concurrency changes apply to the next download task".to_string()
+        } else {
+            "Configuration saved".to_string()
+        });
         ConfigUpdateOutcome::Accepted {
             activation: ConfigActivation::NextRun,
             persistence,
@@ -1284,6 +1300,8 @@ impl App {
                 min_free_bytes,
                 max_download_bytes_per_sec,
                 start_staged,
+                auto_extract,
+                delete_after_extract,
             } => {
                 let _ = self.apply_config_update(
                     chunks_per_file,
@@ -1295,6 +1313,8 @@ impl App {
                     min_free_bytes,
                     max_download_bytes_per_sec,
                     start_staged,
+                    auto_extract,
+                    delete_after_extract,
                 );
             }
         }
@@ -1397,6 +1417,7 @@ impl App {
         if should_auto_extract
             && !completed_paths.is_empty()
             && self.spawn_package_auto_extract(
+                package_id,
                 completed_paths,
                 std::path::PathBuf::from(&output_dir),
                 package_name,
@@ -1415,6 +1436,7 @@ impl App {
     #[cfg(feature = "archives")]
     fn spawn_package_auto_extract(
         &self,
+        package_id: PackageId,
         completed_paths: Vec<std::path::PathBuf>,
         dest_root: std::path::PathBuf,
         package_name: String,
@@ -1441,6 +1463,7 @@ impl App {
                 Ok(outcomes) if !outcomes.is_empty() => {
                     let mut extracted = 0usize;
                     let mut failed = 0usize;
+                    let mut first_error = None;
                     for (path, outcome) in outcomes {
                         match outcome {
                             Ok(summary) => {
@@ -1456,18 +1479,29 @@ impl App {
                             }
                             Err(err) => {
                                 failed += 1;
+                                if first_error.is_none() {
+                                    first_error = Some(err.to_string());
+                                }
                                 log::warn!("Auto-extract failed for {}: {err}", path.display());
                             }
                         }
                     }
-                    let msg = if failed == 0 {
-                        format!("Extracted {extracted} archive(s) in {package_name}")
+                    let summary = if failed == 0 {
+                        format!("extracted {extracted} archive(s) in {package_name}")
+                    } else if let Some(err) = first_error {
+                        format!(
+                            "failed ({failed}/{total}): {err}",
+                            total = extracted + failed
+                        )
                     } else {
                         format!(
-                            "Extracted {extracted} archive(s), {failed} failed in {package_name}"
+                            "extracted {extracted} archive(s), {failed} failed in {package_name}"
                         )
                     };
-                    let _ = event_tx.send(super::DownloadEvent::StatusMessage(msg));
+                    let _ = event_tx.send(super::DownloadEvent::PackageExtractOutcome {
+                        package_id,
+                        summary,
+                    });
                 }
                 Ok(_) => {}
                 Err(join_err) => {

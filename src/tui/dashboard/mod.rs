@@ -243,6 +243,8 @@ pub struct DashboardPackageRow {
     pub source_kind: SourceKind,
     #[serde(default)]
     pub priority: PackagePriority,
+    #[serde(default)]
+    pub extraction_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,6 +303,8 @@ pub struct DashboardMetrics {
     pub disk_available_bytes: Option<u64>,
     #[serde(default)]
     pub effective_rate_limit: Option<u64>,
+    #[serde(default)]
+    pub low_disk_paused: bool,
 }
 
 impl DashboardMetrics {
@@ -312,6 +316,7 @@ impl DashboardMetrics {
             api_port,
             disk_available_bytes: None,
             effective_rate_limit: None,
+            low_disk_paused: false,
         }
     }
 }
@@ -493,6 +498,7 @@ impl DashboardChrome<'_> {
                 all: 0,
                 active: 0,
                 queued: 0,
+                staged: 0,
                 done: 0,
                 failed: 0,
             },
@@ -512,6 +518,7 @@ pub enum AttachedMode {
     AddingUrls(tui_input::Input),
     Confirming(AttachedConfirmation),
     Inspector,
+    Help,
 }
 
 impl AttachedMode {
@@ -519,7 +526,7 @@ impl AttachedMode {
     pub const fn blocks_mouse(&self) -> bool {
         match self {
             Self::Browsing => false,
-            Self::AddingUrls(_) | Self::Confirming(_) | Self::Inspector => true,
+            Self::AddingUrls(_) | Self::Confirming(_) | Self::Inspector | Self::Help => true,
         }
     }
 
@@ -528,7 +535,7 @@ impl AttachedMode {
     pub const fn is_browsing(&self) -> bool {
         match self {
             Self::Browsing => true,
-            Self::AddingUrls(_) | Self::Confirming(_) | Self::Inspector => false,
+            Self::AddingUrls(_) | Self::Confirming(_) | Self::Inspector | Self::Help => false,
         }
     }
 
@@ -537,7 +544,7 @@ impl AttachedMode {
     pub fn url_input_value(&self) -> Option<&str> {
         match self {
             Self::AddingUrls(input) => Some(input.value()),
-            Self::Browsing | Self::Confirming(_) | Self::Inspector => None,
+            Self::Browsing | Self::Confirming(_) | Self::Inspector | Self::Help => None,
         }
     }
 
@@ -546,7 +553,7 @@ impl AttachedMode {
     pub const fn confirmation(&self) -> Option<&AttachedConfirmation> {
         match self {
             Self::Confirming(confirmation) => Some(confirmation),
-            Self::Browsing | Self::AddingUrls(_) | Self::Inspector => None,
+            Self::Browsing | Self::AddingUrls(_) | Self::Inspector | Self::Help => None,
         }
     }
 }

@@ -83,6 +83,11 @@ fn aggregate_activity_label_view(
         let _ = write!(label, "{} queued", counts.queued);
         return Cow::Owned(label);
     }
+    if counts.staged > 0 {
+        let mut label = String::with_capacity(16);
+        let _ = write!(label, "{} staged", counts.staged);
+        return Cow::Owned(label);
+    }
     Cow::Borrowed("idle")
 }
 
@@ -342,8 +347,10 @@ pub(super) fn controls_label_view<V: DashboardView + ?Sized>(
     width: u16,
 ) -> Cow<'static, str> {
     let text = if *view.popup() == Popup::AddDownload {
-        if width >= 44 {
-            "enter:add  ctrl+p:add paused  esc:cancel"
+        if width >= 58 {
+            "enter:add  ctrl+s:stage  ctrl+p:add paused  esc:cancel"
+        } else if width >= 40 {
+            "enter:add  ctrl+s:stage  esc:cancel"
         } else if width >= 24 {
             "enter:add  esc:cancel"
         } else if width >= 14 {
@@ -360,23 +367,23 @@ pub(super) fn controls_label_view<V: DashboardView + ?Sized>(
     } else if *view.popup() != Popup::None {
         "esc:close"
     } else if view.ui_mode() == DashboardUiMode::Attached {
-        if width >= 100 {
-            "a:add  /:filter  1-5:tabs  enter:open  space/p:pause  i:info  c:overwrite  d:del  r:retry  R:reset  q:quit"
-        } else if width >= 80 {
-            "a:add  /:filter  1-5:tabs  enter:open  space:pause  i:info  c:overwrite  d:del  q:quit"
-        } else if width >= 52 {
-            "a:add  /:filter  enter:open  space:pause  i:info  d:del  q:quit"
+        if width >= 112 {
+            "a:add  /:filter  1-6:tabs  enter:open  space/p:pause  S:start  P:prio  i:info  c:policy  d:del  r:retry  ?:help  q:quit"
+        } else if width >= 88 {
+            "a:add  /:filter  1-6:tabs  space:pause  S:start  P:prio  i:info  c:policy  ?:help  q:quit"
+        } else if width >= 56 {
+            "a:add  /:filter  space:pause  S:start  i:info  ?:help  q:quit"
         } else if width >= 32 {
             "a:add  /:filter  space:pause  q:quit"
         } else {
             "p:pause  q:quit"
         }
-    } else if width >= 100 {
-        "a:add  /:filter  1-5:tabs  enter:open  space/p:pause  i:info  s:sort  d:del  r:retry  c:cfg  ?:help  q:quit"
-    } else if width >= 86 {
-        "a:add  /:filter  1-5:tabs  enter:open  space:pause  i:info  s:sort  d:del  ?:help  q:quit"
+    } else if width >= 112 {
+        "a:add  /:filter  1-6:tabs  enter:open  space/p:pause  S:start  P:prio  i:info  s:sort  d:del  c:cfg  ?:help  q:quit"
+    } else if width >= 88 {
+        "a:add  /:filter  1-6:tabs  space:pause  S:start  P:prio  i:info  c:cfg  ?:help  q:quit"
     } else if width >= 58 {
-        "a:add  /:filter  1-5:tabs  space:pause  i:info  d:del  ?:help  q:quit"
+        "a:add  /:filter  1-6:tabs  space:pause  i:info  d:del  ?:help  q:quit"
     } else if width >= 40 {
         "a:add  /:filter  space:pause  ?:help  q:quit"
     } else if width >= 18 {

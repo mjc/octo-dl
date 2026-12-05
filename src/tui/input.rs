@@ -206,7 +206,7 @@ fn handle_main_input(app: &mut App, key: KeyEvent) {
             app.filter.editing = true;
             app.filter.input.handle(InputRequest::GoToEnd);
         }
-        KeyCode::Char(digit @ '1'..='5') => {
+        KeyCode::Char(digit @ '1'..='6') => {
             if let Some(tab) = FilterTab::from_digit(digit) {
                 select_filter_tab(app, tab);
             }

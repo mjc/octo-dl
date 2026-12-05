@@ -247,7 +247,9 @@ fn header_right_parts<V: DashboardView + ?Sized>(
     let totals = view.totals();
     let metrics = view.metrics();
     let mut parts = Vec::new();
-    if view.paused() {
+    if metrics.low_disk_paused {
+        parts.push(("LOW DISK".to_string(), Color::Red));
+    } else if view.paused() {
         parts.push(("PAUSED".to_string(), Color::Yellow));
     }
     if totals.current_speed > 0 {
@@ -266,7 +268,7 @@ fn header_right_parts<V: DashboardView + ?Sized>(
     }
 
     let active = counts.downloading + counts.verifying;
-    if active > 0 || counts.queued > 0 || counts.error_count > 0 {
+    if active > 0 || counts.queued > 0 || counts.staged > 0 || counts.error_count > 0 {
         let mut summary = Vec::new();
         if active > 0 {
             summary.push(format!("{active} active"));
@@ -274,23 +276,22 @@ fn header_right_parts<V: DashboardView + ?Sized>(
         if counts.queued > 0 {
             summary.push(format!("{queued} queued", queued = counts.queued));
         }
+        if counts.staged > 0 {
+            summary.push(format!("{staged} staged", staged = counts.staged));
+        }
         if counts.error_count > 0 {
             summary.push(format!("{failed} failed", failed = counts.error_count));
         }
         let color = if counts.error_count > 0 {
             Color::Red
+        } else if active == 0 && counts.queued == 0 && counts.staged > 0 {
+            Color::Magenta
         } else {
             Color::Gray
         };
         parts.push((summary.join(" · "), color));
     } else if !narrow {
         parts.push(("idle".to_string(), Color::DarkGray));
-    }
-
-    if let Some(sort_label) = view.sort_label()
-        && !narrow
-    {
-        parts.push((format!("sort: {sort_label}"), Color::DarkGray));
     }
 
     if !narrow && width >= 100 {
@@ -302,7 +303,19 @@ fn header_right_parts<V: DashboardView + ?Sized>(
             push_byte_label(&mut sys_label, free);
             sys_label.push_str(" free");
         }
-        parts.push((sys_label, Color::DarkGray));
+        let sys_color = if metrics.low_disk_paused {
+            Color::Red
+        } else {
+            Color::DarkGray
+        };
+        parts.push((sys_label, sys_color));
+    } else if metrics.low_disk_paused
+        && let Some(free) = metrics.disk_available_bytes
+    {
+        let mut free_label = String::with_capacity(16);
+        push_byte_label(&mut free_label, free);
+        free_label.push_str(" free");
+        parts.push((free_label, Color::Red));
     }
     parts
 }

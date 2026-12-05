@@ -392,6 +392,8 @@ const fn download_event_name(event: &DownloadEvent) -> &'static str {
         DownloadEvent::FileQueued(_) => "file queued",
         DownloadEvent::UrlResolved { .. } => "URL resolved",
         DownloadEvent::StatusMessage(_) => "status message",
+        #[cfg(feature = "archives")]
+        DownloadEvent::PackageExtractOutcome { .. } => "package extraction",
         DownloadEvent::ProgressWakeup => "progress wakeup",
     }
 }
@@ -566,6 +568,11 @@ pub enum DownloadEvent {
         url: String,
     },
     StatusMessage(String),
+    #[cfg(feature = "archives")]
+    PackageExtractOutcome {
+        package_id: PackageId,
+        summary: String,
+    },
     ProgressWakeup,
 }
 

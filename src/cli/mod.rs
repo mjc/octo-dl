@@ -803,6 +803,12 @@ where
                     archive.passwords.push(pw);
                 }
             }
+            "--archive-password-file" => {
+                let path = args.next().ok_or_else(|| {
+                    "--archive-password-file requires a readable file path".to_string()
+                })?;
+                archive.passwords.extend(read_archive_password_file(&path)?);
+            }
             "-r" | "--resume" => {
                 resume = true;
             }
@@ -823,6 +829,10 @@ where
         }
     }
 
+    if !help && archive.delete_after_extract && !archive.extract {
+        return Err("--delete-archives requires --extract".to_string());
+    }
+
     deduplicate_source_urls(&mut urls);
 
     let action = if help {
@@ -838,6 +848,17 @@ where
         overrides,
         archive,
     })
+}
+
+fn read_archive_password_file(path: &str) -> Result<Vec<String>, String> {
+    let content = std::fs::read_to_string(path)
+        .map_err(|error| format!("failed to read --archive-password-file {path:?}: {error}"))?;
+    Ok(content
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 fn parse_duplicate_policy(value: &str) -> Result<crate::config::DuplicatePolicy, String> {
@@ -886,9 +907,15 @@ fn print_usage() {
     eprintln!("  --min-free-bytes <SIZE>");
     eprintln!("                      Minimum free disk space required (e.g. 2G, 0 to disable)");
     eprintln!("  --extract           Auto-extract downloaded archives (.7z, .rar, .zip, .tar.*)");
-    eprintln!("  --delete-archives   Delete source archive volumes after successful extraction");
+    eprintln!(
+        "  --delete-archives   Delete source archive volumes after successful extraction (requires --extract)"
+    );
     eprintln!("  --archive-password <PW>");
     eprintln!("                      Candidate password for encrypted archives (repeatable)");
+    eprintln!("  --archive-password-file <PATH>");
+    eprintln!(
+        "                      Read candidate archive passwords (one per line) without argv exposure"
+    );
     eprintln!("  -r, --resume        Resume a previous incomplete session");
     eprintln!("  --tui               Launch interactive TUI mode");
     eprintln!("  --ui tui            Equivalent explicit form");
@@ -898,6 +925,8 @@ fn print_usage() {
     eprintln!("  MEGA_EMAIL          MEGA account email");
     eprintln!("  MEGA_PASSWORD       MEGA account password");
     eprintln!("  MEGA_MFA            MEGA MFA code (optional)");
+    eprintln!("  OCTO_ARCHIVE_PASSWORD");
+    eprintln!("                      Candidate archive password (avoids argv exposure)");
 }
 
 fn get_credentials() -> crate::Result<(String, String, Option<String>)> {
@@ -1198,7 +1227,13 @@ async fn run_cli_archive_extraction(
         delete_after_extract: options.delete_after_extract,
         ..crate::config::ArchiveConfig::default()
     };
-    let passwords = options.passwords.clone();
+    let mut passwords = options.passwords.clone();
+    if let Ok(env_pw) = std::env::var("OCTO_ARCHIVE_PASSWORD")
+        && !env_pw.is_empty()
+        && !passwords.contains(&env_pw)
+    {
+        passwords.push(env_pw);
+    }
     match tokio::task::spawn_blocking(move || {
         crate::archive::extract_package_archives(&paths, &root, &cfg, &passwords)
     })

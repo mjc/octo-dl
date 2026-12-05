@@ -81,6 +81,7 @@ fn build_package_rows(app: &App) -> Vec<DashboardPackageRow> {
                 error: package.error.clone(),
                 source_kind: SourceKind::Mega,
                 priority: package.priority,
+                extraction_status: app.package_extraction_status.get(&package.id).cloned(),
             })
         })
         .collect()
@@ -193,6 +194,7 @@ impl App {
                     .bandwidth_limiter
                     .rate_bps()
                     .map(std::num::NonZeroU64::get),
+                low_disk_paused: self.low_disk_paused,
             },
             config: self.config.config.clone(),
             download_dir,

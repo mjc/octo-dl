@@ -231,6 +231,9 @@ fn overview_stats_line(summary: &InspectorSummary, width: usize) -> Line<'static
         format_compact_bytes(summary.downloaded_bytes),
         format_compact_bytes(summary.total_bytes),
     );
+    if let Some(priority) = summary.priority {
+        let _ = write!(text, "  Prio: {}", priority.label());
+    }
     if summary.is_package {
         let _ = write!(
             text,
@@ -246,6 +249,12 @@ fn overview_stats_line(summary: &InspectorSummary, width: usize) -> Line<'static
             format_rate_and_eta(summary.speed, remaining, false)
         );
     }
+    if summary.is_staged {
+        text.push_str("  [Press S to start]");
+    }
+    if let Some(extract) = summary.extraction_status.as_deref() {
+        let _ = write!(text, "  Extract: {extract}");
+    }
     Line::from(Span::styled(
         truncate_end(&text, width),
         Style::default().fg(Color::Gray),
@@ -253,23 +262,31 @@ fn overview_stats_line(summary: &InspectorSummary, width: usize) -> Line<'static
 }
 
 fn details_lines(summary: &InspectorSummary, width: usize) -> Vec<Line<'static>> {
-    if summary.detail_rows.is_empty() {
+    let mut lines = Vec::new();
+    if let Some(extract) = summary.extraction_status.as_deref() {
+        lines.push(Line::from(Span::styled(
+            truncate_end(&format!("Archive extraction: {extract}"), width),
+            Style::default().fg(if extract.contains("failed") {
+                Color::Red
+            } else {
+                Color::Green
+            }),
+        )));
+    }
+    if summary.detail_rows.is_empty() && lines.is_empty() {
         return vec![Line::from(Span::styled(
             "No item details recorded yet.",
             Style::default().fg(Color::DarkGray),
         ))];
     }
-    summary
-        .detail_rows
-        .iter()
-        .take(3)
-        .map(|entry| {
-            Line::from(Span::styled(
-                truncate_end(entry, width),
-                Style::default().fg(Color::Gray),
-            ))
-        })
-        .collect()
+    let remaining_slots = 3_usize.saturating_sub(lines.len());
+    for entry in summary.detail_rows.iter().take(remaining_slots) {
+        lines.push(Line::from(Span::styled(
+            truncate_end(entry, width),
+            Style::default().fg(Color::Gray),
+        )));
+    }
+    lines
 }
 
 fn error_lines(summary: &InspectorSummary, width: usize) -> Vec<Line<'static>> {
