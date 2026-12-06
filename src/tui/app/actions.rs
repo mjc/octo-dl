@@ -184,7 +184,23 @@ impl App {
     }
 
     pub fn pause_downloads(&mut self) {
-        if self.paused {
+        self.pause_downloads_internal(true);
+    }
+
+    pub(crate) fn pause_downloads_for_shutdown(&mut self) {
+        self.pause_downloads_internal(false);
+    }
+
+    fn pause_downloads_internal(&mut self, persist_pause_state: bool) {
+        let already_paused = self.paused;
+        let pause_meta_changed = persist_pause_state && !self.core_state.session_meta.paused;
+        if persist_pause_state {
+            self.core_state.session_meta.paused = true;
+        }
+        if already_paused {
+            if pause_meta_changed {
+                self.persist_core_state_session();
+            }
             return;
         }
         let downloading_ids: Vec<_> = self
@@ -207,6 +223,9 @@ impl App {
         }
         self.reset_aggregate_rate();
         self.set_status("Paused");
+        if persist_pause_state {
+            self.persist_core_state_session();
+        }
     }
 
     pub fn resume_downloads(&mut self) {
@@ -215,6 +234,8 @@ impl App {
         }
         self.low_disk_paused = false;
         self.set_paused(false);
+        self.core_state.session_meta.paused = false;
+        self.persist_core_state_session();
         self.set_status("Resuming downloads...");
     }
 

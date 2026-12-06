@@ -837,10 +837,11 @@ impl App {
             .config
             .clone_from(&self.config.config);
         self.session_active = true;
-        let session = SessionSnapshot::new(
+        let mut session = SessionSnapshot::new(
             self.core_state.session_meta.config.clone(),
             self.core_state.session_meta.credentials.clone(),
         );
+        session.paused = self.core_state.session_meta.paused;
         self.core_state.session_meta = session.meta();
         self.save_session(session);
     }
@@ -1004,6 +1005,10 @@ impl App {
 
     pub(crate) fn resume_from_restart(&mut self, restart: &RestartSnapshot) {
         self.restore_restart_snapshot(restart);
+        self.set_paused(restart.state.session_meta.paused);
+        if restart.state.session_meta.paused {
+            self.set_status("Paused");
+        }
 
         let resumed_urls = restart.resumable_urls();
         for url in &resumed_urls {
@@ -1205,6 +1210,7 @@ mod shutdown_tests {
                 error: None,
             }],
             packages: Vec::new(),
+            paused: false,
         };
 
         sync_snapshot_for_shutdown(&mut session).unwrap();
@@ -1247,6 +1253,7 @@ mod shutdown_tests {
                 error: None,
                 priority: crate::core::PackagePriority::Normal,
             }],
+            paused: false,
         };
 
         sync_snapshot_for_shutdown(&mut session).unwrap();
@@ -1266,10 +1273,68 @@ mod shutdown_tests {
             credentials: crate::test_support::test_credentials(),
             urls: Vec::new(),
             packages: Vec::new(),
+            paused: false,
         };
 
         sync_snapshot_for_shutdown(&mut session).unwrap();
 
         assert_eq!(session.status, SessionRunStatus::InProgress);
+    }
+
+    #[test]
+    fn restart_preserves_paused_and_running_states_across_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let _state_guard = crate::core::session::set_state_directory_for_test(dir.path());
+        let download_dir = dir.path().join("downloads");
+        std::fs::create_dir_all(&download_dir).unwrap();
+        let config = crate::config::DownloadConfig {
+            path: Some(crate::NonEmptyPath::new(download_dir.to_string_lossy()).unwrap()),
+            ..crate::config::DownloadConfig::default()
+        };
+
+        // 1. Paused session restarts paused (both App.paused and pause_rx).
+        let (event_tx, _event_rx) = crate::tui::event::DownloadEventSender::channel();
+        let mut app = App::new(0, event_tx, true);
+        app.config.config = config.clone();
+        app.login.set_credentials(
+            "user@example.com".to_string(),
+            "secret".to_string(),
+            String::new(),
+        );
+        app.submit_url("https://mega.nz/file/paused-restart#key".to_string());
+        app.pause_downloads();
+        let _ = app.begin_shutdown();
+        app.sync_session_for_shutdown();
+
+        let (event_tx, _event_rx) = crate::tui::event::DownloadEventSender::channel();
+        let mut restarted = App::new(0, event_tx, true);
+        restarted.config.config = config.clone();
+        let pause_rx = restarted.pause_tx.subscribe();
+        restarted.resume_latest_session();
+        assert!(
+            restarted.paused,
+            "a session shut down while paused must restart paused"
+        );
+        assert!(
+            *pause_rx.borrow(),
+            "download worker pause_rx must start paused on restart"
+        );
+        assert_eq!(restarted.status(), "Paused");
+
+        // 2. Resumed session restarts running (begin_shutdown must not persist paused=true).
+        restarted.resume_downloads();
+        let _ = restarted.begin_shutdown();
+        restarted.sync_session_for_shutdown();
+
+        let (event_tx, _event_rx) = crate::tui::event::DownloadEventSender::channel();
+        let mut resumed_again = App::new(0, event_tx, true);
+        resumed_again.config.config = config;
+        let resumed_pause_rx = resumed_again.pause_tx.subscribe();
+        resumed_again.resume_latest_session();
+        assert!(
+            !resumed_again.paused,
+            "a running session shut down cleanly must restart unpaused"
+        );
+        assert!(!*resumed_pause_rx.borrow());
     }
 }

@@ -232,7 +232,7 @@ impl App {
         for id in self.active_shutdown_file_ids() {
             self.set_shutdown_pending(&id, true);
         }
-        self.pause_downloads();
+        self.pause_downloads_for_shutdown();
         for run in self.file_runtime.values_mut() {
             if let Some(token) = run.cancellation_token.as_ref() {
                 token.cancel();
@@ -396,6 +396,7 @@ impl App {
         }
 
         let mut session = SessionSnapshot::new(config.clone(), credentials);
+        session.paused = self.core_state.session_meta.paused;
         session.urls = self
             .core_state
             .urls()
@@ -731,7 +732,7 @@ impl App {
             && (self.has_active_dashboard_transfer()
                 || !self.core_state.pending_file_ids().is_empty())
         {
-            self.pause_downloads();
+            self.pause_downloads_for_shutdown();
             self.low_disk_paused = true;
             let message = format!(
                 "Paused: low disk space ({} free < {} min)",

@@ -155,12 +155,14 @@ pub fn reconcile_restart(
             packages,
             config,
             credentials,
+            paused,
             ..
         }) => (
             SessionMeta {
                 session_id: id,
                 created,
                 status,
+                paused,
                 config,
                 credentials,
             },
@@ -338,6 +340,7 @@ mod tests {
             }],
             config: crate::config::DownloadConfig::default(),
             credentials: sample_credentials(),
+            paused: false,
         }
     }
 

@@ -237,6 +237,8 @@ pub struct SessionSnapshot {
     pub packages: Vec<PackageSnapshot>,
     pub config: DownloadConfig,
     pub credentials: SavedCredentials,
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[derive(Deserialize)]
@@ -250,6 +252,8 @@ struct UnvalidatedSessionSnapshot {
     packages: Vec<PackageSnapshot>,
     config: DownloadConfig,
     credentials: SavedCredentials,
+    #[serde(default)]
+    paused: bool,
 }
 
 impl TryFrom<UnvalidatedSessionSnapshot> for SessionSnapshot {
@@ -265,6 +269,7 @@ impl TryFrom<UnvalidatedSessionSnapshot> for SessionSnapshot {
             packages: snapshot.packages,
             config: snapshot.config,
             credentials: snapshot.credentials,
+            paused: snapshot.paused,
         };
         validate_snapshot(&snapshot)?;
         Ok(snapshot)
@@ -311,6 +316,7 @@ impl SessionSnapshot {
             packages: Vec::new(),
             config,
             credentials,
+            paused: false,
         }
     }
 
@@ -389,6 +395,7 @@ impl SessionSnapshot {
             session_id: self.id.clone(),
             created: self.created,
             status: self.status,
+            paused: self.paused,
             config: self.config.clone(),
             credentials: self.credentials.clone(),
         }

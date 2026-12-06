@@ -552,6 +552,7 @@ pub struct SessionMeta {
     pub session_id: super::session::SessionId,
     pub created: DateTime<Utc>,
     pub status: SessionRunStatus,
+    pub paused: bool,
     pub config: DownloadConfig,
     pub credentials: SavedCredentials,
 }
@@ -563,6 +564,7 @@ impl SessionMeta {
             session_id: super::session::SessionId::new_v4(),
             created: Utc::now(),
             status: SessionRunStatus::InProgress,
+            paused: false,
             config: DownloadConfig::default(),
             credentials: SavedCredentials::default(),
         }
@@ -575,6 +577,7 @@ impl Default for SessionMeta {
             session_id: super::session::SessionId::default_placeholder(),
             created: DateTime::UNIX_EPOCH,
             status: SessionRunStatus::InProgress,
+            paused: false,
             config: DownloadConfig::default(),
             credentials: SavedCredentials::default(),
         }

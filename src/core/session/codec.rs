@@ -122,6 +122,37 @@ impl From<LegacyPackageSnapshotV6> for PackageSnapshot {
 }
 
 #[derive(Deserialize)]
+struct LegacySessionSnapshotV6WithoutPaused {
+    version: u32,
+    id: SessionId,
+    created: DateTime<Utc>,
+    status: SessionRunStatus,
+    urls: Vec<SessionUrlSnapshot>,
+    packages: Vec<PackageSnapshot>,
+    config: DownloadConfig,
+    credentials: SavedCredentials,
+}
+
+impl LegacySessionSnapshotV6WithoutPaused {
+    fn into_current(self) -> std::io::Result<SessionSnapshot> {
+        let snapshot = SessionSnapshot {
+            version: self.version,
+            id: self.id,
+            created: self.created,
+            status: self.status,
+            urls: self.urls,
+            packages: self.packages,
+            config: self.config,
+            credentials: self.credentials,
+            paused: false,
+        };
+        validate_snapshot(&snapshot)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        Ok(snapshot)
+    }
+}
+
+#[derive(Deserialize)]
 struct LegacySessionSnapshotV6 {
     version: u32,
     id: SessionId,
@@ -144,6 +175,7 @@ impl LegacySessionSnapshotV6 {
             packages: self.packages.into_iter().map(Into::into).collect(),
             config: self.config.into(),
             credentials: self.credentials,
+            paused: false,
         };
         validate_snapshot(&snapshot)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
@@ -157,6 +189,10 @@ pub(super) fn decode_snapshot(path: &Path) -> std::io::Result<SessionSnapshot> {
             let contents = std::fs::read(path)?;
             if let Ok((snapshot, [])) = postcard::take_from_bytes::<SessionSnapshot>(&contents) {
                 Ok(snapshot)
+            } else if let Ok((legacy, [])) =
+                postcard::take_from_bytes::<LegacySessionSnapshotV6WithoutPaused>(&contents)
+            {
+                legacy.into_current()
             } else if let Ok((legacy, [])) =
                 postcard::take_from_bytes::<LegacySessionSnapshotV6>(&contents)
             {
@@ -332,5 +368,61 @@ mod tests {
         assert!(decoded.config.force_overwrite);
         assert_eq!(decoded.config.min_free_bytes, 0);
         assert!(decoded.config.max_download_bytes_per_sec.is_none());
+        assert!(!decoded.paused);
+    }
+
+    #[test]
+    fn decode_snapshot_migrates_v6_postcard_without_paused_flag() {
+        #[derive(Serialize)]
+        struct PrePausedSnapshot {
+            version: u32,
+            id: SessionId,
+            created: DateTime<Utc>,
+            status: SessionRunStatus,
+            urls: Vec<SessionUrlSnapshot>,
+            packages: Vec<PackageSnapshot>,
+            config: DownloadConfig,
+            credentials: SavedCredentials,
+        }
+
+        let source_url = "https://mega.nz/file/pre-paused#key".to_string();
+        let pkg_key = PackageKey::new("pre-paused-pkg");
+        let pkg_id = PackageId::for_package_key(&pkg_key);
+        let legacy = PrePausedSnapshot {
+            version: super::super::SESSION_VERSION,
+            id: SessionId::new("pre-paused-v6").unwrap(),
+            created: DateTime::UNIX_EPOCH,
+            status: SessionRunStatus::Paused,
+            urls: vec![SessionUrlSnapshot {
+                url: source_url.clone(),
+                error: None,
+            }],
+            packages: vec![PackageSnapshot {
+                id: pkg_id,
+                key: pkg_key,
+                display_name: "Pre-paused Package".to_string(),
+                files: vec![crate::core::queued_file_snapshot(
+                    "item.bin", pkg_id, source_url, "item.bin", 512,
+                )],
+                error: None,
+                priority: PackagePriority::High,
+            }],
+            config: DownloadConfig::default(),
+            credentials: SavedCredentials {
+                email: "user".into(),
+                password: "pw".into(),
+                mfa: None,
+            },
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session-v6-pre-paused-v6.postcard");
+        std::fs::write(&path, postcard::to_stdvec(&legacy).unwrap()).unwrap();
+
+        let decoded =
+            decode_snapshot(&path).expect("pre-paused v6 postcard snapshot should migrate");
+        assert_eq!(decoded.id, "pre-paused-v6");
+        assert_eq!(decoded.packages[0].priority, PackagePriority::High);
+        assert!(!decoded.paused);
     }
 }

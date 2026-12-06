@@ -153,6 +153,7 @@ pub fn snapshot_from_state(state: &DownloadState) -> SessionSnapshot {
         packages,
         config: state.session_meta.config.clone(),
         credentials: state.session_meta.credentials.clone(),
+        paused: state.session_meta.paused,
     }
 }
 
