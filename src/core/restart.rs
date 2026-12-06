@@ -295,6 +295,20 @@ mod tests {
         PackageId::parse_or_key(raw, &crate::core::PackageKey::new(source_url))
     }
 
+    fn sample_credentials() -> crate::core::SavedCredentials {
+        static CREDENTIALS: std::sync::LazyLock<crate::core::SavedCredentials> =
+            std::sync::LazyLock::new(|| {
+                let key = crate::config::CredentialKey::generate();
+                crate::core::SavedCredentials::encrypt_with_key(
+                    "test@example.com",
+                    "hunter2",
+                    None,
+                    &key,
+                )
+            });
+        CREDENTIALS.clone()
+    }
+
     fn sample_snapshot() -> SessionSnapshot {
         SessionSnapshot {
             version: 6,
@@ -323,7 +337,7 @@ mod tests {
                 priority: crate::core::PackagePriority::Normal,
             }],
             config: crate::config::DownloadConfig::default(),
-            credentials: crate::test_support::test_credentials(),
+            credentials: sample_credentials(),
         }
     }
 

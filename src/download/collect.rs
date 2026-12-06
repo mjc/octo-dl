@@ -1441,80 +1441,106 @@ mod tests {
 
     #[tokio::test]
     async fn merge_batch_sources_merges_three_part_split_release_folders_and_preserves_subdirs() {
-        let base_name =
-            "Dracula.1958.Directors.Cut.2160p.UHD.Blu-Ray.Remux.DV.HDR.HEVC.FLAC.2.0-Th3Dud3";
-        let mut builder = FakeMegaMultiServerBuilder::new();
-        let url_1 = builder
-            .add_folder(
-                &format!("{base_name} [part01-03]"),
-                &[
-                    FakeMegaFolderFile::deterministic(format!("{base_name}.part01.rar"), 128, 1),
-                    FakeMegaFolderFile::deterministic(format!("{base_name}.part02.rar"), 128, 2),
-                    FakeMegaFolderFile::deterministic(format!("{base_name}.part03.rar"), 128, 3),
-                    FakeMegaFolderFile::deterministic("Subs/en.srt", 64, 4),
-                ],
-                101,
-            )
-            .unwrap();
-        let url_2 = builder
-            .add_folder(
-                &format!("{base_name} [part04-16]"),
-                &[
-                    FakeMegaFolderFile::deterministic(format!("{base_name}.part04.rar"), 128, 5),
-                    FakeMegaFolderFile::deterministic(format!("{base_name}.part05.rar"), 128, 6),
-                ],
-                102,
-            )
-            .unwrap();
-        let url_3 = builder
-            .add_folder(
-                &format!("{base_name} [part17-27]"),
-                &[FakeMegaFolderFile::deterministic(
-                    format!("{base_name}.part17.rar"),
-                    128,
-                    7,
-                )],
-                103,
-            )
-            .unwrap();
-        let server = builder.spawn(1).unwrap();
-        let nodes_list = fetch_multi_urls(server.origin(), &[url_1, url_2, url_3]).await;
+        crate::test_support::with_test_timeout(
+            "merge_batch_sources_merges_three_part_split_release_folders_and_preserves_subdirs",
+            async {
+                let base_name = "Dracula.1958.Directors.Cut.2160p.UHD.Blu-Ray.Remux.DV.HDR.HEVC.FLAC.2.0-Th3Dud3";
+                let mut builder = FakeMegaMultiServerBuilder::new();
+                let url_1 = builder
+                    .add_folder(
+                        &format!("{base_name} [part01-03]"),
+                        &[
+                            FakeMegaFolderFile::deterministic(
+                                format!("{base_name}.part01.rar"),
+                                128,
+                                1,
+                            ),
+                            FakeMegaFolderFile::deterministic(
+                                format!("{base_name}.part02.rar"),
+                                128,
+                                2,
+                            ),
+                            FakeMegaFolderFile::deterministic(
+                                format!("{base_name}.part03.rar"),
+                                128,
+                                3,
+                            ),
+                            FakeMegaFolderFile::deterministic("Subs/en.srt", 64, 4),
+                        ],
+                        101,
+                    )
+                    .unwrap();
+                let url_2 = builder
+                    .add_folder(
+                        &format!("{base_name} [part04-16]"),
+                        &[
+                            FakeMegaFolderFile::deterministic(
+                                format!("{base_name}.part04.rar"),
+                                128,
+                                5,
+                            ),
+                            FakeMegaFolderFile::deterministic(
+                                format!("{base_name}.part05.rar"),
+                                128,
+                                6,
+                            ),
+                        ],
+                        102,
+                    )
+                    .unwrap();
+                let url_3 = builder
+                    .add_folder(
+                        &format!("{base_name} [part17-27]"),
+                        &[FakeMegaFolderFile::deterministic(
+                            format!("{base_name}.part17.rar"),
+                            128,
+                            7,
+                        )],
+                        103,
+                    )
+                    .unwrap();
+                let server = builder.spawn(1).unwrap();
+                let nodes_list = fetch_multi_urls(server.origin(), &[url_1, url_2, url_3]).await;
 
-        let sources = nodes_list
-            .iter()
-            .enumerate()
-            .map(|(idx, nodes)| collect_pure_source(nodes, move |_, _, _| Some(idx)))
-            .collect();
-        let merged = merge_batch_sources(sources);
+                let sources = nodes_list
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, nodes)| collect_pure_source(nodes, move |_, _, _| Some(idx)))
+                    .collect();
+                let merged = merge_batch_sources(sources);
 
-        assert_eq!(merged.len(), 3);
-        let expected_id = PackageId::for_package_key(&PackageKey::new(base_name.to_string()));
-        for source in &merged {
-            assert_eq!(source.package_display_name, base_name);
-            assert_eq!(source.package_id, expected_id);
-            assert!(source.has_folder_root);
-        }
+                assert_eq!(merged.len(), 3);
+                let expected_id =
+                    PackageId::for_package_key(&PackageKey::new(base_name.to_string()));
+                for source in &merged {
+                    assert_eq!(source.package_display_name, base_name);
+                    assert_eq!(source.package_id, expected_id);
+                    assert!(source.has_folder_root);
+                }
 
-        let mut paths_and_meta: Vec<(String, usize)> = merged
-            .iter()
-            .flat_map(|source| &source.candidates)
-            .map(|candidate| (candidate.item.path.clone(), candidate.meta))
-            .collect();
-        paths_and_meta.sort();
-        assert_eq!(
-            paths_and_meta,
-            vec![
-                (format!("{base_name}/{base_name}.part01.rar"), 0),
-                (format!("{base_name}/{base_name}.part02.rar"), 0),
-                (format!("{base_name}/{base_name}.part03.rar"), 0),
-                (format!("{base_name}/{base_name}.part04.rar"), 1),
-                (format!("{base_name}/{base_name}.part05.rar"), 1),
-                (format!("{base_name}/{base_name}.part17.rar"), 2),
-                (format!("{base_name}/Subs/en.srt"), 0),
-            ]
-        );
+                let mut paths_and_meta: Vec<(String, usize)> = merged
+                    .iter()
+                    .flat_map(|source| &source.candidates)
+                    .map(|candidate| (candidate.item.path.clone(), candidate.meta))
+                    .collect();
+                paths_and_meta.sort();
+                assert_eq!(
+                    paths_and_meta,
+                    vec![
+                        (format!("{base_name}/{base_name}.part01.rar"), 0),
+                        (format!("{base_name}/{base_name}.part02.rar"), 0),
+                        (format!("{base_name}/{base_name}.part03.rar"), 0),
+                        (format!("{base_name}/{base_name}.part04.rar"), 1),
+                        (format!("{base_name}/{base_name}.part05.rar"), 1),
+                        (format!("{base_name}/{base_name}.part17.rar"), 2),
+                        (format!("{base_name}/Subs/en.srt"), 0),
+                    ]
+                );
 
-        server.shutdown().await.unwrap();
+                server.shutdown().await.unwrap();
+            },
+        )
+        .await;
     }
 
     #[tokio::test]

@@ -67,15 +67,15 @@ in
   tasks."check:clippy".exec =
     "CARGO_TARGET_DIR=target/devenv-check-clippy cargo clippy --all-targets --all-features --locked -- -D warnings";
   tasks."check:test".exec =
-    "CARGO_TARGET_DIR=target/devenv-test-all cargo test --lib --bins --tests --all-features --locked";
+    "CARGO_TARGET_DIR=target/devenv-test-all cargo test --lib --bins --tests --all-features --locked --no-run && CARGO_TARGET_DIR=target/devenv-test-all timeout 60 cargo test --lib --bins --tests --all-features --locked";
   tasks."check:test:no-default".exec =
-    "CARGO_TARGET_DIR=target/devenv-test-no-default cargo test --lib --bins --tests --no-default-features --locked";
+    "CARGO_TARGET_DIR=target/devenv-test-no-default cargo test --lib --bins --tests --no-default-features --locked --no-run && CARGO_TARGET_DIR=target/devenv-test-no-default timeout 60 cargo test --lib --bins --tests --no-default-features --locked";
   tasks."check:test:cli".exec =
-    "CARGO_TARGET_DIR=target/devenv-test-cli cargo test --lib --bins --tests --no-default-features --features cli --locked";
+    "CARGO_TARGET_DIR=target/devenv-test-cli cargo test --lib --bins --tests --no-default-features --features cli --locked --no-run && CARGO_TARGET_DIR=target/devenv-test-cli timeout 60 cargo test --lib --bins --tests --no-default-features --features cli --locked";
   tasks."check:test:tui".exec =
-    "CARGO_TARGET_DIR=target/devenv-test-tui cargo test --lib --bins --tests --no-default-features --features tui --locked";
+    "CARGO_TARGET_DIR=target/devenv-test-tui cargo test --lib --bins --tests --no-default-features --features tui --locked --no-run && CARGO_TARGET_DIR=target/devenv-test-tui timeout 60 cargo test --lib --bins --tests --no-default-features --features tui --locked";
   tasks."check:test:release:attempt-generation".exec =
-    "CARGO_TARGET_DIR=target/devenv-test-release-attempt-generation cargo test --release --lib --all-features --locked reverify_active_file_bumps_attempt_generation";
+    "CARGO_TARGET_DIR=target/devenv-test-release-attempt-generation cargo test --release --lib --all-features --locked --no-run && CARGO_TARGET_DIR=target/devenv-test-release-attempt-generation timeout 30 cargo test --release --lib --all-features --locked reverify_active_file_bumps_attempt_generation";
   tasks."check:dependencies".exec = "./scripts/check-dependencies.sh";
   tasks."check:flake".exec = "nix flake check --no-build --no-write-lock-file";
   tasks."check:all" = {

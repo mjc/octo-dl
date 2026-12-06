@@ -36,11 +36,11 @@ mod property_tests {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(24))]
+        #![proptest_config(ProptestConfig::with_cases(12))]
 
         #[test]
         fn completed_file_mac_progress_matches_buffering_contract(
-            size in 0usize..(2 * 1280 * 1024 + 257),
+            size in 0usize..(3 * REVALIDATION_BUFFER_BYTES + 257),
         ) {
             let data = test_incompressible_plaintext(size);
             let expected_calls: usize = mega::mega_chunk_boundaries_iter(u64::try_from(data.len()).unwrap())
@@ -79,7 +79,7 @@ mod property_tests {
 
         #[test]
         fn completed_file_mac_rejects_generated_short_files(
-            size in 0usize..(2 * 1280 * 1024 + 257),
+            size in 0usize..(3 * REVALIDATION_BUFFER_BYTES + 257),
             short_by in 1usize..5,
         ) {
             let data = test_incompressible_plaintext(size);

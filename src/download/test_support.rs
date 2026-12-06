@@ -279,7 +279,17 @@ impl FakeMegaDownloadHarness {
     }
 
     pub(super) async fn shutdown(self) {
-        self.server.shutdown().await.unwrap();
+        let Self {
+            _temp: temp,
+            server,
+            downloader,
+            nodes,
+            output_dir: _,
+        } = self;
+        drop(nodes);
+        drop(downloader);
+        server.shutdown().await.unwrap();
+        drop(temp);
     }
 }
 

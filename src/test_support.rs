@@ -9,6 +9,14 @@ use crate::core::{
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+/// Runs an async test future with a hard 5-second timeout so stalled tests fail loudly.
+#[cfg(any(feature = "cli", feature = "tui"))]
+pub async fn with_test_timeout<T>(label: &str, future: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(5), future)
+        .await
+        .unwrap_or_else(|_| panic!("{label} exceeded 5s test timeout"))
+}
+
 pub struct StateDirectoryGuard {
     _guard: crate::core::session::StateDirectoryTestGuard,
 }

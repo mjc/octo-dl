@@ -112,11 +112,10 @@ impl FakeMegaServer {
                     .route("/cs", post(handle_command_batch))
                     .route("/download/{handle}/{range}", get(handle_download_range))
                     .with_state(state);
-                axum::serve(listener, app)
-                    .with_graceful_shutdown(async move {
-                        let _ = shutdown_rx.await;
-                    })
-                    .await
+                tokio::select! {
+                    result = axum::serve(listener, app) => result,
+                    _ = shutdown_rx => Ok(()),
+                }
             })
         });
 
@@ -155,12 +154,19 @@ impl FakeMegaServer {
             let _ = tx.send(());
         }
         if let Some(thread) = self.server_thread.take() {
-            let result = tokio::task::spawn_blocking(move || thread.join())
-                .await
-                .map_err(|error| {
-                    io::Error::other(format!("fake MEGA server join failed: {error}"))
-                })?
-                .map_err(|_| io::Error::other("fake MEGA server thread panicked"))?;
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                tokio::task::spawn_blocking(move || thread.join()),
+            )
+            .await
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "fake MEGA server shutdown timed out after 5s",
+                )
+            })?
+            .map_err(|error| io::Error::other(format!("fake MEGA server join failed: {error}")))?
+            .map_err(|_| io::Error::other("fake MEGA server thread panicked"))?;
             result?;
         }
         Ok(())
@@ -700,14 +706,14 @@ impl FakeMegaMultiServerBuilder {
         ))
     }
 
-    /// Registers a synthetic public folder URL whose API fetch fails with an HTTP error.
+    /// Registers a synthetic public folder URL whose API fetch fails immediately with MEGA ENOENT (-9).
     #[must_use]
     pub fn add_failing_folder(&mut self, seed: u64) -> String {
         let handle = new_handle();
         let key = derive_bytes::<16>(seed, 0xDEAD_BEEF_0000_0001);
         self.inner
             .failing_handles
-            .insert(handle.clone(), StatusCode::INTERNAL_SERVER_ERROR);
+            .insert(handle.clone(), StatusCode::NOT_FOUND);
         format!(
             "https://mega.nz/folder/{handle}#{}",
             BASE64_URL_SAFE_NO_PAD.encode(key)
@@ -748,11 +754,10 @@ impl FakeMegaMultiServerBuilder {
                         get(handle_multi_download_range),
                     )
                     .with_state(state);
-                axum::serve(listener, app)
-                    .with_graceful_shutdown(async move {
-                        let _ = shutdown_rx.await;
-                    })
-                    .await
+                tokio::select! {
+                    result = axum::serve(listener, app) => result,
+                    _ = shutdown_rx => Ok(()),
+                }
             })
         });
 
@@ -780,12 +785,19 @@ impl FakeMegaMultiServer {
             let _ = tx.send(());
         }
         if let Some(thread) = self.server_thread.take() {
-            let result = tokio::task::spawn_blocking(move || thread.join())
-                .await
-                .map_err(|error| {
-                    io::Error::other(format!("fake MEGA server join failed: {error}"))
-                })?
-                .map_err(|_| io::Error::other("fake MEGA server thread panicked"))?;
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                tokio::task::spawn_blocking(move || thread.join()),
+            )
+            .await
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "fake MEGA server shutdown timed out after 5s",
+                )
+            })?
+            .map_err(|error| io::Error::other(format!("fake MEGA server join failed: {error}")))?
+            .map_err(|_| io::Error::other("fake MEGA server thread panicked"))?;
             result?;
         }
         Ok(())
@@ -918,8 +930,9 @@ async fn handle_multi_command_batch(
         let Some(folder_handle) = query.n.as_deref() else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        if let Some(&status) = state.failing_handles.get(folder_handle) {
-            return status.into_response();
+        if state.failing_handles.contains_key(folder_handle) {
+            // Return MEGA's permanent ENOENT (-9) error so mega-rs fails immediately without retry backoff.
+            return Json(vec![-9_i32]).into_response();
         }
         let Some(nodes) = state.folders.get(folder_handle) else {
             return StatusCode::NOT_FOUND.into_response();
@@ -934,8 +947,8 @@ async fn handle_multi_command_batch(
         let Some(handle) = request.p.as_deref().or(request.n.as_deref()) else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        if let Some(&status) = state.failing_handles.get(handle) {
-            return status.into_response();
+        if state.failing_handles.contains_key(handle) {
+            return Json(vec![-9_i32]).into_response();
         }
         let Some(entry) = state.files.get(handle) else {
             return StatusCode::NOT_FOUND.into_response();

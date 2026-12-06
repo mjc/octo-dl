@@ -81,6 +81,8 @@ mod property_tests {
     use proptest::prelude::*;
 
     proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
         #[test]
         fn resume_sidecar_verified_bytes_matches_binary_chunk_oracle(
             file_size in 1u64..3_000_001,

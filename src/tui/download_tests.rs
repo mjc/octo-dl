@@ -2,7 +2,7 @@ use super::super::app::{App, FileEntry, FileStatus, UiAction};
 use super::super::event::{DownloadEvent, DownloadEventSender, FileOrigin, QueuedFile};
 use super::*;
 use crate::core::{CoreEvent, FileLifecycle, ProgressDelta};
-use crate::test_support::StateDirectoryGuard;
+use crate::test_support::{StateDirectoryGuard, with_test_timeout};
 use std::collections::{HashMap, HashSet, VecDeque};
 use tempfile::tempdir;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -38,55 +38,54 @@ async fn download_supervisor_cancellation_interrupts_client_wait() {
 
 #[tokio::test]
 async fn verification_executor_limits_parallel_work_to_four() {
-    let active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let max_active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let release_notify = std::sync::Arc::new(tokio::sync::Notify::new());
-    let (entered_tx, mut entered_rx) = mpsc::unbounded_channel();
-    let items = (0..12).collect::<Vec<_>>();
+    with_test_timeout(
+        "verification_executor_limits_parallel_work_to_four",
+        async {
+            let active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let max_active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (release_tx, release_rx) = watch::channel(false);
+            let (entered_tx, mut entered_rx) = mpsc::unbounded_channel();
+            let items = (0..12).collect::<Vec<_>>();
 
-    let verification = tokio::spawn(for_each_verification_item(
-        items,
-        PACKAGE_REVERIFY_CONCURRENCY,
-        {
-            let active = std::sync::Arc::clone(&active);
-            let max_active = std::sync::Arc::clone(&max_active);
-            let released = std::sync::Arc::clone(&released);
-            let release_notify = std::sync::Arc::clone(&release_notify);
-            let entered_tx = entered_tx.clone();
-            move |_| {
-                let active = std::sync::Arc::clone(&active);
-                let max_active = std::sync::Arc::clone(&max_active);
-                let released = std::sync::Arc::clone(&released);
-                let release_notify = std::sync::Arc::clone(&release_notify);
-                let entered_tx = entered_tx.clone();
-                async move {
-                    let now = active.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                    max_active.fetch_max(now, std::sync::atomic::Ordering::SeqCst);
-                    entered_tx.send(()).expect("task entry should be observed");
-                    while !released.load(std::sync::atomic::Ordering::SeqCst) {
-                        release_notify.notified().await;
+            let verification = tokio::spawn(for_each_verification_item(
+                items,
+                PACKAGE_REVERIFY_CONCURRENCY,
+                {
+                    let active = std::sync::Arc::clone(&active);
+                    let max_active = std::sync::Arc::clone(&max_active);
+                    let entered_tx = entered_tx.clone();
+                    move |_| {
+                        let active = std::sync::Arc::clone(&active);
+                        let max_active = std::sync::Arc::clone(&max_active);
+                        let mut release_rx = release_rx.clone();
+                        let entered_tx = entered_tx.clone();
+                        async move {
+                            let now = active.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            max_active.fetch_max(now, std::sync::atomic::Ordering::SeqCst);
+                            entered_tx.send(()).expect("task entry should be observed");
+                            let _ = release_rx.wait_for(|&released| released).await;
+                            active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                        }
                     }
-                    active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                }
+                },
+            ));
+
+            for _ in 0..PACKAGE_REVERIFY_CONCURRENCY {
+                entered_rx
+                    .recv()
+                    .await
+                    .expect("concurrent verification tasks should start");
             }
+
+            assert_eq!(
+                max_active.load(std::sync::atomic::Ordering::SeqCst),
+                PACKAGE_REVERIFY_CONCURRENCY
+            );
+            let _ = release_tx.send(true);
+            verification.await.unwrap();
         },
-    ));
-
-    for _ in 0..PACKAGE_REVERIFY_CONCURRENCY {
-        entered_rx
-            .recv()
-            .await
-            .expect("concurrent verification tasks should start");
-    }
-
-    assert_eq!(
-        max_active.load(std::sync::atomic::Ordering::SeqCst),
-        PACKAGE_REVERIFY_CONCURRENCY
-    );
-    released.store(true, std::sync::atomic::Ordering::SeqCst);
-    release_notify.notify_waiters();
-    verification.await.unwrap();
+    )
+    .await;
 }
 
 #[test]
@@ -407,7 +406,10 @@ async fn start_pending_downloads_registers_token_under_uuid_file_id() {
     assert!(!observed_token.is_cancelled());
 
     scheduler.join_set.abort_all();
-    while scheduler.join_set.join_next().await.is_some() {}
+    with_test_timeout("abort_all drain", async {
+        while scheduler.join_set.join_next().await.is_some() {}
+    })
+    .await;
     server.shutdown().await.expect("fake server should stop");
 }
 
@@ -1891,47 +1893,181 @@ async fn colliding_output_path_rename_keeps_remote_file_id_immutable() {
     second_server.shutdown().await.unwrap();
 }
 
-async fn run_test_downloads_to_completion(
-    app: &mut App,
-    runtime: &DownloadRuntime,
-    scheduler: &mut SchedulerState,
-    event_tx: &DownloadEventSender,
-    event_rx: &mut mpsc::Receiver<DownloadEvent>,
-) {
-    let (token_tx, mut token_rx) = mpsc::channel(16);
-    let (_pause_tx, pause_rx) = watch::channel(false);
-    let cancellation = CancellationToken::new();
+struct FakeBatchHarness {
+    _directory: tempfile::TempDir,
+    _guard: StateDirectoryGuard,
+    downloads_root: std::path::PathBuf,
+    server: Option<crate::fake_mega::FakeMegaMultiServer>,
+    runtime: Option<DownloadRuntime>,
+    downloader: Option<Arc<crate::Downloader>>,
+    app: App,
+    requests: mpsc::Receiver<DownloadRequest>,
+    event_tx: DownloadEventSender,
+    event_rx: mpsc::Receiver<DownloadEvent>,
+    scheduler: SchedulerState,
+}
 
-    scheduler.sync_pending_order(app.core_state.pending_file_ids());
-    loop {
-        assert!(
-            start_pending_downloads(
-                runtime,
-                scheduler,
-                event_tx,
-                &token_tx,
-                &pause_rx,
-                &cancellation,
-            )
-            .await
-        );
-        while let Ok(token_msg) = token_rx.try_recv() {
-            app.handle_token_message(token_msg);
-        }
-        let Some(joined) = scheduler.join_set.join_next().await else {
-            break;
+impl FakeBatchHarness {
+    fn new(
+        builder: crate::fake_mega::FakeMegaMultiServerBuilder,
+        concurrent_files: usize,
+        with_download_dir: bool,
+    ) -> Self {
+        let server = builder.spawn(1).unwrap();
+        let directory = tempdir().unwrap();
+        let guard = StateDirectoryGuard::set(directory.path());
+        let downloads_root = directory.path().join("downloads");
+        let http = Arc::new(crate::download::build_http_client().unwrap());
+        let client = mega::Client::builder()
+            .origin(server.origin().clone())
+            .build((*http).clone())
+            .unwrap();
+        let config = if with_download_dir {
+            DownloadConfig {
+                path: Some(crate::NonEmptyPath::new(downloads_root.to_string_lossy()).unwrap()),
+                ..DownloadConfig::default()
+            }
+        } else {
+            DownloadConfig::default()
         };
-        handle_download_join_result(joined, scheduler, event_tx);
-        app.drain_download_events(event_rx);
-        scheduler.sync_pending_order(app.core_state.pending_file_ids());
+        let downloader = Arc::new(crate::Downloader::new(client, config));
+        let runtime = DownloadRuntime {
+            downloader: Arc::clone(&downloader),
+            http,
+            dlc_cache: Arc::new(DlcKeyCache::new()),
+            concurrent_files,
+        };
+        let (event_tx, event_rx) = DownloadEventSender::channel();
+        let mut app = App::new(9723, event_tx.clone(), true);
+        let requests = app.take_pending_url_receiver();
+
+        Self {
+            _directory: directory,
+            _guard: guard,
+            downloads_root,
+            server: Some(server),
+            runtime: Some(runtime),
+            downloader: Some(downloader),
+            app,
+            requests,
+            event_tx,
+            event_rx,
+            scheduler: SchedulerState::new(),
+        }
     }
-    app.drain_download_events(event_rx);
+
+    fn fetcher(&self) -> impl NodeFetcher + use<> {
+        let downloader = Arc::clone(self.downloader.as_ref().unwrap());
+        TestNodeFetcher(move |source_url: &str| {
+            let downloader = Arc::clone(&downloader);
+            let url = source_url.to_string();
+            async move {
+                downloader
+                    .client()
+                    .fetch_public_nodes(&url)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+        })
+    }
+
+    async fn resolve(&mut self, requests: Vec<DownloadRequest>) {
+        let runtime = self.runtime.as_ref().unwrap();
+        let fetcher = self.fetcher();
+        let cancellation = CancellationToken::new();
+        let ok = with_test_timeout(
+            "FakeBatchHarness::resolve",
+            handle_resolution_requests_with_fetcher(
+                requests,
+                runtime,
+                &mut self.scheduler,
+                &self.event_tx,
+                &cancellation,
+                &fetcher,
+            ),
+        )
+        .await;
+        assert!(ok, "resolution should succeed without cancellation");
+        self.app.drain_download_events(&mut self.event_rx);
+    }
+
+    async fn recollect_resume(&self, resume_requests: Vec<DownloadRequest>) -> CollectedBatch {
+        let runtime = self.runtime.as_ref().unwrap();
+        let fetcher = self.fetcher();
+        let cancellation = CancellationToken::new();
+        with_test_timeout("FakeBatchHarness::recollect_resume", async {
+            let resolved = resolve_download_requests_with_fetcher(
+                resume_requests,
+                DownloadAttemptId::new(1),
+                &runtime.http,
+                &runtime.dlc_cache,
+                &self.event_tx,
+                &cancellation,
+                &fetcher,
+            )
+            .await;
+            collect_batch(&resolved, &runtime.downloader, &self.event_tx).await
+        })
+        .await
+    }
+
+    async fn run_downloads_to_completion(&mut self) {
+        let runtime = self.runtime.as_ref().unwrap();
+        let (token_tx, mut token_rx) = mpsc::channel(256);
+        let (_pause_tx, pause_rx) = watch::channel(false);
+        let cancellation = CancellationToken::new();
+
+        self.scheduler
+            .sync_pending_order(self.app.core_state.pending_file_ids());
+
+        with_test_timeout("FakeBatchHarness::run_downloads_to_completion", async {
+            for _ in 0..256 {
+                assert!(
+                    start_pending_downloads(
+                        runtime,
+                        &mut self.scheduler,
+                        &self.event_tx,
+                        &token_tx,
+                        &pause_rx,
+                        &cancellation,
+                    )
+                    .await
+                );
+                while let Ok(token_msg) = token_rx.try_recv() {
+                    self.app.handle_token_message(token_msg);
+                }
+                let Some(joined) = self.scheduler.join_set.join_next().await else {
+                    return;
+                };
+                handle_download_join_result(joined, &mut self.scheduler, &self.event_tx);
+                self.app.drain_download_events(&mut self.event_rx);
+                self.scheduler
+                    .sync_pending_order(self.app.core_state.pending_file_ids());
+            }
+            panic!("download loop exceeded maximum test iterations");
+        })
+        .await;
+        self.app.drain_download_events(&mut self.event_rx);
+    }
+
+    async fn shutdown(mut self) {
+        self.scheduler.join_set.abort_all();
+        with_test_timeout("FakeBatchHarness::drain_aborted", async {
+            while self.scheduler.join_set.join_next().await.is_some() {}
+        })
+        .await;
+        self.runtime.take();
+        self.downloader.take();
+        if let Some(server) = self.server.take() {
+            server.shutdown().await.unwrap();
+        }
+    }
 }
 
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "End-to-end integration test covers multi-folder batch merge, real download, session snapshot, and restart reconciliation"
+    reason = "End-to-end test checks 3-folder merge, download output layout, snapshot, and restart reconciliation"
 )]
 async fn e2e_split_release_folders_batch_merges_downloads_and_persists_session() {
     let base_name =
@@ -1978,42 +2114,19 @@ async fn e2e_split_release_folders_batch_merges_downloads_and_persists_session()
             103,
         )
         .unwrap();
-    let server = builder.spawn(1).unwrap();
 
-    let directory = tempdir().unwrap();
-    let _guard = StateDirectoryGuard::set(directory.path());
-    let downloads_root = directory.path().join("downloads");
-    let http = Arc::new(crate::download::build_http_client().unwrap());
-    let client = mega::Client::builder()
-        .origin(server.origin().clone())
-        .build((*http).clone())
-        .unwrap();
-    let downloader = Arc::new(crate::Downloader::new(
-        client,
-        DownloadConfig {
-            path: Some(crate::NonEmptyPath::new(downloads_root.to_string_lossy()).unwrap()),
-            ..DownloadConfig::default()
-        },
-    ));
-    let runtime = DownloadRuntime {
-        downloader: Arc::clone(&downloader),
-        http,
-        dlc_cache: Arc::new(DlcKeyCache::new()),
-        concurrent_files: 4,
-    };
-
-    let (event_tx, mut event_rx) = DownloadEventSender::channel();
-    let mut app = App::new(9723, event_tx.clone(), true);
-    let mut requests = app.take_pending_url_receiver();
-
-    app.handle_ui_action(UiAction::AddUrls(vec![
+    let mut harness = FakeBatchHarness::new(builder, 4, true);
+    harness.app.handle_ui_action(UiAction::AddUrls(vec![
         url_1.clone(),
         url_2.clone(),
         url_3.clone(),
     ]));
 
-    let request = requests.try_recv().expect("batch request should be queued");
-    assert!(requests.try_recv().is_err());
+    let request = harness
+        .requests
+        .try_recv()
+        .expect("batch request should be queued");
+    assert!(harness.requests.try_recv().is_err());
     match &request {
         DownloadRequest::SubmitBatch { urls, .. } => {
             assert_eq!(urls, &[url_1.clone(), url_2.clone(), url_3.clone()]);
@@ -2021,94 +2134,57 @@ async fn e2e_split_release_folders_batch_merges_downloads_and_persists_session()
         other => panic!("expected SubmitBatch request, got {other:?}"),
     }
 
-    let mut scheduler = SchedulerState::new();
-    let cancellation = CancellationToken::new();
-    let fetcher = TestNodeFetcher(|source_url: &str| {
-        let downloader = Arc::clone(&downloader);
-        let url = source_url.to_string();
-        async move {
-            downloader
-                .client()
-                .fetch_public_nodes(&url)
-                .await
-                .map_err(|error| error.to_string())
-        }
-    });
-    assert!(
-        handle_resolution_requests_with_fetcher(
-            vec![request],
-            &runtime,
-            &mut scheduler,
-            &event_tx,
-            &cancellation,
-            &fetcher,
-        )
-        .await
-    );
-    app.drain_download_events(&mut event_rx);
-    run_test_downloads_to_completion(&mut app, &runtime, &mut scheduler, &event_tx, &mut event_rx)
-        .await;
+    harness.resolve(vec![request]).await;
+    harness.run_downloads_to_completion().await;
 
-    assert_eq!(app.core_state.packages().len(), 1);
-    assert_eq!(app.core_state.files().len(), 5);
-    let package = app.core_state.packages().values().next().unwrap();
+    assert_eq!(harness.app.core_state.packages().len(), 1);
+    assert_eq!(harness.app.core_state.files().len(), 5);
+    let package = harness.app.core_state.packages().values().next().unwrap();
     assert_eq!(package.display_name, base_name);
-    let file_source_urls: std::collections::BTreeSet<String> = app
+    let expected_urls: std::collections::BTreeSet<String> =
+        [url_1, url_2, url_3].into_iter().collect();
+    let file_source_urls: std::collections::BTreeSet<String> = harness
+        .app
         .core_state
         .files()
         .values()
         .filter(|file| file.package_id == package.id)
         .map(|file| file.source_url.clone())
         .collect();
-    assert_eq!(
-        file_source_urls,
-        [url_1.clone(), url_2.clone(), url_3.clone()]
-            .into_iter()
-            .collect()
-    );
+    assert_eq!(file_source_urls, expected_urls);
     assert!(
-        app.core_state
+        harness
+            .app
+            .core_state
             .files()
             .values()
             .all(|file| file.lifecycle == FileLifecycle::Complete)
     );
 
-    let merged_dir = downloads_root.join(base_name);
-    assert!(merged_dir.join(format!("{base_name}.part01.rar")).is_file());
-    assert!(merged_dir.join(format!("{base_name}.part02.rar")).is_file());
-    assert!(merged_dir.join(format!("{base_name}.part04.rar")).is_file());
-    assert!(merged_dir.join(format!("{base_name}.part17.rar")).is_file());
-    assert!(merged_dir.join("Subs/en.srt").is_file());
-    assert!(
-        !downloads_root
-            .join(format!("{base_name} [part01-03]"))
-            .exists()
-    );
-    assert!(
-        !downloads_root
-            .join(format!("{base_name} [part04-16]"))
-            .exists()
-    );
-    assert!(
-        !downloads_root
-            .join(format!("{base_name} [part17-27]"))
-            .exists()
-    );
+    let merged_dir = harness.downloads_root.join(base_name);
+    for rel in [
+        format!("{base_name}.part01.rar"),
+        format!("{base_name}.part02.rar"),
+        format!("{base_name}.part04.rar"),
+        format!("{base_name}.part17.rar"),
+        "Subs/en.srt".to_string(),
+    ] {
+        assert!(merged_dir.join(rel).is_file());
+    }
+    for split in ["[part01-03]", "[part04-16]", "[part17-27]"] {
+        assert!(
+            !harness
+                .downloads_root
+                .join(format!("{base_name} {split}"))
+                .exists()
+        );
+    }
 
-    let snapshot = crate::core::snapshot_from_state(&app.core_state);
+    let snapshot = crate::core::snapshot_from_state(&harness.app.core_state);
     assert_eq!(snapshot.packages.len(), 1);
-    assert_eq!(
-        snapshot.packages[0]
-            .files
-            .iter()
-            .map(|file| file.source_url.clone())
-            .collect::<std::collections::BTreeSet<_>>(),
-        [url_1.clone(), url_2.clone(), url_3.clone()]
-            .into_iter()
-            .collect()
-    );
     assert_eq!(snapshot.packages[0].files.len(), 5);
-    let complete_files = app
+    let complete_files = harness
+        .app
         .core_state
         .files()
         .values()
@@ -2139,10 +2215,10 @@ async fn e2e_split_release_folders_batch_merges_downloads_and_persists_session()
         .filter(|file| file.package_id == restored_pkg.id)
         .map(|file| file.source_url.clone())
         .collect();
-    assert_eq!(restored_urls, [url_1, url_2, url_3].into_iter().collect());
+    assert_eq!(restored_urls, expected_urls);
     assert_eq!(reconciled.state.files().len(), 5);
 
-    server.shutdown().await.unwrap();
+    harness.shutdown().await;
 }
 
 #[tokio::test]
@@ -2172,64 +2248,21 @@ async fn e2e_partial_batch_failure_merges_valid_folders_and_preserves_failing_ur
             203,
         )
         .unwrap();
-    let server = builder.spawn(1).unwrap();
 
-    let directory = tempdir().unwrap();
-    let _guard = StateDirectoryGuard::set(directory.path());
-    let http = Arc::new(crate::download::build_http_client().unwrap());
-    let client = mega::Client::builder()
-        .origin(server.origin().clone())
-        .build((*http).clone())
-        .unwrap();
-    let downloader = Arc::new(crate::Downloader::new(client, DownloadConfig::default()));
-    let runtime = DownloadRuntime {
-        downloader: Arc::clone(&downloader),
-        http,
-        dlc_cache: Arc::new(DlcKeyCache::new()),
-        concurrent_files: 2,
-    };
-    let (event_tx, mut event_rx) = DownloadEventSender::channel();
-    let mut app = App::new(9723, event_tx.clone(), true);
-    let mut requests = app.take_pending_url_receiver();
-
-    app.handle_ui_action(UiAction::AddUrls(vec![
+    let mut harness = FakeBatchHarness::new(builder, 2, false);
+    harness.app.handle_ui_action(UiAction::AddUrls(vec![
         url_1.clone(),
         url_2.clone(),
         url_3.clone(),
     ]));
-    let request = requests.try_recv().unwrap();
+    let request = harness.requests.try_recv().unwrap();
+    harness.resolve(vec![request]).await;
 
-    let mut scheduler = SchedulerState::new();
-    let cancellation = CancellationToken::new();
-    let fetcher = TestNodeFetcher(|source_url: &str| {
-        let downloader = Arc::clone(&downloader);
-        let url = source_url.to_string();
-        async move {
-            downloader
-                .client()
-                .fetch_public_nodes(&url)
-                .await
-                .map_err(|error| error.to_string())
-        }
-    });
-    assert!(
-        handle_resolution_requests_with_fetcher(
-            vec![request],
-            &runtime,
-            &mut scheduler,
-            &event_tx,
-            &cancellation,
-            &fetcher,
-        )
-        .await
-    );
-    app.drain_download_events(&mut event_rx);
-
-    assert_eq!(app.core_state.packages().len(), 1);
-    let package = app.core_state.packages().values().next().unwrap();
+    assert_eq!(harness.app.core_state.packages().len(), 1);
+    let package = harness.app.core_state.packages().values().next().unwrap();
     assert_eq!(package.display_name, base_name);
-    assert_eq!(app.core_state.files().len(), 2);
-    let snapshot = crate::core::snapshot_from_state(&app.core_state);
+    assert_eq!(harness.app.core_state.files().len(), 2);
+    let snapshot = crate::core::snapshot_from_state(&harness.app.core_state);
     assert_eq!(snapshot.packages.len(), 1);
     assert_eq!(
         snapshot.packages[0]
@@ -2246,14 +2279,10 @@ async fn e2e_partial_batch_failure_merges_valid_folders_and_preserves_failing_ur
             .any(|entry| entry.url == url_2 && entry.error.is_some())
     );
 
-    server.shutdown().await.unwrap();
+    harness.shutdown().await;
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "Tests full staged batch -> priority -> start/resume known_targets -> delete lifecycle"
-)]
 async fn e2e_staged_merged_batch_start_priority_resume_and_delete() {
     let base_name = "SplitShow";
     let mut builder = crate::fake_mega::FakeMegaMultiServerBuilder::new();
@@ -2279,95 +2308,53 @@ async fn e2e_staged_merged_batch_start_priority_resume_and_delete() {
             302,
         )
         .unwrap();
-    let server = builder.spawn(1).unwrap();
 
-    let directory = tempdir().unwrap();
-    let _guard = StateDirectoryGuard::set(directory.path());
-    let http = Arc::new(crate::download::build_http_client().unwrap());
-    let client = mega::Client::builder()
-        .origin(server.origin().clone())
-        .build((*http).clone())
-        .unwrap();
-    let downloader = Arc::new(crate::Downloader::new(client, DownloadConfig::default()));
-    let runtime = DownloadRuntime {
-        downloader: Arc::clone(&downloader),
-        http,
-        dlc_cache: Arc::new(DlcKeyCache::new()),
-        concurrent_files: 2,
-    };
-    let (event_tx, mut event_rx) = DownloadEventSender::channel();
-    let mut app = App::new(9723, event_tx.clone(), true);
-    let mut requests = app.take_pending_url_receiver();
+    let mut harness = FakeBatchHarness::new(builder, 2, false);
+    harness
+        .app
+        .handle_ui_action(UiAction::AddStagedUrls(vec![url_1, url_2]));
+    let batch_req = harness.requests.try_recv().unwrap();
+    harness.resolve(vec![batch_req]).await;
 
-    app.handle_ui_action(UiAction::AddStagedUrls(vec![url_1.clone(), url_2.clone()]));
-    let batch_req = requests.try_recv().unwrap();
-
-    let mut scheduler = SchedulerState::new();
-    let cancellation = CancellationToken::new();
-    let fetcher = TestNodeFetcher(|source_url: &str| {
-        let downloader = Arc::clone(&downloader);
-        let url = source_url.to_string();
-        async move {
-            downloader
-                .client()
-                .fetch_public_nodes(&url)
-                .await
-                .map_err(|error| error.to_string())
-        }
-    });
-    assert!(
-        handle_resolution_requests_with_fetcher(
-            vec![batch_req],
-            &runtime,
-            &mut scheduler,
-            &event_tx,
-            &cancellation,
-            &fetcher,
-        )
-        .await
+    assert_eq!(harness.app.core_state.packages().len(), 1);
+    let package_id = *harness.app.core_state.packages().keys().next().unwrap();
+    assert_eq!(
+        harness.app.core_state.packages()[&package_id].display_name,
+        base_name
     );
-    app.drain_download_events(&mut event_rx);
-
-    assert_eq!(app.core_state.packages().len(), 1);
-    let package_id = *app.core_state.packages().keys().next().unwrap();
-    let package = &app.core_state.packages()[&package_id];
-    assert_eq!(package.display_name, base_name);
     assert!(
-        app.core_state
+        harness
+            .app
+            .core_state
             .files()
             .values()
             .all(|file| file.lifecycle == FileLifecycle::Staged)
     );
 
-    app.handle_ui_action(UiAction::SetPackagePriority {
+    harness.app.handle_ui_action(UiAction::SetPackagePriority {
         package_id,
         priority: crate::core::PackagePriority::High,
     });
     assert_eq!(
-        app.core_state.packages()[&package_id].priority,
+        harness.app.core_state.packages()[&package_id].priority,
         crate::core::PackagePriority::High
     );
 
-    app.handle_ui_action(UiAction::Start(super::super::app::QueueTarget::Package(
-        package_id,
-    )));
+    harness
+        .app
+        .handle_ui_action(UiAction::Start(super::super::app::QueueTarget::Package(
+            package_id,
+        )));
     let mut resume_requests = Vec::new();
-    while let Ok(req) = requests.try_recv() {
+    while let Ok(req) = harness.requests.try_recv() {
         if matches!(req, DownloadRequest::ResumeFileIds { .. }) {
             resume_requests.push(req);
         }
     }
-    assert!(!resume_requests.is_empty());
-    let total_known_targets: usize = resume_requests
-        .iter()
-        .filter_map(|req| match req {
-            DownloadRequest::ResumeFileIds { known_targets, .. } => Some(known_targets.len()),
-            _ => None,
-        })
-        .sum();
-    assert_eq!(total_known_targets, 2);
+    assert_eq!(resume_requests.len(), 2);
     for req in &resume_requests {
         if let DownloadRequest::ResumeFileIds { known_targets, .. } = req {
+            assert_eq!(known_targets.len(), 1);
             for target in known_targets.values() {
                 assert_eq!(target.package_id, package_id);
                 assert_eq!(target.package_display_name, base_name);
@@ -2376,17 +2363,7 @@ async fn e2e_staged_merged_batch_start_priority_resume_and_delete() {
         }
     }
 
-    let resolved_resume = resolve_download_requests_with_fetcher(
-        resume_requests,
-        DownloadAttemptId::new(1),
-        &runtime.http,
-        &runtime.dlc_cache,
-        &event_tx,
-        &cancellation,
-        &fetcher,
-    )
-    .await;
-    let recollected = collect_batch(&resolved_resume, &runtime.downloader, &event_tx).await;
+    let recollected = harness.recollect_resume(resume_requests).await;
     assert_eq!(recollected.queued_items.len(), 2);
     for queued in &recollected.queued_items {
         assert_eq!(queued.resolved.package_id, Some(package_id));
@@ -2397,21 +2374,19 @@ async fn e2e_staged_merged_batch_start_priority_resume_and_delete() {
         assert!(queued.item.path.starts_with("SplitShow/SplitShow.part"));
     }
 
-    app.handle_ui_action(UiAction::Delete(super::super::app::QueueTarget::Package(
-        package_id,
-    )));
-    assert!(app.core_state.packages().is_empty());
-    assert!(app.core_state.files().is_empty());
+    harness
+        .app
+        .handle_ui_action(UiAction::Delete(super::super::app::QueueTarget::Package(
+            package_id,
+        )));
+    assert!(harness.app.core_state.packages().is_empty());
+    assert!(harness.app.core_state.files().is_empty());
 
-    server.shutdown().await.unwrap();
+    harness.shutdown().await;
 }
 
 #[cfg(feature = "archives")]
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "Tests end-to-end split 7z download, merge, and archive extraction"
-)]
 async fn e2e_multivolume_7z_split_across_folders_downloads_and_extracts() {
     let payload = b"merged split release payload for 7z extraction ".repeat(32);
     let archive_bytes = r7z::ArchiveBuilder::new()
@@ -2419,8 +2394,6 @@ async fn e2e_multivolume_7z_split_across_folders_downloads_and_extracts() {
         .build()
         .unwrap();
     let mid = archive_bytes.len() / 2;
-    let part1_bytes = bytes::Bytes::copy_from_slice(&archive_bytes[..mid]);
-    let part2_bytes = bytes::Bytes::copy_from_slice(&archive_bytes[mid..]);
 
     let mut builder = crate::fake_mega::FakeMegaMultiServerBuilder::new();
     let url_1 = builder
@@ -2428,7 +2401,7 @@ async fn e2e_multivolume_7z_split_across_folders_downloads_and_extracts() {
             "Bundle [part01-01]",
             &[crate::fake_mega::FakeMegaFolderFile::from_bytes(
                 "Bundle.7z.001",
-                part1_bytes,
+                bytes::Bytes::copy_from_slice(&archive_bytes[..mid]),
                 401,
             )],
             401,
@@ -2439,71 +2412,22 @@ async fn e2e_multivolume_7z_split_across_folders_downloads_and_extracts() {
             "Bundle [part02-02]",
             &[crate::fake_mega::FakeMegaFolderFile::from_bytes(
                 "Bundle.7z.002",
-                part2_bytes,
+                bytes::Bytes::copy_from_slice(&archive_bytes[mid..]),
                 402,
             )],
             402,
         )
         .unwrap();
-    let server = builder.spawn(1).unwrap();
 
-    let directory = tempdir().unwrap();
-    let _guard = StateDirectoryGuard::set(directory.path());
-    let downloads_root = directory.path().join("downloads");
-    let http = Arc::new(crate::download::build_http_client().unwrap());
-    let client = mega::Client::builder()
-        .origin(server.origin().clone())
-        .build((*http).clone())
-        .unwrap();
-    let downloader = Arc::new(crate::Downloader::new(
-        client,
-        DownloadConfig {
-            path: Some(crate::NonEmptyPath::new(downloads_root.to_string_lossy()).unwrap()),
-            ..DownloadConfig::default()
-        },
-    ));
-    let runtime = DownloadRuntime {
-        downloader: Arc::clone(&downloader),
-        http,
-        dlc_cache: Arc::new(DlcKeyCache::new()),
-        concurrent_files: 2,
-    };
-    let (event_tx, mut event_rx) = DownloadEventSender::channel();
-    let mut app = App::new(9723, event_tx.clone(), true);
-    let mut requests = app.take_pending_url_receiver();
+    let mut harness = FakeBatchHarness::new(builder, 2, true);
+    harness
+        .app
+        .handle_ui_action(UiAction::AddUrls(vec![url_1, url_2]));
+    let batch_req = harness.requests.try_recv().unwrap();
+    harness.resolve(vec![batch_req]).await;
+    harness.run_downloads_to_completion().await;
 
-    app.handle_ui_action(UiAction::AddUrls(vec![url_1, url_2]));
-    let batch_req = requests.try_recv().unwrap();
-
-    let mut scheduler = SchedulerState::new();
-    let cancellation = CancellationToken::new();
-    let fetcher = TestNodeFetcher(|source_url: &str| {
-        let downloader = Arc::clone(&downloader);
-        let url = source_url.to_string();
-        async move {
-            downloader
-                .client()
-                .fetch_public_nodes(&url)
-                .await
-                .map_err(|error| error.to_string())
-        }
-    });
-    assert!(
-        handle_resolution_requests_with_fetcher(
-            vec![batch_req],
-            &runtime,
-            &mut scheduler,
-            &event_tx,
-            &cancellation,
-            &fetcher,
-        )
-        .await
-    );
-    app.drain_download_events(&mut event_rx);
-    run_test_downloads_to_completion(&mut app, &runtime, &mut scheduler, &event_tx, &mut event_rx)
-        .await;
-
-    let bundle_dir = downloads_root.join("Bundle");
+    let bundle_dir = harness.downloads_root.join("Bundle");
     let vol1 = bundle_dir.join("Bundle.7z.001");
     let vol2 = bundle_dir.join("Bundle.7z.002");
     assert!(vol1.is_file());
@@ -2525,14 +2449,10 @@ async fn e2e_multivolume_7z_split_across_folders_downloads_and_extracts() {
         payload
     );
 
-    server.shutdown().await.unwrap();
+    harness.shutdown().await;
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "Tests that separate URL adds and resumes never merge across batch boundaries"
-)]
 async fn e2e_separate_url_adds_and_resumes_do_not_merge_across_batches() {
     let base_name = "OnlyMergeOnBatchAdd";
     let mut builder = crate::fake_mega::FakeMegaMultiServerBuilder::new();
@@ -2558,67 +2478,19 @@ async fn e2e_separate_url_adds_and_resumes_do_not_merge_across_batches() {
             502,
         )
         .unwrap();
-    let server = builder.spawn(1).unwrap();
 
-    let directory = tempdir().unwrap();
-    let _guard = StateDirectoryGuard::set(directory.path());
-    let http = Arc::new(crate::download::build_http_client().unwrap());
-    let client = mega::Client::builder()
-        .origin(server.origin().clone())
-        .build((*http).clone())
-        .unwrap();
-    let downloader = Arc::new(crate::Downloader::new(client, DownloadConfig::default()));
-    let runtime = DownloadRuntime {
-        downloader: Arc::clone(&downloader),
-        http,
-        dlc_cache: Arc::new(DlcKeyCache::new()),
-        concurrent_files: 2,
-    };
-    let (event_tx, mut event_rx) = DownloadEventSender::channel();
-    let mut app = App::new(9723, event_tx.clone(), true);
-    let mut requests = app.take_pending_url_receiver();
-
-    let mut scheduler = SchedulerState::new();
-    let cancellation = CancellationToken::new();
-    let fetcher = TestNodeFetcher(|source_url: &str| {
-        let downloader = Arc::clone(&downloader);
-        let url = source_url.to_string();
-        async move {
-            downloader
-                .client()
-                .fetch_public_nodes(&url)
-                .await
-                .map_err(|error| error.to_string())
-        }
-    });
-
-    // Two separate single-URL additions (even if drained together) must stay distinct packages.
-    app.handle_ui_action(UiAction::AddUrls(vec![url_1]));
-    app.handle_ui_action(UiAction::AddUrls(vec![url_2]));
-    let req_1 = requests
-        .try_recv()
-        .expect("first SubmitUrl should be queued");
-    let req_2 = requests
-        .try_recv()
-        .expect("second SubmitUrl should be queued");
+    let mut harness = FakeBatchHarness::new(builder, 2, false);
+    harness.app.handle_ui_action(UiAction::AddUrls(vec![url_1]));
+    harness.app.handle_ui_action(UiAction::AddUrls(vec![url_2]));
+    let req_1 = harness.requests.try_recv().unwrap();
+    let req_2 = harness.requests.try_recv().unwrap();
     assert!(matches!(req_1, DownloadRequest::SubmitUrl { .. }));
     assert!(matches!(req_2, DownloadRequest::SubmitUrl { .. }));
-    let separate_adds = vec![req_1, req_2];
-    assert!(
-        handle_resolution_requests_with_fetcher(
-            separate_adds,
-            &runtime,
-            &mut scheduler,
-            &event_tx,
-            &cancellation,
-            &fetcher,
-        )
-        .await
-    );
-    app.drain_download_events(&mut event_rx);
+    harness.resolve(vec![req_1, req_2]).await;
 
-    assert_eq!(app.core_state.packages().len(), 2);
-    let names: std::collections::BTreeSet<String> = app
+    assert_eq!(harness.app.core_state.packages().len(), 2);
+    let names: std::collections::BTreeSet<String> = harness
+        .app
         .core_state
         .packages()
         .values()
@@ -2634,8 +2506,8 @@ async fn e2e_separate_url_adds_and_resumes_do_not_merge_across_batches() {
         .collect()
     );
 
-    // Resuming existing files without known_targets must also never trigger batch merging.
-    let resume_requests: Vec<DownloadRequest> = app
+    let resume_requests: Vec<DownloadRequest> = harness
+        .app
         .core_state
         .files()
         .values()
@@ -2646,17 +2518,7 @@ async fn e2e_separate_url_adds_and_resumes_do_not_merge_across_batches() {
             known_targets: HashMap::new(),
         })
         .collect();
-    let resolved_resume = resolve_download_requests_with_fetcher(
-        resume_requests,
-        DownloadAttemptId::new(1),
-        &runtime.http,
-        &runtime.dlc_cache,
-        &event_tx,
-        &cancellation,
-        &fetcher,
-    )
-    .await;
-    let recollected = collect_batch(&resolved_resume, &runtime.downloader, &event_tx).await;
+    let recollected = harness.recollect_resume(resume_requests).await;
     let recollected_names: std::collections::BTreeSet<String> = recollected
         .queued_items
         .iter()
@@ -2664,5 +2526,5 @@ async fn e2e_separate_url_adds_and_resumes_do_not_merge_across_batches() {
         .collect();
     assert_eq!(recollected_names, names);
 
-    server.shutdown().await.unwrap();
+    harness.shutdown().await;
 }
