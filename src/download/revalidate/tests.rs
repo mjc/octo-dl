@@ -137,7 +137,9 @@ async fn revalidate_sidecar_rejects_incomplete_fingerprint_without_disk_match() 
     let boundaries = mega::mega_chunk_boundaries(file_size);
     let first = &boundaries[0];
     let mut sidecar = sidecar_for_chunk(file_size, expected, first.index, [4u8; 16]);
-    let fingerprint = fingerprint_with_allocated_bytes(file_size, None);
+    let mut fingerprint = fingerprint_with_allocated_bytes(file_size, Some(first.length));
+    fingerprint.dev = None;
+    fingerprint.ino = None;
     sidecar.part_fingerprint = Some(fingerprint);
     let fs = MockFileSystem::new();
     fs.add_file(&part, file_size);
@@ -171,7 +173,8 @@ async fn revalidate_sidecar_recomputes_old_fingerprint_chunk_from_part() {
     let mut sidecar = sidecar_for_chunk(file_size, expected, first.index, mac);
     sidecar.part_fingerprint = TokioFileSystem::new().file_fingerprint(&part).await;
     if let Some(fingerprint) = sidecar.part_fingerprint.as_mut() {
-        fingerprint.allocated_bytes = None;
+        fingerprint.dev = None;
+        fingerprint.ino = None;
     }
 
     let validation = tokio_downloader()
@@ -206,7 +209,8 @@ async fn revalidate_sidecar_recomputes_chunk_index_at_its_offset() {
     let mut sidecar = sidecar_for_chunk(file_size, expected, second.index, mac);
     sidecar.part_fingerprint = TokioFileSystem::new().file_fingerprint(&part).await;
     if let Some(fingerprint) = sidecar.part_fingerprint.as_mut() {
-        fingerprint.allocated_bytes = None;
+        fingerprint.dev = None;
+        fingerprint.ino = None;
     }
 
     let validation = tokio_downloader()
@@ -281,6 +285,9 @@ async fn revalidate_sidecar_rejects_multiple_chunks_with_incomplete_fingerprint(
     let boundaries = mega::mega_chunk_boundaries(file_size);
     let first = &boundaries[0];
     let second = &boundaries[1];
+    let mut incomplete = fingerprint_with_allocated_bytes(file_size, Some(1));
+    incomplete.dev = None;
+    incomplete.ino = None;
     let sidecar = ResumeSidecar {
         version: CURRENT_RESUME_SIDECAR_VERSION,
         file_size,
@@ -297,7 +304,7 @@ async fn revalidate_sidecar_rejects_multiple_chunks_with_incomplete_fingerprint(
         ]
         .into_iter()
         .collect(),
-        part_fingerprint: Some(fingerprint_with_allocated_bytes(file_size, None)),
+        part_fingerprint: Some(incomplete),
     };
     let fs = MockFileSystem::new();
     fs.add_file(&part, file_size);
@@ -776,7 +783,7 @@ async fn revalidate_sidecar_revalidates_when_only_modified_time_changes() {
 }
 
 #[tokio::test]
-async fn revalidate_sidecar_revalidates_when_only_allocated_bytes_change() {
+async fn revalidate_sidecar_fast_trusts_when_only_allocated_bytes_change() {
     let dir = tempfile::tempdir().unwrap();
     let part = dir.path().join("file.bin.part");
     let file_size = 300_000_u64;
@@ -792,6 +799,8 @@ async fn revalidate_sidecar_revalidates_when_only_allocated_bytes_change() {
         .file_fingerprint(&part)
         .await
         .unwrap();
+    // Simulate ZFS/delayed-allocation block-count drift after TXG commit while
+    // file length, mtime, device, and inode remain unchanged.
     fingerprint.allocated_bytes = fingerprint
         .allocated_bytes
         .map(|allocated| allocated.saturating_add(512))
@@ -821,13 +830,12 @@ async fn revalidate_sidecar_revalidates_when_only_allocated_bytes_change() {
         progress.network.load(std::sync::atomic::Ordering::SeqCst),
         0
     );
+    assert_eq!(progress.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(
-        progress.calls.load(std::sync::atomic::Ordering::SeqCst),
-        usize::try_from(second.length.div_ceil(REVALIDATION_BUFFER_BYTES as u64)).unwrap()
-    );
-    assert_eq!(
-        progress.max_delta.load(std::sync::atomic::Ordering::SeqCst),
-        REVALIDATION_BUFFER_BYTES as u64
+        progress
+            .validation_starts
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
     );
 }
 
@@ -1364,9 +1372,9 @@ mod validation_property_tests {
             wrong_len.len = wrong_len.len.wrapping_add(delta);
             prop_assert!(!resume_fingerprint_matches(expected, wrong_len));
 
-            let mut wrong_alloc = expected;
-            wrong_alloc.allocated_bytes = Some(512u64.wrapping_add(delta));
-            prop_assert!(!resume_fingerprint_matches(expected, wrong_alloc));
+            let mut changed_alloc = expected;
+            changed_alloc.allocated_bytes = Some(512u64.wrapping_add(delta));
+            prop_assert!(resume_fingerprint_matches(expected, changed_alloc));
 
             let mut wrong_dev = expected;
             wrong_dev.dev = Some(7u64.wrapping_add(delta));

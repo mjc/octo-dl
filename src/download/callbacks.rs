@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use crate::core::ProgressDelta;
 use crate::stats::{DownloadStatsTracker, FileStats};
@@ -125,30 +127,62 @@ impl ProgressCallbackState {
     }
 }
 
+struct ChunkVerifiedTracker {
+    tracker: ResumeTracker,
+    last_checkpoint_at: Option<Instant>,
+}
+
 pub(super) struct ChunkVerifiedState {
-    pub(super) tracker: Mutex<ResumeTracker>,
+    tracker: Mutex<ChunkVerifiedTracker>,
     pub(super) sidecar_writer: LazySidecarWriter,
 }
 
 impl ChunkVerifiedState {
-    pub(super) const fn new(tracker: ResumeTracker, sidecar_writer: LazySidecarWriter) -> Self {
+    pub(super) fn new(tracker: ResumeTracker, sidecar_writer: LazySidecarWriter) -> Self {
+        let last_checkpoint_at =
+            (!sidecar_writer.checkpoint_interval().is_zero()).then(Instant::now);
         Self {
-            tracker: Mutex::new(tracker),
+            tracker: Mutex::new(ChunkVerifiedTracker {
+                tracker,
+                last_checkpoint_at,
+            }),
             sidecar_writer,
         }
     }
 
     pub(super) fn mark_verified(&self, index: u32, mac: [u8; 16]) {
+        let interval = self.sidecar_writer.checkpoint_interval();
         let snapshot = {
             let mut guard = super::sidecar_writer::lock_unpoisoned(&self.tracker);
-            guard
-                .mark_verified(index, mac)
-                .then(|| (guard.next_generation(), guard.snapshot()))
+            if !guard.tracker.mark_verified(index, mac) {
+                return;
+            }
+            let generation = guard.tracker.next_generation();
+            let due = if interval.is_zero() {
+                true
+            } else {
+                let now = Instant::now();
+                let elapsed = guard
+                    .last_checkpoint_at
+                    .is_none_or(|last| now.saturating_duration_since(last) >= interval);
+                if elapsed {
+                    guard.last_checkpoint_at = Some(now);
+                }
+                elapsed
+            };
+            let snapshot = due.then(|| (generation, guard.tracker.snapshot()));
+            drop(guard);
+            snapshot
         };
         if let Some((generation, snapshot)) = snapshot {
             self.sidecar_writer
                 .persist_verified_snapshot(generation, snapshot);
         }
+    }
+
+    pub(super) fn verified_chunks_map(&self) -> BTreeMap<u32, [u8; 16]> {
+        let guard = super::sidecar_writer::lock_unpoisoned(&self.tracker);
+        guard.tracker.verified_chunks_map()
     }
 
     pub(super) async fn finish_sidecar_writer(
@@ -158,7 +192,7 @@ impl ChunkVerifiedState {
         if shutdown == SidecarWriterShutdown::Flush {
             let snapshot = {
                 let guard = super::sidecar_writer::lock_unpoisoned(&self.tracker);
-                (guard.current_generation(), guard.snapshot())
+                (guard.tracker.current_generation(), guard.tracker.snapshot())
             };
             self.sidecar_writer
                 .persist_final_snapshot(snapshot.0, snapshot.1);
@@ -194,7 +228,12 @@ impl mega::ParallelDownloadCallbacks for DownloadCallbackState {
     }
 
     fn tracks_chunk_verification(&self) -> bool {
-        true
+        // Avoid per-chunk `fdatasync()` calls during active transfers, which
+        // stall spinning-disk and copy-on-write pools. `octo-dl` syncs the
+        // `.part` file once on completion, pause, or recoverable failure, and
+        // mid-transfer sidecar checkpoints omit `part_fingerprint` so unclean
+        // crashes always re-verify chunk MACs from disk.
+        false
     }
 }
 

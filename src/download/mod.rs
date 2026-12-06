@@ -27,7 +27,7 @@ pub(crate) use path::{ArtifactPaths, resolve_output_path_under_root};
 pub(crate) fn build_http_client() -> mega::Result<reqwest::Client> {
     Ok(mega::http_client_builder()?
         .pool_idle_timeout(Duration::from_secs(60))
-        .pool_max_idle_per_host(8)
+        .pool_max_idle_per_host(32)
         .tcp_keepalive(Duration::from_secs(30))
         .build()?)
 }

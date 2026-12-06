@@ -14,7 +14,7 @@ use super::callbacks::{
     ChunkVerifiedState, DownloadCallbackState, DownloadProgress, ProgressCallbackState,
 };
 use super::disk::ensure_disk_space;
-use super::downloader::Downloader;
+use super::downloader::{Downloader, PausedResumeEntry};
 use super::path::ResolvedOutputTarget;
 use super::revalidate::{FastTrustProgress, ResumeValidation};
 use super::sidecar::delete_sidecar;
@@ -94,6 +94,51 @@ impl<F: FileSystem> Downloader<F> {
         Ok(())
     }
 
+    async fn try_resume_from_paused_cache(
+        &self,
+        cached: Option<PausedResumeEntry>,
+        node: &mega::Node,
+        boundaries: &[mega::MegaChunk],
+        part_file: &tokio::fs::File,
+        expected_condensed_mac: [u8; 8],
+    ) -> Option<ResumeValidation> {
+        let entry = cached?;
+        if entry.file_size != node.size() || entry.expected_condensed_mac != expected_condensed_mac
+        {
+            return None;
+        }
+        let actual = self.fs.fingerprint_open_file(part_file).await?;
+        if actual.len != node.size()
+            || actual.dev != Some(entry.dev)
+            || actual.ino != Some(entry.ino)
+        {
+            return None;
+        }
+        let mut validation = ResumeValidation {
+            sidecar_loaded: true,
+            ..ResumeValidation::empty(boundaries.len())
+        };
+        for (index, mac) in entry.verified {
+            let Ok(pos) = usize::try_from(index) else {
+                continue;
+            };
+            let Some(boundary) = boundaries.get(pos).copied() else {
+                continue;
+            };
+            if boundary.offset.saturating_add(boundary.length) > actual.len {
+                continue;
+            }
+            if let Some(slot) = validation.trusted_chunks.get_mut(pos)
+                && slot.is_none()
+            {
+                *slot = Some(mac);
+                validation.trusted_count = validation.trusted_count.saturating_add(1);
+                validation.trusted_bytes = validation.trusted_bytes.saturating_add(boundary.length);
+            }
+        }
+        (validation.trusted_count > 0).then_some(validation)
+    }
+
     async fn prepare_transfer_resume(
         &self,
         node: &mega::Node,
@@ -105,6 +150,7 @@ impl<F: FileSystem> Downloader<F> {
         let part_path = target.part_path();
         let sidecar_path = target.sidecar_path();
         let expected_condensed_mac = expected_mac(node)?;
+        let cached_resume = self.take_paused_resume(part_path);
         let part_file = self.fs.open_part_file_for_resume(part_path).await?;
         let boundaries = mega::mega_chunk_boundaries(node.size());
         log::debug!(
@@ -117,6 +163,22 @@ impl<F: FileSystem> Downloader<F> {
         );
         let resume_validation = if self.config.should_overwrite_existing() {
             ResumeValidation::empty(boundaries.len())
+        } else if let Some(cached) = self
+            .try_resume_from_paused_cache(
+                cached_resume,
+                node,
+                &boundaries,
+                &part_file,
+                expected_condensed_mac,
+            )
+            .await
+        {
+            log::debug!(
+                "Reusing in-memory verified chunks for paused download {path}: chunks={} bytes={}",
+                cached.trusted_count,
+                cached.trusted_bytes
+            );
+            cached
         } else {
             self.revalidate_resume_chunks(
                 node,
@@ -262,9 +324,13 @@ impl<F: FileSystem> Downloader<F> {
         let sidecar_path = ctx.target.sidecar_path();
         let logical_path = ctx.target.logical_path();
         match download_result {
-            Ok(()) => self.finish_verified_download(ctx).await,
+            Ok(()) => {
+                self.clear_paused_resume(part_path);
+                self.finish_verified_download(ctx).await
+            }
             Err(e) => {
                 if should_delete_resume_state_on_error(&self.config, &e) {
+                    self.clear_paused_resume(part_path);
                     finish_sidecar_writer_warn(
                         ctx.chunk_verified,
                         SidecarWriterShutdown::Abort,
@@ -286,8 +352,10 @@ impl<F: FileSystem> Downloader<F> {
                                 "Failed to flush resume sidecar after download failure",
                             )
                             .await;
+                            self.remember_paused_resume(&ctx).await;
                         }
                         Err(sync_err) => {
+                            self.clear_paused_resume(part_path);
                             finish_sidecar_writer_warn(
                                 ctx.chunk_verified,
                                 SidecarWriterShutdown::Abort,
@@ -307,6 +375,41 @@ impl<F: FileSystem> Downloader<F> {
                 Err(e)
             }
         }
+    }
+
+    async fn remember_paused_resume(&self, ctx: &DownloadFinishContext<'_, '_>) {
+        let verified = ctx.chunk_verified.verified_chunks_map();
+        if verified.is_empty() {
+            return;
+        }
+        let Ok(expected_condensed_mac) = expected_mac(ctx.node) else {
+            return;
+        };
+        let part_path = ctx.target.part_path();
+        if !self
+            .fs
+            .path_matches_open_file(part_path, ctx.part_file)
+            .await
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let Some(fingerprint) = self.fs.fingerprint_open_file(ctx.part_file).await else {
+            return;
+        };
+        let (Some(dev), Some(ino)) = (fingerprint.dev, fingerprint.ino) else {
+            return;
+        };
+        self.cache_paused_resume(
+            part_path.to_path_buf(),
+            PausedResumeEntry {
+                file_size: ctx.node.size(),
+                expected_condensed_mac,
+                dev,
+                ino,
+                verified,
+            },
+        );
     }
 
     /// Downloads a single file using atomic `.part` file semantics.

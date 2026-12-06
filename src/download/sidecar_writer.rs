@@ -4,8 +4,11 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use crate::fs::FileFingerprint;
+
+const DEFAULT_SIDECAR_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(10);
 
 use super::sidecar::{
     CURRENT_RESUME_SIDECAR_VERSION, ResumeSidecar, VerifiedChunks, save_sidecar_atomic_sync,
@@ -77,6 +80,10 @@ impl ResumeTracker {
             verified_chunks: VerifiedChunks::from_map(&self.verified),
             part_fingerprint: None,
         }
+    }
+
+    pub(super) fn verified_chunks_map(&self) -> BTreeMap<u32, [u8; 16]> {
+        self.verified.clone()
     }
 }
 
@@ -164,6 +171,8 @@ impl CoalescingQueue {
 struct SidecarWriterWorker {
     path: PathBuf,
     part_path: PathBuf,
+    checkpoint_interval: Duration,
+    last_checkpoint_at: Option<Instant>,
     last_persisted_generation: Option<SidecarGeneration>,
     #[cfg(test)]
     persist_event_tx: PersistEventTx,
@@ -174,17 +183,21 @@ struct SidecarWriterWorker {
 }
 
 impl SidecarWriterWorker {
-    const fn new(
+    fn new(
         path: PathBuf,
         part_path: PathBuf,
+        checkpoint_interval: Duration,
         #[cfg(test)] persist_event_tx: PersistEventTx,
         #[cfg(test)] failure_injection: Option<SidecarFailureInjection>,
         queue: Arc<(Mutex<CoalescingQueue>, Condvar)>,
         failure: Arc<Mutex<Option<io::Error>>>,
     ) -> Self {
+        let last_checkpoint_at = (!checkpoint_interval.is_zero()).then(Instant::now);
         Self {
             path,
             part_path,
+            checkpoint_interval,
+            last_checkpoint_at,
             last_persisted_generation: None,
             #[cfg(test)]
             persist_event_tx,
@@ -200,6 +213,7 @@ impl SidecarWriterWorker {
         generation: SidecarGeneration,
         mut snapshot: ResumeSidecar,
         kind: SnapshotKind,
+        capture_fingerprint: bool,
     ) -> bool {
         let stale = if kind.allows_equal_generation() {
             self.last_persisted_generation
@@ -211,7 +225,9 @@ impl SidecarWriterWorker {
         if stale {
             return true;
         }
-        snapshot.part_fingerprint = fingerprint_part_sync(&self.part_path);
+        snapshot.part_fingerprint = capture_fingerprint
+            .then(|| fingerprint_part_sync(&self.part_path))
+            .flatten();
         if let Err(err) = save_sidecar_atomic_sync(
             &self.path,
             &snapshot,
@@ -228,28 +244,57 @@ impl SidecarWriterWorker {
             return false;
         }
         self.last_persisted_generation = Some(generation);
+        if !self.checkpoint_interval.is_zero() {
+            self.last_checkpoint_at = Some(Instant::now());
+        }
         #[cfg(test)]
         let _ = self.persist_event_tx.send(());
         true
     }
 
-    fn run(mut self) {
+    fn remaining_debounce(&self) -> Duration {
+        if self.checkpoint_interval.is_zero() {
+            return Duration::ZERO;
+        }
+        let Some(last) = self.last_checkpoint_at else {
+            return Duration::ZERO;
+        };
+        self.checkpoint_interval
+            .saturating_sub(Instant::now().saturating_duration_since(last))
+    }
+
+    fn take_next_request(&self) -> Option<(SidecarWriteRequest, bool)> {
+        let (lock, condvar) = &*self.queue;
+        let mut guard = lock_unpoisoned(lock);
         loop {
-            let request = {
-                let (lock, condvar) = &*self.queue;
-                let guard = lock_unpoisoned(lock);
-                let mut guard = condvar
-                    .wait_while(guard, |queue| {
-                        queue.pending.is_none() && queue.state == QueueState::Open
-                    })
+            if guard.state == QueueState::Aborted {
+                return None;
+            }
+            if guard.state == QueueState::Finishing {
+                return guard.pending.take().map(|request| (request, true));
+            }
+            if let Some(pending) = guard.pending.as_ref() {
+                if pending.kind == SnapshotKind::Final {
+                    return guard.pending.take().map(|request| (request, true));
+                }
+                let remaining = self.remaining_debounce();
+                if remaining.is_zero() {
+                    return guard.pending.take().map(|request| (request, false));
+                }
+                let (next_guard, _) = condvar
+                    .wait_timeout(guard, remaining)
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                (guard.state != QueueState::Aborted)
-                    .then(|| guard.pending.take())
-                    .flatten()
-            };
-            let Some(request) = request else {
-                break;
-            };
+                guard = next_guard;
+                continue;
+            }
+            guard = condvar
+                .wait(guard)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn run(mut self) {
+        while let Some((request, capture_fingerprint)) = self.take_next_request() {
             #[cfg(test)]
             if let Err(error) = super::sidecar::inject_failure(
                 self.failure_injection.as_ref(),
@@ -259,7 +304,12 @@ impl SidecarWriterWorker {
                 lock_unpoisoned(&self.queue.0).state = QueueState::Aborted;
                 return;
             }
-            if !self.persist_snapshot(request.generation, request.snapshot, request.kind) {
+            if !self.persist_snapshot(
+                request.generation,
+                request.snapshot,
+                request.kind,
+                capture_fingerprint,
+            ) {
                 lock_unpoisoned(&self.queue.0).state = QueueState::Aborted;
                 break;
             }
@@ -268,6 +318,7 @@ impl SidecarWriterWorker {
 }
 
 pub(super) struct LazySidecarWriter {
+    checkpoint_interval: Duration,
     queue: Arc<(Mutex<CoalescingQueue>, Condvar)>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     failure: Arc<Mutex<Option<io::Error>>>,
@@ -279,12 +330,21 @@ impl LazySidecarWriter {
     pub(super) fn new(path: PathBuf, part_path: PathBuf) -> io::Result<Self> {
         #[cfg(test)]
         {
-            Self::new_with_failure_injection(path, part_path, None)
+            Self::new_with_options(path, part_path, DEFAULT_SIDECAR_CHECKPOINT_INTERVAL, None)
         }
         #[cfg(not(test))]
         {
-            Self::new_with_failure_injection(path, part_path)
+            Self::new_with_options(path, part_path, DEFAULT_SIDECAR_CHECKPOINT_INTERVAL)
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_with_checkpoint_interval(
+        path: PathBuf,
+        part_path: PathBuf,
+        checkpoint_interval: Duration,
+    ) -> io::Result<Self> {
+        Self::new_with_options(path, part_path, checkpoint_interval, None)
     }
 
     #[cfg(test)]
@@ -293,16 +353,22 @@ impl LazySidecarWriter {
         part_path: PathBuf,
         failpoint: SidecarFailurePoint,
     ) -> io::Result<Self> {
-        Self::new_with_failure_injection(
+        Self::new_with_options(
             path,
             part_path,
+            DEFAULT_SIDECAR_CHECKPOINT_INTERVAL,
             Some(Arc::new(Mutex::new(Some(failpoint)))),
         )
     }
 
-    fn new_with_failure_injection(
+    pub(super) const fn checkpoint_interval(&self) -> Duration {
+        self.checkpoint_interval
+    }
+
+    fn new_with_options(
         path: PathBuf,
         part_path: PathBuf,
+        checkpoint_interval: Duration,
         #[cfg(test)] failure_injection: Option<SidecarFailureInjection>,
     ) -> io::Result<Self> {
         let queue = Arc::new((Mutex::new(CoalescingQueue::default()), Condvar::new()));
@@ -321,6 +387,7 @@ impl LazySidecarWriter {
                 SidecarWriterWorker::new(
                     path,
                     part_path,
+                    checkpoint_interval,
                     #[cfg(test)]
                     persist_event_tx,
                     #[cfg(test)]
@@ -331,6 +398,7 @@ impl LazySidecarWriter {
                 .run();
             })?;
         Ok(Self {
+            checkpoint_interval,
             queue,
             worker: Mutex::new(Some(worker)),
             failure,

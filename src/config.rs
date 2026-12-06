@@ -12,7 +12,7 @@ use thiserror::Error;
 use crate::download::SpeedScheduleRule;
 
 const fn default_mega_chunks_per_request() -> NonZeroUsize {
-    NonZeroUsize::new(2).expect("two is non-zero")
+    NonZeroUsize::new(8).expect("eight is non-zero")
 }
 
 const fn default_chunks_per_file() -> NonZeroUsize {
@@ -372,7 +372,7 @@ mod tests {
     fn default_config() {
         let config = DownloadConfig::default();
         assert_eq!(config.chunks_per_file.get(), 2);
-        assert_eq!(config.mega_chunks_per_request.get(), 2);
+        assert_eq!(config.mega_chunks_per_request.get(), 8);
         assert_eq!(config.concurrent_files.get(), 4);
         assert!(!config.force_overwrite);
         assert!(!config.cleanup_on_error);
@@ -404,7 +404,7 @@ mod tests {
             .with_force_overwrite(true);
 
         assert_eq!(config.chunks_per_file.get(), 8);
-        assert_eq!(config.mega_chunks_per_request.get(), 2);
+        assert_eq!(config.mega_chunks_per_request.get(), 8);
         assert_eq!(config.concurrent_files.get(), 2);
         assert!(config.force_overwrite);
         assert!(!config.cleanup_on_error);
@@ -1429,7 +1429,7 @@ mod service_config_tests {
         let loaded: ServiceConfig = toml::from_str(&toml_str).unwrap();
         assert_eq!(loaded.credentials.raw_email(), "user@example.com");
         assert_eq!(loaded.api.port, 9723);
-        assert_eq!(loaded.download.mega_chunks_per_request.get(), 2);
+        assert_eq!(loaded.download.mega_chunks_per_request.get(), 8);
         assert_eq!(loaded.download.concurrent_files.get(), 4);
     }
 
@@ -1620,7 +1620,7 @@ password = "pw"
         let config: ServiceConfig = toml::from_str(toml_str).unwrap();
         assert_eq!(config.api.host, "127.0.0.1");
         assert_eq!(config.api.port, 9723);
-        assert_eq!(config.download.mega_chunks_per_request.get(), 2);
+        assert_eq!(config.download.mega_chunks_per_request.get(), 8);
         assert_eq!(config.download.concurrent_files.get(), 4);
         assert!(!config.credentials.is_encrypted());
         assert!(config.credentials.raw_mfa().is_empty());
@@ -1640,7 +1640,7 @@ path = "/tmp/downloads"
 
         assert_eq!(config.download.path.as_deref(), Some("/tmp/downloads"));
         assert_eq!(config.download.chunks_per_file.get(), 2);
-        assert_eq!(config.download.mega_chunks_per_request.get(), 2);
+        assert_eq!(config.download.mega_chunks_per_request.get(), 8);
         assert_eq!(config.download.concurrent_files.get(), 4);
         assert!(!config.download.force_overwrite);
         assert!(!config.download.cleanup_on_error);

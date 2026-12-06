@@ -95,6 +95,12 @@ in {
       description = "Number of parallel chunks per file.";
     };
 
+    megaChunksPerRequest = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 8;
+      description = "Maximum adjacent MEGA chunks fetched per HTTP request.";
+    };
+
     concurrentFiles = lib.mkOption {
       type = lib.types.ints.positive;
       default = 4;
@@ -378,6 +384,7 @@ in {
           printf '%s\n' '[download]'
           printf 'path = %s\n' "$(toml_quote "$OCTO_DOWNLOAD_DIR")"
           printf 'chunks_per_file = %s\n' "$OCTO_CHUNKS_PER_FILE"
+          printf 'mega_chunks_per_request = %s\n' "$OCTO_MEGA_CHUNKS_PER_REQUEST"
           printf 'concurrent_files = %s\n' "$OCTO_CONCURRENT_FILES"
           printf 'force_overwrite = %s\n' "$force_overwrite"
           printf 'duplicate_policy = %s\n' "$(toml_quote "$OCTO_DUPLICATE_POLICY")"
@@ -447,6 +454,7 @@ in {
         OCTO_API_HOST = cfg.web.host;
         OCTO_DOWNLOAD_DIR = toString cfg.downloadDir;
         OCTO_CHUNKS_PER_FILE = toString cfg.chunksPerFile;
+        OCTO_MEGA_CHUNKS_PER_REQUEST = toString cfg.megaChunksPerRequest;
         OCTO_CONCURRENT_FILES = toString cfg.concurrentFiles;
         OCTO_FORCE_OVERWRITE = lib.boolToString cfg.forceOverwrite;
         OCTO_DUPLICATE_POLICY = cfg.duplicatePolicy;

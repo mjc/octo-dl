@@ -1,7 +1,8 @@
 use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use crate::config::{DownloadConfig, DuplicatePolicy};
 use crate::error::{Error, Result};
@@ -34,12 +35,22 @@ pub async fn fetch_public_nodes(http: &reqwest::Client, url: &str) -> Result<meg
     client.fetch_public_nodes(url).await.map_err(Error::Mega)
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct PausedResumeEntry {
+    pub(super) file_size: u64,
+    pub(super) expected_condensed_mac: [u8; 8],
+    pub(super) dev: u64,
+    pub(super) ino: u64,
+    pub(super) verified: BTreeMap<u32, [u8; 16]>,
+}
+
 /// Core downloader that handles MEGA file downloads.
 pub struct Downloader<F: FileSystem = TokioFileSystem> {
     pub(super) client: mega::Client,
     pub(super) config: DownloadConfig,
     pub(super) fs: F,
     pub(super) limiter: Arc<BandwidthLimiter>,
+    paused_resume_cache: Mutex<HashMap<PathBuf, PausedResumeEntry>>,
 }
 
 impl Downloader<TokioFileSystem> {
@@ -53,6 +64,7 @@ impl Downloader<TokioFileSystem> {
                 .with_download_root(config.path.as_deref().map(std::path::PathBuf::from)),
             config,
             limiter,
+            paused_resume_cache: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -129,7 +141,23 @@ impl<F: FileSystem> Downloader<F> {
             config,
             fs,
             limiter,
+            paused_resume_cache: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub(super) fn cache_paused_resume(&self, part_path: PathBuf, entry: PausedResumeEntry) {
+        let mut cache = super::sidecar_writer::lock_unpoisoned(&self.paused_resume_cache);
+        cache.insert(part_path, entry);
+    }
+
+    pub(super) fn take_paused_resume(&self, part_path: &Path) -> Option<PausedResumeEntry> {
+        let mut cache = super::sidecar_writer::lock_unpoisoned(&self.paused_resume_cache);
+        cache.remove(part_path)
+    }
+
+    pub(super) fn clear_paused_resume(&self, part_path: &Path) {
+        let mut cache = super::sidecar_writer::lock_unpoisoned(&self.paused_resume_cache);
+        cache.remove(part_path);
     }
 
     /// Attaches a shared bandwidth limiter across multiple downloads or tasks.

@@ -89,20 +89,18 @@ fn should_emit_resume_validation_progress(last_report_at: Instant, now: Instant)
 fn resume_fingerprint_matches(expected: FileFingerprint, actual: FileFingerprint) -> bool {
     expected.len == actual.len
         && (expected.modified_ns == 0 || expected.modified_ns == actual.modified_ns)
-        // Older or non-Unix captures may not have stable allocation/device/inode
+        // Older or non-Unix captures may not have stable device/inode
         // identifiers, so only enforce them when the sidecar recorded them.
-        && expected
-            .allocated_bytes
-            .is_none_or(|allocated| actual.allocated_bytes == Some(allocated))
+        // Intentionally ignore `allocated_bytes` (`st_blocks`): copy-on-write
+        // filesystems with transparent compression (such as ZFS with lz4) and
+        // delayed-allocation extents update `st_blocks` asynchronously after
+        // writes and `fdatasync()`, which would falsely force disk revalidation.
         && expected.dev.is_none_or(|dev| actual.dev == Some(dev))
         && expected.ino.is_none_or(|ino| actual.ino == Some(ino))
 }
 
 const fn resume_fingerprint_is_complete(fingerprint: FileFingerprint) -> bool {
-    fingerprint.modified_ns > 0
-        && fingerprint.allocated_bytes.is_some()
-        && fingerprint.dev.is_some()
-        && fingerprint.ino.is_some()
+    fingerprint.modified_ns > 0 && fingerprint.dev.is_some() && fingerprint.ino.is_some()
 }
 
 enum RevalidationProgressEvent {
@@ -585,6 +583,7 @@ impl<F: FileSystem> Downloader<F> {
         progress: Option<&dyn DownloadProgress>,
     ) -> Result<ResumeReverify> {
         let target = self.resolve_output_target(path)?;
+        self.clear_paused_resume(target.part_path());
         let expected_condensed_mac = expected_mac(node)?;
         let boundaries = mega::mega_chunk_boundaries(node.size());
         let part_file = self

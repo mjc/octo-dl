@@ -15,7 +15,7 @@ fn no_progress_is_send_sync() {
 }
 
 #[test]
-fn download_callbacks_request_durable_chunk_syncs() {
+fn download_callbacks_avoid_per_chunk_durable_syncs() {
     let callbacks = DownloadCallbackState::new(
         ProgressCallbackState::new("file.bin".to_string(), 1024, 0, Arc::new(NoProgress)),
         ChunkVerifiedState::new(
@@ -25,13 +25,13 @@ fn download_callbacks_request_durable_chunk_syncs() {
         ),
     );
 
-    assert!(mega::ParallelDownloadCallbacks::tracks_chunk_verification(
+    assert!(!mega::ParallelDownloadCallbacks::tracks_chunk_verification(
         &callbacks
     ));
 }
 
 #[tokio::test]
-async fn chunk_verified_persists_sidecar_after_each_chunk() {
+async fn chunk_verified_persists_incremental_without_fingerprint_and_final_with_fingerprint() {
     let dir = tempfile::tempdir().unwrap();
     let file_path = dir.path().join("file.bin");
     let file_path = file_path.to_string_lossy().into_owned();
@@ -43,8 +43,12 @@ async fn chunk_verified_persists_sidecar_after_each_chunk() {
         .await
         .unwrap();
 
-    let writer = LazySidecarWriter::new(sidecar_path.clone(), part_path.clone())
-        .expect("sidecar writer should start");
+    let writer = LazySidecarWriter::new_with_checkpoint_interval(
+        sidecar_path.clone(),
+        part_path.clone(),
+        std::time::Duration::ZERO,
+    )
+    .expect("sidecar writer should start");
     let persist_events = writer.persist_event_listener();
     let verified = ChunkVerifiedState::new(
         ResumeTracker::new(file_size, [9_u8; 8], &vec![None; boundaries.len()]),
@@ -59,7 +63,10 @@ async fn chunk_verified_persists_sidecar_after_each_chunk() {
     assert_eq!(first.verified_chunks.len(), 1);
     assert_eq!(first.verified_chunks[0].index, boundaries[0].index);
     assert_eq!(first.verified_chunks[0].mac, [1_u8; 16]);
-    assert!(first.part_fingerprint.is_some());
+    assert!(
+        first.part_fingerprint.is_none(),
+        "unsynced mid-transfer checkpoints must omit part_fingerprint"
+    );
 
     verified.mark_verified(boundaries[1].index, [2_u8; 16]);
     assert!(wait_for_persist_event(persist_events).await);
@@ -71,12 +78,65 @@ async fn chunk_verified_persists_sidecar_after_each_chunk() {
     assert_eq!(second.verified_chunks[0].mac, [1_u8; 16]);
     assert_eq!(second.verified_chunks[1].index, boundaries[1].index);
     assert_eq!(second.verified_chunks[1].mac, [2_u8; 16]);
-    assert!(second.part_fingerprint.is_some());
+    assert!(
+        second.part_fingerprint.is_none(),
+        "unsynced mid-transfer checkpoints must omit part_fingerprint"
+    );
 
     verified
         .finish_sidecar_writer(SidecarWriterShutdown::Flush)
         .await
         .unwrap();
+    let flushed = load_sidecar(&sidecar_path)
+        .await
+        .expect("final flush should persist sidecar");
+    assert_eq!(flushed.verified_chunks.len(), 2);
+    assert!(
+        flushed.part_fingerprint.is_some(),
+        "final flush after part sync should capture part_fingerprint"
+    );
+}
+
+#[tokio::test]
+async fn chunk_verified_debounces_incremental_checkpoints_until_flush() {
+    let dir = tempfile::tempdir().unwrap();
+    let file_path = dir.path().join("file.bin");
+    let file_path = file_path.to_string_lossy().into_owned();
+    let part_path = part_path(&file_path);
+    let sidecar_path = sidecar_path(&file_path);
+    let file_size = 300_000_u64;
+    let boundaries = mega::mega_chunk_boundaries(file_size);
+    tokio::fs::write(&part_path, vec![0_u8; usize::try_from(file_size).unwrap()])
+        .await
+        .unwrap();
+
+    let writer = LazySidecarWriter::new_with_checkpoint_interval(
+        sidecar_path.clone(),
+        part_path.clone(),
+        std::time::Duration::from_secs(60),
+    )
+    .expect("sidecar writer should start");
+    let verified = ChunkVerifiedState::new(
+        ResumeTracker::new(file_size, [9_u8; 8], &vec![None; boundaries.len()]),
+        writer,
+    );
+
+    verified.mark_verified(boundaries[0].index, [1_u8; 16]);
+    verified.mark_verified(boundaries[1].index, [2_u8; 16]);
+    assert!(
+        !tokio::fs::try_exists(&sidecar_path).await.unwrap(),
+        "rapid chunk marks inside the debounce window must not write per-chunk sidecars"
+    );
+
+    verified
+        .finish_sidecar_writer(SidecarWriterShutdown::Flush)
+        .await
+        .unwrap();
+    let flushed = load_sidecar(&sidecar_path)
+        .await
+        .expect("flush should persist all debounced verified chunks immediately");
+    assert_eq!(flushed.verified_chunks.len(), 2);
+    assert!(flushed.part_fingerprint.is_some());
 }
 
 #[tokio::test]
